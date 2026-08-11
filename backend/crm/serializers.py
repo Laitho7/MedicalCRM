@@ -1,0 +1,1413 @@
+from django.contrib.auth.models import User
+from rest_framework import serializers
+
+from .models import (
+    Area,
+    CustomerEvent,
+    Doctor,
+    Gift,
+    Manager,
+    Notification,
+    Pharmacy,
+    Representative,
+    RepresentativeLeave,
+    VisitReport,
+)
+import calendar
+from datetime import timedelta
+
+from django.utils import timezone
+
+def add_months(original_date, number_of_months):
+    month_index = original_date.month - 1 + number_of_months
+
+    year = original_date.year + month_index // 12
+    month = month_index % 12 + 1
+
+    last_day = calendar.monthrange(year, month)[1]
+    day = min(original_date.day, last_day)
+
+    return original_date.replace(
+        year=year,
+        month=month,
+        day=day,
+    )
+
+def get_user_role_for_serializer(user):
+    if not user or not user.is_authenticated:
+        return None
+
+    if user.is_superuser:
+        return "general_manager"
+
+    if hasattr(user, "manager_profile"):
+        return user.manager_profile.role
+
+    if hasattr(user, "representative_profile"):
+        return "representative"
+
+    return None
+
+class UserSerializer(serializers.ModelSerializer):
+    full_name = serializers.SerializerMethodField()
+    role = serializers.SerializerMethodField()
+    profile_id = serializers.SerializerMethodField()
+    manager_id = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "username",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "role",
+            "profile_id",
+            "manager_id",
+        ]
+
+    def get_full_name(self, obj):
+        return obj.get_full_name() or obj.username
+
+    def get_role(self, obj):
+        if hasattr(obj, "manager_profile"):
+            manager = obj.manager_profile
+
+            if manager.role == "general_manager":
+                return "general_manager"
+
+            return "manager"
+
+        if hasattr(obj, "representative_profile"):
+            return "representative"
+
+        if obj.is_superuser:
+            return "general_manager"
+
+        return "unknown"
+
+    def get_profile_id(self, obj):
+        if hasattr(obj, "manager_profile"):
+            return obj.manager_profile.id
+
+        if hasattr(obj, "representative_profile"):
+            return obj.representative_profile.id
+
+        return None
+
+    def get_manager_id(self, obj):
+        if hasattr(obj, "representative_profile"):
+            representative = obj.representative_profile
+
+            if representative.manager:
+                return representative.manager.id
+
+        return None
+
+class AreaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Area
+        fields = [
+            "id",
+            "name",
+        ]
+
+
+class ManagerSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(
+        source="user.id",
+        read_only=True,
+    )
+
+    username = serializers.CharField(
+        source="user.username",
+    )
+
+    first_name = serializers.CharField(
+        source="user.first_name",
+        required=False,
+        allow_blank=True,
+    )
+
+    last_name = serializers.CharField(
+        source="user.last_name",
+        required=False,
+        allow_blank=True,
+    )
+
+    email = serializers.EmailField(
+        source="user.email",
+        required=False,
+        allow_blank=True,
+    )
+
+    full_name = serializers.SerializerMethodField()
+
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        min_length=6,
+    )
+
+    class Meta:
+        model = Manager
+        fields = [
+            "id",
+            "user_id",
+            "username",
+            "password",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "role",
+            "phone",
+            "is_active",
+        ]
+
+    def get_full_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+    def create(self, validated_data):
+        user_data = validated_data.pop("user")
+        password = validated_data.pop("password", None)
+
+        if not password:
+            raise serializers.ValidationError(
+                {
+                    "password": "Password is required.",
+                }
+            )
+
+        username = user_data.get("username", "").strip()
+
+        if not username:
+            raise serializers.ValidationError(
+                {
+                    "username": "Username is required.",
+                }
+            )
+
+        if User.objects.filter(username=username).exists():
+            raise serializers.ValidationError(
+                {
+                    "username": "This username is already used.",
+                }
+            )
+
+        user = User.objects.create_user(
+            username=username,
+            password=password,
+            first_name=user_data.get("first_name", ""),
+            last_name=user_data.get("last_name", ""),
+            email=user_data.get("email", ""),
+            is_active=validated_data.get("is_active", True),
+        )
+
+        try:
+            manager = Manager.objects.create(
+                user=user,
+                **validated_data,
+            )
+        except Exception:
+            user.delete()
+            raise
+
+        return manager
+
+    def update(self, instance, validated_data):
+        user_data = validated_data.pop("user", {})
+        password = validated_data.pop("password", None)
+
+        user = instance.user
+
+        username = user_data.get(
+            "username",
+            user.username,
+        ).strip()
+
+        duplicate_username = (
+            User.objects
+            .filter(username=username)
+            .exclude(pk=user.pk)
+            .exists()
+        )
+
+        if duplicate_username:
+            raise serializers.ValidationError(
+                {
+                    "username": "This username is already used.",
+                }
+            )
+
+        user.username = username
+        user.first_name = user_data.get(
+            "first_name",
+            user.first_name,
+        )
+        user.last_name = user_data.get(
+            "last_name",
+            user.last_name,
+        )
+        user.email = user_data.get(
+            "email",
+            user.email,
+        )
+
+        if password:
+            user.set_password(password)
+
+        if "is_active" in validated_data:
+            user.is_active = validated_data["is_active"]
+
+        user.save()
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        instance.save()
+
+        return instance
+
+class RepresentativeSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(
+        source="user.id",
+        read_only=True,
+    )
+
+    username = serializers.CharField(
+        source="user.username",
+    )
+
+    first_name = serializers.CharField(
+        source="user.first_name",
+        allow_blank=True,
+        required=False,
+    )
+
+    last_name = serializers.CharField(
+        source="user.last_name",
+        allow_blank=True,
+        required=False,
+    )
+
+    email = serializers.EmailField(
+        source="user.email",
+        allow_blank=True,
+        required=False,
+    )
+
+    full_name = serializers.SerializerMethodField()
+    manager_name = serializers.SerializerMethodField()
+
+    area_name = serializers.CharField(
+        source="area.name",
+        read_only=True,
+    )
+
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        min_length=6,
+    )
+
+    class Meta:
+        model = Representative
+        fields = [
+            "id",
+            "user_id",
+            "username",
+            "password",
+            "first_name",
+            "last_name",
+            "full_name",
+            "email",
+            "manager",
+            "manager_name",
+            "area",
+            "area_name",
+            "phone",
+            "is_active",
+        ]
+
+    def get_full_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+    def get_manager_name(self, obj):
+        if not obj.manager:
+            return None
+
+        return (
+            obj.manager.user.get_full_name()
+            or obj.manager.user.username
+        )
+
+    def validate_manager(self, value):
+        if value and value.role != "manager":
+            raise serializers.ValidationError(
+                "A representative must be assigned to a manager, "
+                "not a general manager."
+            )
+
+        return value
+
+    def create(self, validated_data):
+        user_data = validated_data.pop("user")
+        password = validated_data.pop("password", None)
+
+        if not password:
+            raise serializers.ValidationError(
+                {
+                    "password": "Password is required.",
+                }
+            )
+
+        username = user_data.get("username", "").strip()
+
+        if not username:
+            raise serializers.ValidationError(
+                {
+                    "username": "Username is required.",
+                }
+            )
+
+        if User.objects.filter(username=username).exists():
+            raise serializers.ValidationError(
+                {
+                    "username": "This username is already used.",
+                }
+            )
+
+        user = User.objects.create_user(
+            username=username,
+            password=password,
+            first_name=user_data.get("first_name", ""),
+            last_name=user_data.get("last_name", ""),
+            email=user_data.get("email", ""),
+            is_active=validated_data.get("is_active", True),
+        )
+
+        try:
+            representative = Representative.objects.create(
+                user=user,
+                **validated_data,
+            )
+        except Exception:
+            user.delete()
+            raise
+
+        return representative
+
+    def update(self, instance, validated_data):
+        user_data = validated_data.pop("user", {})
+        password = validated_data.pop("password", None)
+
+        user = instance.user
+
+        username = user_data.get(
+            "username",
+            user.username,
+        ).strip()
+
+        duplicate_username = (
+            User.objects
+            .filter(username=username)
+            .exclude(pk=user.pk)
+            .exists()
+        )
+
+        if duplicate_username:
+            raise serializers.ValidationError(
+                {
+                    "username": "This username is already used.",
+                }
+            )
+
+        user.username = username
+
+        user.first_name = user_data.get(
+            "first_name",
+            user.first_name,
+        )
+
+        user.last_name = user_data.get(
+            "last_name",
+            user.last_name,
+        )
+
+        user.email = user_data.get(
+            "email",
+            user.email,
+        )
+
+        if password:
+            user.set_password(password)
+
+        if "is_active" in validated_data:
+            user.is_active = validated_data["is_active"]
+
+        user.save()
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        instance.save()
+
+        return instance
+
+class DoctorSerializer(serializers.ModelSerializer):
+    representative_name = serializers.SerializerMethodField()
+
+    area_name = serializers.CharField(
+        source="area.name",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Doctor
+        fields = [
+            "id",
+            "name",
+            "representative",
+            "representative_name",
+            "rating",
+            "area",
+            "area_name",
+            "nearest_pharmacy",
+            "is_supportive",
+            "interested_in_social_media",
+            "not_supportive_reason",
+            "notes",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def validate_representative(self, representative):
+        request = self.context.get("request")
+
+        if not request:
+            return representative
+
+        role = get_user_role_for_serializer(request.user)
+
+        if role == "manager":
+            manager = request.user.manager_profile
+
+            if representative.manager_id != manager.id:
+                raise serializers.ValidationError(
+                    "You can only assign doctors to your own representatives."
+                )
+
+        if role == "representative":
+            if representative.user_id != request.user.id:
+                raise serializers.ValidationError(
+                    "You cannot assign this doctor to another representative."
+                )
+
+        return representative
+
+    def validate(self, attrs):
+        is_supportive = attrs.get(
+            "is_supportive",
+            getattr(self.instance, "is_supportive", False),
+        )
+
+        reason = attrs.get(
+            "not_supportive_reason",
+            getattr(self.instance, "not_supportive_reason", None),
+        )
+
+        if not is_supportive and not reason:
+            raise serializers.ValidationError(
+                {
+                    "not_supportive_reason": (
+                        "A reason is required when the doctor "
+                        "is not supportive."
+                    )
+                }
+            )
+
+        if is_supportive:
+            attrs["not_supportive_reason"] = None
+
+        return attrs    
+
+class PharmacySerializer(serializers.ModelSerializer):
+    representative_name = serializers.SerializerMethodField()
+
+    area_name = serializers.CharField(
+        source="area.name",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Pharmacy
+        fields = [
+            "id",
+            "name",
+            "pharmacist_name",
+            "phone",
+            "representative",
+            "representative_name",
+            "rating",
+            "area",
+            "area_name",
+            "is_supportive",
+            "interested_in_social_media",
+            "not_supportive_reason",
+            "notes",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def validate_representative(self, representative):
+        request = self.context.get("request")
+
+        if not request:
+            return representative
+
+        role = get_user_role_for_serializer(request.user)
+
+        if role == "manager":
+            manager = request.user.manager_profile
+
+            if representative.manager_id != manager.id:
+                raise serializers.ValidationError(
+                    "You can only assign pharmacies to your own representatives."
+                )
+
+        if role == "representative":
+            if representative.user_id != request.user.id:
+                raise serializers.ValidationError(
+                    "You cannot assign this pharmacy to another representative."
+                )
+
+        return representative
+
+    def validate(self, attrs):
+        is_supportive = attrs.get(
+            "is_supportive",
+            getattr(self.instance, "is_supportive", False),
+        )
+
+        reason = attrs.get(
+            "not_supportive_reason",
+            getattr(self.instance, "not_supportive_reason", None),
+        )
+
+        if not is_supportive and not reason:
+            raise serializers.ValidationError(
+                {
+                    "not_supportive_reason": (
+                        "A reason is required when the pharmacy "
+                        "is not supportive."
+                    )
+                }
+            )
+
+        if is_supportive:
+            attrs["not_supportive_reason"] = None
+
+        return attrs    
+
+class VisitReportSerializer(serializers.ModelSerializer):
+    doctor_name = serializers.CharField(
+        source="doctor.name",
+        read_only=True,
+    )
+
+    pharmacy_name = serializers.CharField(
+        source="pharmacy.name",
+        read_only=True,
+    )
+
+    representative_name = serializers.SerializerMethodField()
+    customer_name = serializers.SerializerMethodField()
+    customer_type = serializers.SerializerMethodField()
+
+    class Meta:
+        model = VisitReport
+        fields = [
+            "id",
+            "doctor",
+            "doctor_name",
+            "pharmacy",
+            "pharmacy_name",
+            "customer_name",
+            "customer_type",
+            "representative",
+            "representative_name",
+            "visit_date",
+            "report",
+            "visit_rating",
+            "notes",
+            "is_draft",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def get_customer_name(self, obj):
+        if obj.doctor:
+            return obj.doctor.name
+
+        if obj.pharmacy:
+            return obj.pharmacy.name
+
+        return None
+
+    def get_customer_type(self, obj):
+        if obj.doctor:
+            return "doctor"
+
+        if obj.pharmacy:
+            return "pharmacy"
+
+        return None
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+
+        doctor = attrs.get(
+            "doctor",
+            getattr(self.instance, "doctor", None),
+        )
+
+        pharmacy = attrs.get(
+            "pharmacy",
+            getattr(self.instance, "pharmacy", None),
+        )
+
+        representative = attrs.get(
+            "representative",
+            getattr(self.instance, "representative", None),
+        )
+
+        if doctor and pharmacy:
+            raise serializers.ValidationError(
+                "A report cannot belong to both a doctor and a pharmacy."
+            )
+
+        if not doctor and not pharmacy:
+            raise serializers.ValidationError(
+                "A report must belong to either a doctor or a pharmacy."
+            )
+
+        if request:
+            role = get_user_role_for_serializer(request.user)
+
+            if role == "representative":
+                representative = request.user.representative_profile
+                attrs["representative"] = representative
+
+            elif role == "manager":
+                if not representative:
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "A representative is required."
+                            )
+                        }
+                    )
+
+                if (
+                    representative.manager_id
+                    != request.user.manager_profile.id
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "You can only use one of your "
+                                "representatives."
+                            )
+                        }
+                    )
+
+        if doctor and representative:
+            if doctor.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "doctor": (
+                            "This doctor is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        if pharmacy and representative:
+            if pharmacy.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "pharmacy": (
+                            "This pharmacy is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        return attrs    
+
+class GiftSerializer(serializers.ModelSerializer):
+    doctor_name = serializers.CharField(
+        source="doctor.name",
+        read_only=True,
+    )
+
+    pharmacy_name = serializers.CharField(
+        source="pharmacy.name",
+        read_only=True,
+    )
+
+    representative_name = serializers.SerializerMethodField()
+    customer_name = serializers.SerializerMethodField()
+    customer_type = serializers.SerializerMethodField()
+
+    recurrence_display = serializers.CharField(
+        source="get_recurrence_frequency_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Gift
+        fields = [
+            "id",
+            "doctor",
+            "doctor_name",
+            "pharmacy",
+            "pharmacy_name",
+            "customer_name",
+            "customer_type",
+            "representative",
+            "representative_name",
+            "gift_type",
+            "gift_date",
+            "is_periodic",
+            "recurrence_frequency",
+            "recurrence_display",
+            "next_reminder_date",
+            "delivered",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "next_reminder_date",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def get_customer_name(self, obj):
+        if obj.doctor:
+            return obj.doctor.name
+
+        if obj.pharmacy:
+            return obj.pharmacy.name
+
+        return None
+
+    def get_customer_type(self, obj):
+        if obj.doctor:
+            return "doctor"
+
+        if obj.pharmacy:
+            return "pharmacy"
+
+        return None
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+
+        doctor = attrs.get(
+            "doctor",
+            getattr(self.instance, "doctor", None),
+        )
+
+        pharmacy = attrs.get(
+            "pharmacy",
+            getattr(self.instance, "pharmacy", None),
+        )
+
+        representative = attrs.get(
+            "representative",
+            getattr(self.instance, "representative", None),
+        )
+
+        is_periodic = attrs.get(
+            "is_periodic",
+            getattr(self.instance, "is_periodic", False),
+        )
+
+        recurrence_frequency = attrs.get(
+            "recurrence_frequency",
+            getattr(
+                self.instance,
+                "recurrence_frequency",
+                Gift.RECURRENCE_NONE,
+            ),
+        )
+
+        gift_date = attrs.get(
+            "gift_date",
+            getattr(self.instance, "gift_date", None),
+        )
+
+        if doctor and pharmacy:
+            raise serializers.ValidationError(
+                "A gift cannot belong to both a doctor and a pharmacy."
+            )
+
+        if not doctor and not pharmacy:
+            raise serializers.ValidationError(
+                "A gift must belong to either a doctor or a pharmacy."
+            )
+
+        if request:
+            role = get_user_role_for_serializer(request.user)
+
+            if role == "representative":
+                representative = request.user.representative_profile
+                attrs["representative"] = representative
+
+            elif role == "manager":
+                if not representative:
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "A representative is required."
+                            )
+                        }
+                    )
+
+                if (
+                    representative.manager_id
+                    != request.user.manager_profile.id
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "You can only select one of your "
+                                "representatives."
+                            )
+                        }
+                    )
+
+        if not representative:
+            raise serializers.ValidationError(
+                {
+                    "representative": (
+                        "A representative is required."
+                    )
+                }
+            )
+
+        if doctor:
+            if doctor.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "doctor": (
+                            "This doctor is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        if pharmacy:
+            if pharmacy.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "pharmacy": (
+                            "This pharmacy is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        if is_periodic:
+            if recurrence_frequency == Gift.RECURRENCE_NONE:
+                raise serializers.ValidationError(
+                    {
+                        "recurrence_frequency": (
+                            "Choose a recurrence frequency "
+                            "for a periodic gift."
+                        )
+                    }
+                )
+
+            if not gift_date:
+                raise serializers.ValidationError(
+                    {
+                        "gift_date": (
+                            "A gift date is required."
+                        )
+                    }
+                )
+
+        else:
+            attrs["recurrence_frequency"] = Gift.RECURRENCE_NONE
+            attrs["next_reminder_date"] = None
+
+        return attrs
+
+    def calculate_next_reminder_date(
+        self,
+        gift_date,
+        recurrence_frequency,
+    ):
+        if recurrence_frequency == Gift.RECURRENCE_WEEKLY:
+            return gift_date + timedelta(days=7)
+
+        if recurrence_frequency == Gift.RECURRENCE_MONTHLY:
+            return add_months(gift_date, 1)
+
+        if (
+            recurrence_frequency
+            == Gift.RECURRENCE_EVERY_THREE_MONTHS
+        ):
+            return add_months(gift_date, 3)
+
+        return None
+
+    def create(self, validated_data):
+        is_periodic = validated_data.get(
+            "is_periodic",
+            False,
+        )
+
+        recurrence_frequency = validated_data.get(
+            "recurrence_frequency",
+            Gift.RECURRENCE_NONE,
+        )
+
+        gift_date = validated_data.get("gift_date")
+
+        if is_periodic and gift_date:
+            validated_data["next_reminder_date"] = (
+                self.calculate_next_reminder_date(
+                    gift_date,
+                    recurrence_frequency,
+                )
+            )
+        else:
+            validated_data["recurrence_frequency"] = (
+                Gift.RECURRENCE_NONE
+            )
+            validated_data["next_reminder_date"] = None
+
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        is_periodic = validated_data.get(
+            "is_periodic",
+            instance.is_periodic,
+        )
+
+        recurrence_frequency = validated_data.get(
+            "recurrence_frequency",
+            instance.recurrence_frequency,
+        )
+
+        gift_date = validated_data.get(
+            "gift_date",
+            instance.gift_date,
+        )
+
+        if is_periodic:
+            validated_data["next_reminder_date"] = (
+                self.calculate_next_reminder_date(
+                    gift_date,
+                    recurrence_frequency,
+                )
+            )
+        else:
+            validated_data["recurrence_frequency"] = (
+                Gift.RECURRENCE_NONE
+            )
+            validated_data["next_reminder_date"] = None
+
+        return super().update(instance, validated_data)    
+
+class CustomerEventSerializer(serializers.ModelSerializer):
+    doctor_name = serializers.CharField(
+        source="doctor.name",
+        read_only=True,
+    )
+
+    pharmacy_name = serializers.CharField(
+        source="pharmacy.name",
+        read_only=True,
+    )
+
+    representative_name = serializers.SerializerMethodField()
+    customer_name = serializers.SerializerMethodField()
+    customer_type = serializers.SerializerMethodField()
+
+    event_type_display = serializers.CharField(
+        source="get_event_type_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = CustomerEvent
+        fields = [
+            "id",
+            "doctor",
+            "doctor_name",
+            "pharmacy",
+            "pharmacy_name",
+            "customer_name",
+            "customer_type",
+            "representative",
+            "representative_name",
+            "event_type",
+            "event_type_display",
+            "title",
+            "event_date",
+            "repeats_annually",
+            "notify_manager",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def get_customer_name(self, obj):
+        if obj.doctor:
+            return obj.doctor.name
+
+        if obj.pharmacy:
+            return obj.pharmacy.name
+
+        return None
+
+    def get_customer_type(self, obj):
+        if obj.doctor:
+            return "doctor"
+
+        if obj.pharmacy:
+            return "pharmacy"
+
+        return None
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+
+        doctor = attrs.get(
+            "doctor",
+            getattr(self.instance, "doctor", None),
+        )
+
+        pharmacy = attrs.get(
+            "pharmacy",
+            getattr(self.instance, "pharmacy", None),
+        )
+
+        representative = attrs.get(
+            "representative",
+            getattr(self.instance, "representative", None),
+        )
+
+        if doctor and pharmacy:
+            raise serializers.ValidationError(
+                "An event cannot belong to both a doctor and a pharmacy."
+            )
+
+        if not doctor and not pharmacy:
+            raise serializers.ValidationError(
+                "An event must belong to either a doctor or a pharmacy."
+            )
+
+        if request:
+            role = get_user_role_for_serializer(request.user)
+
+            if role == "representative":
+                representative = request.user.representative_profile
+                attrs["representative"] = representative
+
+            elif role == "manager":
+                if not representative:
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "A representative is required."
+                            )
+                        }
+                    )
+
+                if (
+                    representative.manager_id
+                    != request.user.manager_profile.id
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "You can only select one of your "
+                                "representatives."
+                            )
+                        }
+                    )
+
+        if not representative:
+            raise serializers.ValidationError(
+                {
+                    "representative": (
+                        "A representative is required."
+                    )
+                }
+            )
+
+        if doctor:
+            if doctor.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "doctor": (
+                            "This doctor is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        if pharmacy:
+            if pharmacy.representative_id != representative.id:
+                raise serializers.ValidationError(
+                    {
+                        "pharmacy": (
+                            "This pharmacy is not assigned to "
+                            "the selected representative."
+                        )
+                    }
+                )
+
+        return attrs    
+
+class RepresentativeLeaveSerializer(serializers.ModelSerializer):
+    representative = serializers.PrimaryKeyRelatedField(
+    queryset=Representative.objects.all(),
+    required=False,
+    )
+    representative_name = serializers.SerializerMethodField()
+
+    status_display = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = RepresentativeLeave
+        fields = [
+            "id",
+            "representative",
+            "representative_name",
+            "start_date",
+            "end_date",
+            "reason",
+            "status",
+            "status_display",
+            "manager_notes",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_representative_name(self, obj):
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+
+        representative = attrs.get(
+            "representative",
+            getattr(self.instance, "representative", None),
+        )
+
+        start_date = attrs.get(
+            "start_date",
+            getattr(self.instance, "start_date", None),
+        )
+
+        end_date = attrs.get(
+            "end_date",
+            getattr(self.instance, "end_date", None),
+        )
+
+        if start_date and end_date and end_date < start_date:
+            raise serializers.ValidationError(
+                {
+                    "end_date": (
+                        "The leave end date cannot be before "
+                        "the start date."
+                    )
+                }
+            )
+
+        if request:
+            role = get_user_role_for_serializer(request.user)
+
+            if role == "representative":
+                representative = request.user.representative_profile
+                attrs["representative"] = representative
+
+                if self.instance:
+                    if (
+                        self.instance.status
+                        != RepresentativeLeave.STATUS_PENDING
+                    ):
+                        raise serializers.ValidationError(
+                            "You cannot edit a leave request "
+                            "after it has been reviewed."
+                        )
+
+                attrs["status"] = RepresentativeLeave.STATUS_PENDING
+                attrs["manager_notes"] = None
+
+            elif role == "manager":
+                if not representative:
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "A representative is required."
+                            )
+                        }
+                    )
+
+                if (
+                    representative.manager_id
+                    != request.user.manager_profile.id
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "You can only manage leave requests "
+                                "for your own representatives."
+                            )
+                        }
+                    )
+
+            elif role == "general_manager":
+                if not representative:
+                    raise serializers.ValidationError(
+                        {
+                            "representative": (
+                                "A representative is required."
+                            )
+                        }
+                    )
+
+        if not representative:
+            raise serializers.ValidationError(
+                {
+                    "representative": (
+                        "A representative is required."
+                    )
+                }
+            )
+
+        return attrs    
+
+class NotificationSerializer(serializers.ModelSerializer):
+    representative_name = serializers.SerializerMethodField()
+    manager_name = serializers.SerializerMethodField()
+
+    notification_type_display = serializers.CharField(
+        source="get_notification_type_display",
+        read_only=True,
+    )
+
+    recipient_type = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id",
+            "representative",
+            "representative_name",
+            "manager",
+            "manager_name",
+            "recipient_type",
+            "notification_type",
+            "notification_type_display",
+            "title",
+            "message",
+            "event_date",
+            "is_read",
+            "created_at",
+        ]
+
+        read_only_fields = [
+            "representative",
+            "manager",
+            "notification_type",
+            "title",
+            "message",
+            "event_date",
+            "created_at",
+        ]
+
+    def get_representative_name(self, obj):
+        if not obj.representative:
+            return None
+
+        user = obj.representative.user
+        return user.get_full_name() or user.username
+
+    def get_manager_name(self, obj):
+        if not obj.manager:
+            return None
+
+        user = obj.manager.user
+        return user.get_full_name() or user.username
+
+    def get_recipient_type(self, obj):
+        if obj.representative:
+            return "representative"
+
+        if obj.manager:
+            return "manager"
+
+        return None    

@@ -1,0 +1,220 @@
+from django.urls import path
+
+from .views import (
+    AreaDetailView,
+    AreaListCreateView,
+    CurrentUserView,
+    DoctorDetailView,
+    DoctorListCreateView,
+    DraftReportListView,
+    LoginView,
+    LogoutView,
+    ManagerDetailView,
+    ManagerListCreateView,
+    PharmacyDetailView,
+    PharmacyListCreateView,
+    RepresentativeDetailView,
+    RepresentativeListCreateView,
+    VisitReportDetailView,
+    VisitReportListCreateView,
+    DueGiftReminderListView,
+    GiftDetailView,
+    GiftListCreateView,
+    CustomerEventDetailView,
+    CustomerEventListCreateView,
+    TodayCustomerEventListView,
+    UpcomingCustomerEventListView,
+    RepresentativeLeaveDetailView,
+    RepresentativeLeaveListCreateView,
+    RepresentativeLeaveReviewView,
+    GenerateDueNotificationsView,
+    NotificationDetailView,
+    NotificationListView,
+    NotificationMarkAllReadView,
+    NotificationMarkReadView,
+    NotificationUnreadCountView,
+    DashboardSummaryView,
+    MonthlyReportSummaryView,
+    TodayCompletedReportsView,
+    )
+
+
+urlpatterns = [
+    path(
+        "auth/login/",
+        LoginView.as_view(),
+        name="login",
+    ),
+    path(
+        "auth/logout/",
+        LogoutView.as_view(),
+        name="logout",
+    ),
+    path(
+        "auth/me/",
+        CurrentUserView.as_view(),
+        name="current-user",
+    ),
+
+    path(
+        "representatives/",
+        RepresentativeListCreateView.as_view(),
+        name="representative-list-create",
+    ),
+    path(
+        "representatives/<int:pk>/",
+        RepresentativeDetailView.as_view(),
+        name="representative-detail",
+    ),
+    path(
+    "areas/",
+    AreaListCreateView.as_view(),
+    name="area-list-create",
+),
+path(
+    "areas/<int:pk>/",
+    AreaDetailView.as_view(),
+    name="area-detail",
+),
+
+path(
+    "managers/",
+    ManagerListCreateView.as_view(),
+    name="manager-list-create",
+),
+path(
+    "managers/<int:pk>/",
+    ManagerDetailView.as_view(),
+    name="manager-detail",
+),
+path(
+    "doctors/",
+    DoctorListCreateView.as_view(),
+    name="doctor-list-create",
+),
+path(
+    "doctors/<int:pk>/",
+    DoctorDetailView.as_view(),
+    name="doctor-detail",
+),
+path(
+    "pharmacies/",
+    PharmacyListCreateView.as_view(),
+    name="pharmacy-list-create",
+),
+path(
+    "pharmacies/<int:pk>/",
+    PharmacyDetailView.as_view(),
+    name="pharmacy-detail",
+),
+path(
+    "reports/",
+    VisitReportListCreateView.as_view(),
+    name="report-list-create",
+),
+path(
+    "reports/drafts/",
+    DraftReportListView.as_view(),
+    name="draft-report-list",
+),
+path(
+    "reports/<int:pk>/",
+    VisitReportDetailView.as_view(),
+    name="report-detail",
+),
+path(
+    "gifts/",
+    GiftListCreateView.as_view(),
+    name="gift-list-create",
+),
+path(
+    "gifts/reminders/due/",
+    DueGiftReminderListView.as_view(),
+    name="due-gift-reminder-list",
+),
+path(
+    "gifts/<int:pk>/",
+    GiftDetailView.as_view(),
+    name="gift-detail",
+),
+path(
+    "events/",
+    CustomerEventListCreateView.as_view(),
+    name="customer-event-list-create",
+),
+path(
+    "events/upcoming/",
+    UpcomingCustomerEventListView.as_view(),
+    name="upcoming-customer-events",
+),
+path(
+    "events/today/",
+    TodayCustomerEventListView.as_view(),
+    name="today-customer-events",
+),
+path(
+    "events/<int:pk>/",
+    CustomerEventDetailView.as_view(),
+    name="customer-event-detail",
+),
+path(
+    "leaves/",
+    RepresentativeLeaveListCreateView.as_view(),
+    name="representative-leave-list-create",
+),
+path(
+    "leaves/<int:pk>/review/",
+    RepresentativeLeaveReviewView.as_view(),
+    name="representative-leave-review",
+),
+path(
+    "leaves/<int:pk>/",
+    RepresentativeLeaveDetailView.as_view(),
+    name="representative-leave-detail",
+),
+path(
+    "notifications/",
+    NotificationListView.as_view(),
+    name="notification-list",
+),
+path(
+    "notifications/generate/",
+    GenerateDueNotificationsView.as_view(),
+    name="generate-due-notifications",
+),
+path(
+    "notifications/unread-count/",
+    NotificationUnreadCountView.as_view(),
+    name="notification-unread-count",
+),
+path(
+    "notifications/mark-all-read/",
+    NotificationMarkAllReadView.as_view(),
+    name="notification-mark-all-read",
+),
+path(
+    "notifications/<int:pk>/read/",
+    NotificationMarkReadView.as_view(),
+    name="notification-mark-read",
+),
+path(
+    "notifications/<int:pk>/",
+    NotificationDetailView.as_view(),
+    name="notification-detail",
+),
+path(
+    "dashboard/",
+    DashboardSummaryView.as_view(),
+    name="dashboard-summary",
+),
+path(
+    "dashboard/monthly-reports/",
+    MonthlyReportSummaryView.as_view(),
+    name="monthly-report-summary",
+),
+path(
+    "dashboard/today-reports/",
+    TodayCompletedReportsView.as_view(),
+    name="today-completed-reports",
+),
+]

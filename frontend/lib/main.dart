@@ -1,0 +1,8906 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+const String apiBaseUrl = 'http://127.0.0.1:8000/api';
+
+class AppSession {
+  static String? token;
+  static Map<String, dynamic>? user;
+
+  static void clear() {
+    token = null;
+    user = null;
+  }
+}
+
+void main() {
+  runApp(const MedicalCrmApp());
+}
+
+final List<Map<String, String>> visitDrafts = [];
+
+Future<void> confirmLogout(BuildContext context) async {
+  final shouldLogout = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Sign out?'),
+      content: const Text('Are you sure you want to sign out of this account?'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Sign Out'),
+        ),
+      ],
+    ),
+  );
+
+  if (shouldLogout == true && context.mounted) {
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginPage()),
+      (route) => false,
+    );
+  }
+}
+
+final Map<String, Map<String, bool>> notificationPreferences = {};
+
+Map<String, bool> notificationSettingsFor(String accountName, String role) {
+  return notificationPreferences.putIfAbsent(accountName, () {
+    return {
+      'Gifts': true,
+      'Recurring Gifts': true,
+      'Birthdays': true,
+      'Events': true,
+      'Reports': true,
+      'Leaves': role != 'representative',
+    };
+  });
+}
+
+final List<Map<String, String>> customerEvents = [
+  {
+    'customer': 'د. أحمد محمد',
+    'customerType': 'Doctor',
+    'type': 'Birthday',
+    'title': 'Doctor birthday',
+    'date': '2026-08-12',
+    'repeatYearly': 'Yes',
+    'notifyManager': 'Yes',
+    'notes': 'Send a birthday greeting one day before.',
+  },
+  {
+    'customer': 'صيدلية الحياة',
+    'customerType': 'Pharmacy',
+    'type': 'Private Event',
+    'title': 'Pharmacy anniversary',
+    'date': '2026-09-05',
+    'repeatYearly': 'Yes',
+    'notifyManager': 'Yes',
+    'notes': 'Prepare a small appreciation gift.',
+  },
+];
+
+class MedicalCrmApp extends StatelessWidget {
+  const MedicalCrmApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Medical CRM',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+      home: const LoginPage(),
+    );
+  }
+}
+
+class LoginPage extends StatefulWidget {
+  const LoginPage({super.key});
+
+  @override
+  State<LoginPage> createState() => _LoginPageState();
+}
+
+class _LoginPageState extends State<LoginPage> {
+  final usernameController = TextEditingController();
+  final passwordController = TextEditingController();
+
+  bool obscurePassword = true;
+  bool isLoading = false;
+  String? errorMessage;
+
+  @override
+  void dispose() {
+    usernameController.dispose();
+    passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _login() async {
+    final username = usernameController.text.trim();
+    final password = passwordController.text;
+
+    if (username.isEmpty || password.isEmpty) {
+      setState(() {
+        errorMessage = 'Username and password are required';
+      });
+      return;
+    }
+
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('$apiBaseUrl/auth/login/'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'username': username, 'password': password}),
+      );
+
+      final Map<String, dynamic> data =
+          jsonDecode(response.body) as Map<String, dynamic>;
+
+      if (response.statusCode != 200 || data['success'] != true) {
+        if (!mounted) return;
+
+        setState(() {
+          errorMessage = data['message']?.toString() ?? 'Login failed';
+        });
+
+        return;
+      }
+
+      final String token = data['token'].toString();
+
+      final Map<String, dynamic> user = data['user'] as Map<String, dynamic>;
+
+      AppSession.token = token;
+      AppSession.user = user;
+
+      final String role = user['role']?.toString() ?? 'unknown';
+
+      final String name =
+          user['full_name']?.toString().trim().isNotEmpty == true
+          ? user['full_name'].toString()
+          : user['username'].toString();
+
+      if (!mounted) return;
+
+      if (role == 'representative') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => DoctorListPage(representativeName: name),
+          ),
+        );
+
+        return;
+      }
+
+      if (role == 'manager' || role == 'general_manager') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AdminDashboardPage(role: role, signedInName: name),
+          ),
+        );
+
+        return;
+      }
+
+      setState(() {
+        errorMessage = 'This account does not have a valid CRM role.';
+      });
+    } on FormatException {
+      if (!mounted) return;
+
+      setState(() {
+        errorMessage = 'The server returned an invalid response.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        errorMessage = 'Could not connect to the backend server.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLoading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: SizedBox(
+              width: 420,
+              child: Card(
+                elevation: 4,
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.medical_services, size: 60),
+
+                      const SizedBox(height: 16),
+
+                      const Text(
+                        'Medical CRM',
+                        style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+
+                      const SizedBox(height: 6),
+
+                      Text(
+                        'Sign in to continue',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+
+                      const SizedBox(height: 24),
+
+                      TextField(
+                        controller: usernameController,
+                        enabled: !isLoading,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: 'Username',
+                          prefixIcon: Icon(Icons.person_outline),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      TextField(
+                        controller: passwordController,
+                        enabled: !isLoading,
+                        obscureText: obscurePassword,
+                        onSubmitted: (_) {
+                          if (!isLoading) {
+                            _login();
+                          }
+                        },
+                        decoration: InputDecoration(
+                          labelText: 'Password',
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          suffixIcon: IconButton(
+                            tooltip: obscurePassword
+                                ? 'Show password'
+                                : 'Hide password',
+                            onPressed: isLoading
+                                ? null
+                                : () {
+                                    setState(() {
+                                      obscurePassword = !obscurePassword;
+                                    });
+                                  },
+                            icon: Icon(
+                              obscurePassword
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                          ),
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+
+                      if (errorMessage != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          errorMessage!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ],
+
+                      const SizedBox(height: 20),
+
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: isLoading ? null : _login,
+                          child: isLoading
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Sign In'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class NotificationSettingsPage extends StatefulWidget {
+  final String role;
+  final String signedInName;
+
+  const NotificationSettingsPage({
+    super.key,
+    required this.role,
+    required this.signedInName,
+  });
+
+  @override
+  State<NotificationSettingsPage> createState() =>
+      _NotificationSettingsPageState();
+}
+
+class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
+  late Map<String, bool> settings;
+
+  bool get isRepresentative => widget.role == 'representative';
+
+  @override
+  void initState() {
+    super.initState();
+    settings = notificationSettingsFor(widget.signedInName, widget.role);
+  }
+
+  String _descriptionFor(String type) {
+    switch (type) {
+      case 'Gifts':
+        return 'One-time gift reminders and overdue gifts.';
+      case 'Recurring Gifts':
+        return 'Weekly, monthly, and every-three-month gift reminders.';
+      case 'Birthdays':
+        return 'Customer birthday reminders.';
+      case 'Events':
+        return 'Private and important customer events.';
+      case 'Reports':
+        return isRepresentative
+            ? 'Important report-related notifications.'
+            : 'Important reports submitted by your representatives.';
+      case 'Leaves':
+        return 'Representative leave notifications.';
+      default:
+        return '';
+    }
+  }
+
+  IconData _iconFor(String type) {
+    switch (type) {
+      case 'Gifts':
+        return Icons.card_giftcard_outlined;
+      case 'Recurring Gifts':
+        return Icons.autorenew;
+      case 'Birthdays':
+        return Icons.cake_outlined;
+      case 'Events':
+        return Icons.event_note_outlined;
+      case 'Reports':
+        return Icons.description_outlined;
+      case 'Leaves':
+        return Icons.beach_access_outlined;
+      default:
+        return Icons.notifications_outlined;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleTypes = settings.keys
+        .where((type) => !isRepresentative || type != 'Leaves')
+        .toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notification Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.tune),
+              title: Text(widget.signedInName),
+              subtitle: Text(
+                isRepresentative
+                    ? 'Choose the reminders you receive.'
+                    : 'Choose the team notifications you receive.',
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          ...visibleTypes.map(
+            (type) => SwitchListTile(
+              secondary: Icon(_iconFor(type)),
+              title: Text(type),
+              subtitle: Text(_descriptionFor(type)),
+              value: settings[type] ?? true,
+              onChanged: (value) {
+                setState(() {
+                  settings[type] = value;
+                });
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.check),
+            label: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class NotificationCenterPage extends StatefulWidget {
+  final String role;
+  final String signedInName;
+
+  const NotificationCenterPage({
+    super.key,
+    required this.role,
+    required this.signedInName,
+  });
+
+  @override
+  State<NotificationCenterPage> createState() => _NotificationCenterPageState();
+}
+
+class _NotificationCenterPageState extends State<NotificationCenterPage> {
+  String selectedFilter = 'All';
+
+  final List<Map<String, dynamic>> notifications = [
+    {
+      'title': 'Birthday Tomorrow',
+      'message': "Dr. Ahmad's birthday is tomorrow.",
+      'type': 'Birthdays',
+      'representative': 'Ahmad Ali',
+      'time': '10 minutes ago',
+      'read': false,
+      'important': true,
+    },
+    {
+      'title': 'Recurring Gift Due',
+      'message': 'The monthly gift for Al Noor Pharmacy is due today.',
+      'type': 'Recurring Gifts',
+      'representative': 'Ahmad Ali',
+      'time': '35 minutes ago',
+      'read': false,
+      'important': true,
+    },
+    {
+      'title': 'Private Customer Event',
+      'message': 'Dr. Hiba has a private customer event in two days.',
+      'type': 'Events',
+      'representative': 'Omar Hassan',
+      'time': '1 hour ago',
+      'read': false,
+      'important': true,
+    },
+    {
+      'title': 'Gift Overdue',
+      'message': 'A recurring gift assigned to Khaled Mahmoud is overdue.',
+      'type': 'Gifts',
+      'representative': 'Khaled Mahmoud',
+      'time': 'Yesterday',
+      'read': false,
+      'important': true,
+    },
+    {
+      'title': 'Visit Report Submitted',
+      'message': 'Khaled Mahmoud submitted a report for Dr. Rana.',
+      'type': 'Reports',
+      'representative': 'Khaled Mahmoud',
+      'time': 'Yesterday',
+      'read': true,
+      'important': false,
+    },
+    {
+      'title': 'Representative Leave',
+      'message': 'Omar Hassan added leave from 14 Aug to 16 Aug.',
+      'type': 'Leaves',
+      'representative': 'Omar Hassan',
+      'time': 'Yesterday',
+      'read': false,
+      'important': true,
+    },
+  ];
+
+  bool get isGeneralManager => widget.role == 'general_manager';
+  bool get isManager => widget.role == 'manager';
+
+  Map<String, bool> get settings =>
+      notificationSettingsFor(widget.signedInName, widget.role);
+
+  bool _isTypeEnabled(String type) {
+    if (widget.role == 'representative' && type == 'Leaves') {
+      return false;
+    }
+    return settings[type] ?? true;
+  }
+
+  List<String> get visibleRepresentatives {
+    if (widget.role == 'representative') {
+      return [widget.signedInName];
+    }
+    if (isGeneralManager) {
+      return const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
+    }
+    if (widget.signedInName == 'Manager Lina') {
+      return const ['Khaled Mahmoud'];
+    }
+    return const ['Ahmad Ali', 'Omar Hassan'];
+  }
+
+  List<Map<String, dynamic>> get visibleNotifications {
+    return notifications.where((notification) {
+      final belongsToVisibleTeam = visibleRepresentatives.contains(
+        notification['representative'],
+      );
+      final type = notification['type'] as String;
+      final matchesFilter =
+          selectedFilter == 'All' ||
+          (selectedFilter == 'Unread' && notification['read'] == false) ||
+          type == selectedFilter;
+      return belongsToVisibleTeam && _isTypeEnabled(type) && matchesFilter;
+    }).toList();
+  }
+
+  int get unreadCount => notifications.where((notification) {
+    return visibleRepresentatives.contains(notification['representative']) &&
+        _isTypeEnabled(notification['type'] as String) &&
+        notification['read'] == false;
+  }).length;
+
+  IconData _iconForType(String type) {
+    switch (type) {
+      case 'Gifts':
+        return Icons.card_giftcard_outlined;
+      case 'Recurring Gifts':
+        return Icons.autorenew;
+      case 'Birthdays':
+        return Icons.cake_outlined;
+      case 'Events':
+        return Icons.event_note_outlined;
+      case 'Reports':
+        return Icons.description_outlined;
+      case 'Leaves':
+        return Icons.beach_access_outlined;
+      default:
+        return Icons.notifications_outlined;
+    }
+  }
+
+  void _markAllAsRead() {
+    setState(() {
+      for (final notification in notifications) {
+        if (visibleRepresentatives.contains(notification['representative'])) {
+          notification['read'] = true;
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = visibleNotifications;
+    final filters = <String>[
+      'All',
+      'Unread',
+      'Gifts',
+      'Recurring Gifts',
+      'Birthdays',
+      'Events',
+      'Reports',
+      if (widget.role != 'representative') 'Leaves',
+    ];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Notifications'),
+        actions: [
+          IconButton(
+            tooltip: 'Notification settings',
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => NotificationSettingsPage(
+                    role: widget.role,
+                    signedInName: widget.signedInName,
+                  ),
+                ),
+              );
+              if (mounted) {
+                setState(() {
+                  if (selectedFilter != 'All' &&
+                      selectedFilter != 'Unread' &&
+                      !_isTypeEnabled(selectedFilter)) {
+                    selectedFilter = 'All';
+                  }
+                });
+              }
+            },
+            icon: const Icon(Icons.settings_outlined),
+          ),
+          TextButton(
+            onPressed: unreadCount == 0 ? null : _markAllAsRead,
+            child: const Text('Mark all read'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Card(
+              child: ListTile(
+                leading: const Icon(Icons.notifications_active_outlined),
+                title: Text(
+                  '$unreadCount unread notification${unreadCount == 1 ? '' : 's'}',
+                ),
+                subtitle: Text(
+                  widget.role == 'representative'
+                      ? 'Only reminders related to your customers'
+                      : isGeneralManager
+                      ? 'Notifications from all representatives'
+                      : 'Notifications from your representatives only',
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 54,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              scrollDirection: Axis.horizontal,
+              itemCount: filters.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final filter = filters[index];
+                return ChoiceChip(
+                  label: Text(filter),
+                  selected: selectedFilter == filter,
+                  onSelected: (_) {
+                    setState(() {
+                      selectedFilter = filter;
+                    });
+                  },
+                );
+              },
+            ),
+          ),
+          Expanded(
+            child: items.isEmpty
+                ? const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.notifications_none, size: 54),
+                        SizedBox(height: 12),
+                        Text('No notifications in this category'),
+                      ],
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      final notification = items[index];
+                      final isRead = notification['read'] == true;
+                      return Card(
+                        color: isRead
+                            ? null
+                            : Theme.of(context).colorScheme.primaryContainer
+                                  .withValues(alpha: 0.35),
+                        child: ListTile(
+                          leading: CircleAvatar(
+                            child: Icon(
+                              _iconForType(notification['type'] as String),
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  notification['title'] as String,
+                                  style: TextStyle(
+                                    fontWeight: isRead
+                                        ? FontWeight.normal
+                                        : FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              if (!isRead)
+                                Container(
+                                  width: 9,
+                                  height: 9,
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(notification['message'] as String),
+                                const SizedBox(height: 7),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 5,
+                                  children: [
+                                    Chip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        notification['type'] as String,
+                                      ),
+                                    ),
+                                    if (widget.role != 'representative')
+                                      Chip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: const Icon(
+                                          Icons.badge_outlined,
+                                          size: 17,
+                                        ),
+                                        label: Text(
+                                          notification['representative']
+                                              as String,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  notification['time'] as String,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          onTap: () {
+                            setState(() {
+                              notification['read'] = true;
+                            });
+                            showDialog<void>(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: Text(notification['title'] as String),
+                                content: Text(
+                                  notification['message'] as String,
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(context),
+                                    child: const Text('Close'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DoctorListPage extends StatefulWidget {
+  final String representativeName;
+
+  const DoctorListPage({super.key, this.representativeName = 'Representative'});
+
+  @override
+  State<DoctorListPage> createState() => _DoctorListPageState();
+}
+
+class _DoctorListPageState extends State<DoctorListPage> {
+  String searchText = '';
+  int selectedTab = 0;
+
+  List<Map<String, dynamic>> apiDoctors = [];
+  bool isLoadingDoctors = true;
+  String? doctorsError;
+
+ 
+
+  final pharmacists = const [
+    'صيدلية الحياة',
+    'صيدلية الشفاء',
+    'صيدلية النور',
+    'صيدلية الأمل',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDoctors();
+  }
+
+  Future<void> _loadDoctors() async {
+    final token = AppSession.token;
+
+    if (token == null) {
+      setState(() {
+        isLoadingDoctors = false;
+        doctorsError = 'No login token found.';
+      });
+      return;
+    }
+
+    try {
+      final response = await http.get(
+        Uri.parse('$apiBaseUrl/doctors/'),
+        headers: {'Authorization': 'Token $token'},
+      );
+
+      if (!mounted) return;
+
+      if (response.statusCode != 200) {
+        setState(() {
+          isLoadingDoctors = false;
+          doctorsError = 'Failed to load doctors: ${response.statusCode}';
+        });
+        return;
+      }
+
+      final decoded = jsonDecode(response.body);
+
+      final List<dynamic> data = decoded as List<dynamic>;
+
+      setState(() {
+        apiDoctors = data
+            .map((item) => Map<String, dynamic>.from(item as Map))
+            .toList();
+
+        isLoadingDoctors = false;
+        doctorsError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        isLoadingDoctors = false;
+        doctorsError = 'Could not connect to backend.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+  final List<String> currentList = selectedTab == 0
+    ? apiDoctors
+          .map((doctor) => doctor['name']?.toString() ?? '')
+          .where((name) => name.isNotEmpty)
+          .toList()
+    : pharmacists;
+
+  final query = searchText.trim().toLowerCase();
+
+final filteredList = currentList
+    .where(
+      (item) => item.toLowerCase().contains(query),
+    )
+    .toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Medical CRM • ${widget.representativeName}'),
+        actions: [
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => NotificationCenterPage(
+                    role: 'representative',
+                    signedInName: widget.representativeName,
+                  ),
+                ),
+              );
+            },
+            icon: const Badge(
+              label: Text('2'),
+              child: Icon(Icons.notifications_outlined),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More options',
+            onSelected: (value) {
+              switch (value) {
+                case 'drafts':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DraftReportsPage()),
+                  );
+                  break;
+                case 'leave':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const RepresentativeLeavePage(),
+                    ),
+                  );
+                  break;
+                case 'area':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AreaVisitsPage()),
+                  );
+                  break;
+                case 'not_supportive':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const NotSupportiveDoctorsPage(),
+                    ),
+                  );
+                  break;
+                case 'gifts':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const GiftRemindersPage(),
+                    ),
+                  );
+                  break;
+                case 'logout':
+                  confirmLogout(context);
+                  break;
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'drafts',
+                child: ListTile(
+                  leading: Icon(Icons.drafts_outlined),
+                  title: Text('Draft Reports'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'leave',
+                child: ListTile(
+                  leading: Icon(Icons.beach_access_outlined),
+                  title: Text('Leave'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'area',
+                child: ListTile(
+                  leading: Icon(Icons.map_outlined),
+                  title: Text('Area Visits'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'not_supportive',
+                child: ListTile(
+                  leading: Icon(Icons.warning_amber_outlined),
+                  title: Text('Not Supportive Doctors'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'gifts',
+                child: ListTile(
+                  leading: Icon(Icons.card_giftcard_outlined),
+                  title: Text('Gift Reminders'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'logout',
+                child: ListTile(
+                  leading: Icon(Icons.logout),
+                  title: Text('Sign Out'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            if (isLoadingDoctors)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+
+            if (doctorsError != null)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  doctorsError!,
+                  style: const TextStyle(color: Colors.red),
+                ),
+              ),
+
+           
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Doctors')),
+                ButtonSegment(value: 1, label: Text('Pharmacists')),
+              ],
+              selected: {selectedTab},
+              onSelectionChanged: (value) {
+                setState(() {
+                  selectedTab = value.first;
+                  searchText = '';
+                });
+              },
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.today),
+                title: const Text('Today Reports'),
+                subtitle: const Text('Completed reports today'),
+                trailing: const Text(
+                  '5',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                ),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const TodayReportsPage()),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              onChanged: (value) {
+                setState(() {
+                  searchText = value;
+                });
+              },
+              decoration: InputDecoration(
+                labelText: selectedTab == 0
+                    ? 'Search doctor'
+                    : 'Search pharmacist',
+                prefixIcon: const Icon(Icons.search),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Expanded(
+              child: ListView.separated(
+                itemCount: filteredList.length,
+                separatorBuilder: (_, __) => const Divider(),
+                itemBuilder: (context, index) {
+                  final name = filteredList[index];
+
+                  return ListTile(
+                    title: Text(name),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => selectedTab == 0
+                              ? DoctorDetailsPage(doctorName: name)
+                              : PharmacistDetailsPage(pharmacistName: name),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class PharmacistDetailsPage extends StatelessWidget {
+  final String pharmacistName;
+
+  const PharmacistDetailsPage({super.key, required this.pharmacistName});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(pharmacistName)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _InfoCard(
+            title: 'Pharmacist Info',
+            children: [
+              _InfoRow(label: 'Pharmacy name', value: pharmacistName),
+              const _InfoRow(
+                label: 'Area / Specific address',
+                value: 'المزة - قرب جامع الأكرم',
+              ),
+              const _InfoRow(label: 'Rating', value: 'A'),
+              const _InfoRow(label: 'Supportive', value: 'Yes'),
+              const _InfoRow(label: 'Not supportive reason', value: '-'),
+              const _InfoRow(label: 'Cosmetics classification', value: 'A+'),
+              const _InfoRow(
+                label: 'Responsible pharmacist',
+                value: 'د. محمد علي',
+              ),
+              const _InfoRow(label: 'Mobile number', value: '0930000000'),
+              const _InfoRow(label: 'Social media activity', value: 'Active'),
+              const _InfoRow(label: 'Personal use', value: 'Yes'),
+              const _InfoRow(
+                label: 'Personal use delivery date',
+                value: '2026-06-20',
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      EditPharmacistInfoPage(pharmacistName: pharmacistName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.edit),
+            label: const Text('Edit Pharmacist Info'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => CustomerEventsPage(
+                    customerName: pharmacistName,
+                    customerType: 'Pharmacy',
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.event_note_outlined),
+            label: const Text('Birthdays & Private Events'),
+          ),
+          const SizedBox(height: 16),
+          _InfoCard(
+            title: 'Reports',
+            children: const [
+              _ReportItem(
+                date: '2026-06-25',
+                text: 'تمت زيارة الصيدلية ومتابعة توفر المنتج.',
+              ),
+              _ReportItem(
+                date: '2026-06-18',
+                text: 'تم تسليم مواد تعريفية للصيدلية.',
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _InfoCard(
+            title: 'Gifts',
+            children: const [
+              _InfoRow(label: 'Last gift', value: 'Samples box'),
+              _InfoRow(label: 'Next reminder', value: '2026-07-25'),
+            ],
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      AddVisitReportPage(doctorName: pharmacistName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.add),
+            label: const Text('Add Report'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AddGiftPage(doctorName: pharmacistName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.card_giftcard),
+            label: const Text('Add Gift'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DoctorDetailsPage extends StatelessWidget {
+  final String doctorName;
+
+  const DoctorDetailsPage({super.key, required this.doctorName});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(doctorName)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _InfoCard(
+            title: 'Doctor Info',
+            children: [
+              _InfoRow(label: 'Name', value: doctorName),
+              _InfoRow(
+                label: 'Area / Specific address',
+                value: 'حي الورود - جانب فلافل الشعلة',
+              ),
+              _InfoRow(label: 'Specialty', value: 'جلدية'),
+              _InfoRow(label: 'Rating', value: 'A+'),
+              _InfoRow(label: 'Phone numbers', value: '0930000000'),
+              _InfoRow(label: 'Clinic hours', value: 'كل يوم من 6-7'),
+              _InfoRow(label: 'Detailed address', value: 'جانب فلافل الشعلة'),
+              _InfoRow(label: 'Linked pharmacies', value: 'العلاء - ندى'),
+              _InfoRow(
+                label: 'Hospitals / Centers + Position',
+                value: 'مشفى 601',
+              ),
+              _InfoRow(
+                label: 'Secretary / Printed prescriptions importance',
+                value: '-',
+              ),
+              _InfoRow(label: 'Personal use', value: '-'),
+              _InfoRow(label: 'Personal use delivery date', value: '-'),
+              _InfoRow(label: 'Social media activity', value: 'فعال'),
+              _InfoRow(label: 'Doctor type', value: 'Pushover (Friendly)'),
+              _InfoRow(label: 'Birth date', value: '-'),
+              _InfoRow(label: 'Special occasions', value: '-'),
+              _InfoRow(label: 'Supportive', value: 'Yes'),
+              _InfoRow(label: 'Not supportive reason', value: '-'),
+            ],
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => EditDoctorInfoPage(doctorName: doctorName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.edit),
+            label: const Text('Edit Doctor Info'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => CustomerEventsPage(
+                    customerName: doctorName,
+                    customerType: 'Doctor',
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.event_note_outlined),
+            label: const Text('Birthdays & Private Events'),
+          ),
+          const SizedBox(height: 16),
+          _InfoCard(
+            title: 'Visit Reports',
+            children: const [
+              _ReportItem(
+                date: '2026-06-25',
+                text: 'زيارة ممتازة، الطبيب مهتم بالمنتج.',
+              ),
+              _ReportItem(date: '2026-06-18', text: 'تمت المتابعة وطلب عينات.'),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _InfoCard(
+            title: 'Gifts',
+            children: const [
+              _InfoRow(label: 'Last gift', value: 'Notebook'),
+              _InfoRow(label: 'Next reminder', value: '2026-07-25'),
+            ],
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AddVisitReportPage(doctorName: doctorName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.add),
+            label: const Text('Add Visit Report'),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AddGiftPage(doctorName: doctorName),
+                ),
+              );
+            },
+            icon: const Icon(Icons.card_giftcard),
+            label: const Text('Add Gift'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class CustomerEventsPage extends StatefulWidget {
+  final String customerName;
+  final String customerType;
+
+  const CustomerEventsPage({
+    super.key,
+    required this.customerName,
+    required this.customerType,
+  });
+
+  @override
+  State<CustomerEventsPage> createState() => _CustomerEventsPageState();
+}
+
+class _CustomerEventsPageState extends State<CustomerEventsPage> {
+  List<Map<String, String>> get events => customerEvents
+      .where((event) => event['customer'] == widget.customerName)
+      .toList();
+
+  Future<void> _addEvent() async {
+    final result = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerEventFormPage(
+          customerName: widget.customerName,
+          customerType: widget.customerType,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+    setState(() => customerEvents.add(result));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Customer event saved')));
+  }
+
+  Future<void> _editEvent(Map<String, String> event) async {
+    final result = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerEventFormPage(
+          customerName: widget.customerName,
+          customerType: widget.customerType,
+          existingEvent: event,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+    final index = customerEvents.indexOf(event);
+    if (index != -1) {
+      setState(() => customerEvents[index] = result);
+    }
+  }
+
+  Future<void> _deleteEvent(Map<String, String> event) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete event?'),
+        content: Text('Delete “${event['title']}”?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      setState(() => customerEvents.remove(event));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final customerEventsList = events;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Birthdays & Private Events'),
+        actions: [
+          IconButton(
+            tooltip: 'Add Event',
+            onPressed: _addEvent,
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
+      body: customerEventsList.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.event_busy_outlined, size: 64),
+                    const SizedBox(height: 16),
+                    Text(
+                      'No events added for ${widget.customerName}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 18),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _addEvent,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add First Event'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: customerEventsList.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final event = customerEventsList[index];
+                return Card(
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      child: Icon(
+                        event['type'] == 'Birthday'
+                            ? Icons.cake_outlined
+                            : Icons.event_outlined,
+                      ),
+                    ),
+                    title: Text(event['title'] ?? 'Customer Event'),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${event['type']} • ${event['date']}'),
+                          Text(
+                            'Repeats yearly: ${event['repeatYearly']} • Manager notified: ${event['notifyManager']}',
+                          ),
+                          if ((event['notes'] ?? '').isNotEmpty)
+                            Text(event['notes']!),
+                        ],
+                      ),
+                    ),
+                    isThreeLine: true,
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (value) {
+                        if (value == 'edit') _editEvent(event);
+                        if (value == 'delete') _deleteEvent(event);
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'edit', child: Text('Edit')),
+                        PopupMenuItem(value: 'delete', child: Text('Delete')),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+      floatingActionButton: customerEventsList.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _addEvent,
+              icon: const Icon(Icons.add),
+              label: const Text('Add Event'),
+            ),
+    );
+  }
+}
+
+class CustomerEventFormPage extends StatefulWidget {
+  final String customerName;
+  final String customerType;
+  final Map<String, String>? existingEvent;
+
+  const CustomerEventFormPage({
+    super.key,
+    required this.customerName,
+    required this.customerType,
+    this.existingEvent,
+  });
+
+  @override
+  State<CustomerEventFormPage> createState() => _CustomerEventFormPageState();
+}
+
+class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController titleController;
+  late final TextEditingController notesController;
+  late String eventType;
+  late DateTime selectedDate;
+  late bool repeatYearly;
+  late bool notifyManager;
+
+  @override
+  void initState() {
+    super.initState();
+    final event = widget.existingEvent;
+    titleController = TextEditingController(text: event?['title'] ?? '');
+    notesController = TextEditingController(text: event?['notes'] ?? '');
+    eventType = event?['type'] ?? 'Birthday';
+    selectedDate = DateTime.tryParse(event?['date'] ?? '') ?? DateTime.now();
+    repeatYearly = event?['repeatYearly'] != 'No';
+    notifyManager = event?['notifyManager'] != 'No';
+  }
+
+  @override
+  void dispose() {
+    titleController.dispose();
+    notesController.dispose();
+    super.dispose();
+  }
+
+  String _formatDate(DateTime date) {
+    final month = date.month.toString().padLeft(2, '0');
+    final day = date.day.toString().padLeft(2, '0');
+    return '${date.year}-$month-$day';
+  }
+
+  Future<void> _pickDate() async {
+    final date = await showDatePicker(
+      context: context,
+      initialDate: selectedDate,
+      firstDate: DateTime(1950),
+      lastDate: DateTime(2100),
+    );
+    if (date != null) setState(() => selectedDate = date);
+  }
+
+  void _save() {
+    if (!formKey.currentState!.validate()) return;
+    Navigator.pop(context, <String, String>{
+      'customer': widget.customerName,
+      'customerType': widget.customerType,
+      'type': eventType,
+      'title': titleController.text.trim(),
+      'date': _formatDate(selectedDate),
+      'repeatYearly': repeatYearly ? 'Yes' : 'No',
+      'notifyManager': notifyManager ? 'Yes' : 'No',
+      'notes': notesController.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.existingEvent != null;
+    return Scaffold(
+      appBar: AppBar(title: Text(editing ? 'Edit Event' : 'Add Event')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: Text(widget.customerName),
+                subtitle: Text(widget.customerType),
+              ),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: eventType,
+              decoration: const InputDecoration(
+                labelText: 'Event type',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'Birthday', child: Text('Birthday')),
+                DropdownMenuItem(
+                  value: 'Private Event',
+                  child: Text('Private Event'),
+                ),
+                DropdownMenuItem(value: 'Other', child: Text('Other')),
+              ],
+              onChanged: (value) => setState(() => eventType = value!),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: titleController,
+              decoration: const InputDecoration(
+                labelText: 'Event title',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Event title is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              shape: RoundedRectangleBorder(
+                side: BorderSide(color: Theme.of(context).colorScheme.outline),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              leading: const Icon(Icons.calendar_month_outlined),
+              title: const Text('Event date'),
+              subtitle: Text(_formatDate(selectedDate)),
+              trailing: const Icon(Icons.edit_calendar_outlined),
+              onTap: _pickDate,
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Repeat every year'),
+              subtitle: const Text('Useful for birthdays and annual occasions'),
+              value: repeatYearly,
+              onChanged: (value) => setState(() => repeatYearly = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Notify the representative’s manager'),
+              subtitle: const Text(
+                'The manager receives the same important reminder',
+              ),
+              value: notifyManager,
+              onChanged: (value) => setState(() => notifyManager = value),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              controller: notesController,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+                alignLabelWithHint: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _save,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(editing ? 'Save Changes' : 'Save Event'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+
+  const _InfoCard({required this.title, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const Divider(),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _InfoRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 3),
+          Text(value),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReportItem extends StatelessWidget {
+  final String date;
+  final String text;
+
+  const _ReportItem({required this.date, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(date),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(text),
+      ),
+      trailing: const Icon(Icons.open_in_new),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ReportDetailsPage(date: date, reportText: text),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ReportDetailsPage extends StatelessWidget {
+  final String date;
+  final String reportText;
+
+  const ReportDetailsPage({
+    super.key,
+    required this.date,
+    required this.reportText,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Report Details')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: ListView(
+              children: [
+                Text(
+                  date,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const Divider(),
+                Text(reportText, style: const TextStyle(fontSize: 16)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AddVisitReportPage extends StatefulWidget {
+  final String doctorName;
+
+  const AddVisitReportPage({super.key, required this.doctorName});
+
+  @override
+  State<AddVisitReportPage> createState() => _AddVisitReportPageState();
+}
+
+class _AddVisitReportPageState extends State<AddVisitReportPage> {
+  final TextEditingController dateController = TextEditingController();
+
+  final TextEditingController reportController = TextEditingController();
+
+  bool hasChanges = false;
+  bool isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    dateController.text = '2026-07-25';
+
+    dateController.addListener(_markAsChanged);
+    reportController.addListener(_markAsChanged);
+  }
+
+  void _markAsChanged() {
+    if (!hasChanges) {
+      setState(() {
+        hasChanges = true;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    dateController.removeListener(_markAsChanged);
+    reportController.removeListener(_markAsChanged);
+
+    dateController.dispose();
+    reportController.dispose();
+
+    super.dispose();
+  }
+
+  bool get hasDraftContent {
+    return reportController.text.trim().isNotEmpty ||
+        dateController.text.trim().isNotEmpty;
+  }
+
+  void _saveDraft({bool showMessage = true}) {
+    final reportText = reportController.text.trim();
+    final visitDate = dateController.text.trim();
+
+    if (reportText.isEmpty) {
+      if (showMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Write part of the report before saving a draft'),
+          ),
+        );
+      }
+
+      return;
+    }
+
+    final existingDraftIndex = visitDrafts.indexWhere(
+      (draft) => draft['name'] == widget.doctorName,
+    );
+
+    final draftData = {
+      'name': widget.doctorName,
+      'date': visitDate,
+      'report': reportText,
+      'lastEdited': DateTime.now().toString(),
+    };
+
+    if (existingDraftIndex == -1) {
+      visitDrafts.add(draftData);
+    } else {
+      visitDrafts[existingDraftIndex] = draftData;
+    }
+
+    setState(() {
+      hasChanges = false;
+    });
+
+    if (showMessage) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Draft saved successfully')));
+    }
+  }
+
+  Future<void> _submitReport() async {
+    final reportText = reportController.text.trim();
+    final visitDate = dateController.text.trim();
+
+    if (visitDate.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Visit date is required')));
+
+      return;
+    }
+
+    if (reportText.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Report text is required')));
+
+      return;
+    }
+
+    setState(() {
+      isSubmitting = true;
+    });
+
+    await Future.delayed(const Duration(milliseconds: 600));
+
+    visitDrafts.removeWhere((draft) => draft['name'] == widget.doctorName);
+
+    if (!mounted) return;
+
+    setState(() {
+      isSubmitting = false;
+      hasChanges = false;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Report submitted successfully')),
+    );
+
+    Navigator.pop(context);
+  }
+
+  Future<bool> _handleExit() async {
+    if (!hasChanges || !hasDraftContent) {
+      return true;
+    }
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Save report as draft?'),
+          content: const Text(
+            'You have an unfinished report. You can save it and continue later.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, 'stay');
+              },
+              child: const Text('Continue Editing'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, 'discard');
+              },
+              child: const Text('Discard'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, 'save');
+              },
+              child: const Text('Save Draft'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result == 'save') {
+      _saveDraft(showMessage: false);
+      return true;
+    }
+
+    if (result == 'discard') {
+      return true;
+    }
+
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !hasChanges,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+
+        final canLeave = await _handleExit();
+
+        if (canLeave && context.mounted) {
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Add Visit Report'),
+          actions: [
+            IconButton(
+              tooltip: 'Save Draft',
+              onPressed: _saveDraft,
+              icon: const Icon(Icons.save_outlined),
+            ),
+          ],
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ListView(
+            children: [
+              Text(
+                widget.doctorName,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              TextField(
+                controller: dateController,
+                decoration: const InputDecoration(
+                  labelText: 'Visit date',
+                  hintText: '2026-07-25',
+                  prefixIcon: Icon(Icons.calendar_today_outlined),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              TextField(
+                controller: reportController,
+                minLines: 8,
+                maxLines: null,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Report',
+                  hintText: 'Write the visit details...',
+                  alignLabelWithHint: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+
+              const SizedBox(height: 12),
+
+              Row(
+                children: [
+                  Icon(
+                    hasChanges
+                        ? Icons.sync_outlined
+                        : Icons.cloud_done_outlined,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(hasChanges ? 'Unsaved changes' : 'Changes saved'),
+                ],
+              ),
+
+              const SizedBox(height: 24),
+
+              OutlinedButton.icon(
+                onPressed: _saveDraft,
+                icon: const Icon(Icons.drafts_outlined),
+                label: const Text('Save as Draft'),
+              ),
+
+              const SizedBox(height: 12),
+
+              FilledButton.icon(
+                onPressed: isSubmitting ? null : _submitReport,
+                icon: isSubmitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check_circle_outline),
+                label: Text(isSubmitting ? 'Submitting...' : 'Submit Report'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AddGiftPage extends StatefulWidget {
+  final String doctorName;
+
+  const AddGiftPage({super.key, required this.doctorName});
+
+  @override
+  State<AddGiftPage> createState() => _AddGiftPageState();
+}
+
+class _AddGiftPageState extends State<AddGiftPage> {
+  String recurrence = 'Monthly';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Add Gift'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () {
+            Navigator.pop(context);
+          },
+        ),
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListView(
+          children: [
+            Text(
+              widget.doctorName,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              decoration: InputDecoration(
+                labelText: 'Gift type',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              decoration: InputDecoration(
+                labelText: 'Gift date',
+                hintText: '2026-06-27',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: recurrence,
+              decoration: const InputDecoration(
+                labelText: 'Gift recurrence',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'None', child: Text('One time only')),
+                DropdownMenuItem(value: 'Weekly', child: Text('Weekly')),
+                DropdownMenuItem(value: 'Monthly', child: Text('Monthly')),
+                DropdownMenuItem(
+                  value: 'Every 3 months',
+                  child: Text('Every 3 months'),
+                ),
+              ],
+              onChanged: (value) {
+                setState(() {
+                  recurrence = value!;
+                });
+              },
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Save Gift'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class EditDoctorInfoPage extends StatefulWidget {
+  final String doctorName;
+
+  const EditDoctorInfoPage({super.key, required this.doctorName});
+
+  @override
+  State<EditDoctorInfoPage> createState() => _EditDoctorInfoPageState();
+}
+
+class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
+  String rating = 'A+';
+  bool supportive = true;
+  bool socialMediaInterested = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Edit Doctor Info')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListView(
+          children: [
+            Text(
+              widget.doctorName,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: rating,
+              decoration: const InputDecoration(
+                labelText: 'Doctor rating',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'A+', child: Text('A+')),
+                DropdownMenuItem(value: 'A', child: Text('A')),
+                DropdownMenuItem(value: 'B', child: Text('B')),
+                DropdownMenuItem(value: 'C', child: Text('C')),
+              ],
+              onChanged: (value) {
+                setState(() {
+                  rating = value!;
+                });
+              },
+            ),
+            const SizedBox(height: 16),
+            SwitchListTile(
+              value: supportive,
+              onChanged: (value) {
+                setState(() {
+                  supportive = value;
+                });
+              },
+              title: const Text('Supportive'),
+            ),
+            SwitchListTile(
+              value: socialMediaInterested,
+              onChanged: (value) {
+                setState(() {
+                  socialMediaInterested = value;
+                });
+              },
+              title: const Text('Social media interested'),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: 'Reason if not supportive',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Save Doctor Info'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class GiftRemindersPage extends StatelessWidget {
+  const GiftRemindersPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final reminders = const [
+      {
+        'doctor': 'د. أحمد محمد',
+        'gift': 'Notebook',
+        'date': '2026-07-25',
+        'recurrence': 'Monthly',
+      },
+      {
+        'doctor': 'د. سامر علي',
+        'gift': 'Samples box',
+        'date': '2026-07-02',
+        'recurrence': 'Weekly',
+      },
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Gift Reminders')),
+      body: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: reminders.length,
+        separatorBuilder: (_, __) => const Divider(),
+        itemBuilder: (context, index) {
+          final item = reminders[index];
+
+          return ListTile(
+            leading: const Icon(Icons.card_giftcard),
+            title: Text(item['doctor']!),
+            subtitle: Text('${item['gift']} • ${item['recurrence']}'),
+            trailing: Text(item['date']!),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class NotSupportiveDoctorsPage extends StatelessWidget {
+  const NotSupportiveDoctorsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final doctors = const [
+      {
+        'name': 'د. محمد يوسف',
+        'area': 'المزة',
+        'reason': 'غير مقتنع بالمنتج حالياً',
+      },
+      {'name': 'د. رنا خالد', 'area': 'المالكي', 'reason': 'يدعم شركة منافسة'},
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Not Supportive Doctors')),
+      body: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: doctors.length,
+        separatorBuilder: (_, __) => const Divider(),
+        itemBuilder: (context, index) {
+          final doctor = doctors[index];
+
+          return ListTile(
+            leading: const Icon(Icons.person_off),
+            title: Text(doctor['name']!),
+            subtitle: Text('${doctor['area']} • ${doctor['reason']}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      DoctorDetailsPage(doctorName: doctor['name']!),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class AreaVisitsPage extends StatelessWidget {
+  const AreaVisitsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final areas = const [
+      {'area': 'المزة', 'visits': '18'},
+      {'area': 'المالكي', 'visits': '12'},
+      {'area': 'أبو رمانة', 'visits': '9'},
+      {'area': 'البرامكة', 'visits': '6'},
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Area Visits This Month')),
+      body: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: areas.length,
+        separatorBuilder: (_, __) => const Divider(),
+        itemBuilder: (context, index) {
+          final area = areas[index];
+
+          return ListTile(
+            leading: const Icon(Icons.location_on),
+            title: Text(area['area']!),
+            trailing: Text(
+              '${area['visits']} visits',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class TodayReportsPage extends StatelessWidget {
+  const TodayReportsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final reports = const [
+      {
+        'doctor': 'د. أحمد محمد',
+        'time': '10:30 AM',
+        'summary': 'زيارة ممتازة، الطبيب مهتم بالمنتج.',
+      },
+      {
+        'doctor': 'د. سامر علي',
+        'time': '12:15 PM',
+        'summary': 'تمت المتابعة وطلب عينات.',
+      },
+      {
+        'doctor': 'د. هبة أحمد',
+        'time': '02:00 PM',
+        'summary': 'الطبيب طلب معلومات إضافية.',
+      },
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Today Reports')),
+      body: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: reports.length,
+        separatorBuilder: (_, __) => const Divider(),
+        itemBuilder: (context, index) {
+          final report = reports[index];
+
+          return ListTile(
+            leading: const Icon(Icons.description),
+            title: Text(report['doctor']!),
+            subtitle: Text('${report['time']} • ${report['summary']}'),
+            trailing: const Icon(Icons.chevron_right),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class EditPharmacistInfoPage extends StatefulWidget {
+  final String pharmacistName;
+
+  const EditPharmacistInfoPage({super.key, required this.pharmacistName});
+
+  @override
+  State<EditPharmacistInfoPage> createState() => _EditPharmacistInfoPageState();
+}
+
+class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
+  String rating = 'A';
+  bool supportive = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Edit Pharmacist Info')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListView(
+          children: [
+            Text(
+              widget.pharmacistName,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: rating,
+              decoration: const InputDecoration(
+                labelText: 'Rating',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'A+', child: Text('A+')),
+                DropdownMenuItem(value: 'A', child: Text('A')),
+                DropdownMenuItem(value: 'B', child: Text('B')),
+                DropdownMenuItem(value: 'C', child: Text('C')),
+              ],
+              onChanged: (value) {
+                setState(() {
+                  rating = value!;
+                });
+              },
+            ),
+            const SizedBox(height: 16),
+            SwitchListTile(
+              value: supportive,
+              onChanged: (value) {
+                setState(() {
+                  supportive = value;
+                });
+              },
+              title: const Text('Supportive'),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: 'Reason if not supportive',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Save Pharmacist Info'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class RepresentativeLeavePage extends StatelessWidget {
+  const RepresentativeLeavePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Representative Leave')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListView(
+          children: [
+            const TextField(
+              decoration: InputDecoration(
+                labelText: 'Start date',
+                hintText: '2026-06-27',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              decoration: InputDecoration(
+                labelText: 'End date',
+                hintText: '2026-06-30',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const TextField(
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: 'Leave reason / notes',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Save Leave'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminDashboardPage extends StatelessWidget {
+  final String role;
+  final String signedInName;
+
+  const AdminDashboardPage({
+    super.key,
+    required this.role,
+    required this.signedInName,
+  });
+
+  bool get isGeneralManager => role == 'general_manager';
+
+  List<String> get visibleRepresentativeNames {
+    if (isGeneralManager) {
+      return const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
+    }
+
+    if (signedInName == 'Manager Lina') {
+      return const ['Khaled Mahmoud'];
+    }
+
+    return const ['Ahmad Ali', 'Omar Hassan'];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final representativeCount = visibleRepresentativeNames.length;
+    final doctorCount = isGeneralManager ? 430 : representativeCount * 74;
+    final pharmacyCount = isGeneralManager ? 185 : representativeCount * 31;
+    final reportCount = isGeneralManager ? 1240 : representativeCount * 60;
+    final giftCount = isGeneralManager ? 210 : representativeCount * 11;
+    final leaveCount = isGeneralManager ? 2 : (representativeCount > 1 ? 1 : 0);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Admin Dashboard'),
+        actions: [
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => NotificationCenterPage(
+                    role: role,
+                    signedInName: signedInName,
+                  ),
+                ),
+              );
+            },
+            icon: Badge(
+              label: Text(
+                isGeneralManager
+                    ? '4'
+                    : signedInName == 'Manager Lina'
+                    ? '1'
+                    : '3',
+              ),
+              child: const Icon(Icons.notifications_outlined),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Logout',
+            onPressed: () => confirmLogout(context),
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                child: Icon(
+                  isGeneralManager
+                      ? Icons.admin_panel_settings_outlined
+                      : Icons.supervisor_account_outlined,
+                ),
+              ),
+              title: Text(
+                signedInName,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                isGeneralManager
+                    ? 'General Manager • Full company access'
+                    : 'Manager • Showing only your representatives',
+              ),
+              trailing: Chip(
+                label: Text(isGeneralManager ? 'Full View' : 'Team View'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                isGeneralManager
+                    ? 'Full access: view and manage all company data and accounts.'
+                    : 'Team access: view-only data for your assigned representatives.',
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          const Text(
+            'Overview',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 16),
+          GridView.count(
+            crossAxisCount: 2,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            childAspectRatio: 1.35,
+            children: [
+              AdminStatisticCard(
+                title: 'Representatives',
+                value: '$representativeCount',
+                icon: Icons.badge_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Doctors',
+                value: '$doctorCount',
+                icon: Icons.medical_services_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Pharmacies',
+                value: '$pharmacyCount',
+                icon: Icons.local_pharmacy_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Reports This Month',
+                value: '$reportCount',
+                icon: Icons.description_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Gifts This Month',
+                value: '$giftCount',
+                icon: Icons.card_giftcard,
+              ),
+              AdminStatisticCard(
+                title: 'On Leave',
+                value: '$leaveCount',
+                icon: Icons.beach_access_outlined,
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          const Text(
+            'Management',
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          AdminDashboardTile(
+            title: 'Representatives',
+            subtitle: isGeneralManager
+                ? 'View and manage all representatives'
+                : 'View representatives assigned to you',
+            icon: Icons.groups_outlined,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminRepresentativesPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                    canManageRepresentatives: isGeneralManager,
+                  ),
+                ),
+              );
+            },
+          ),
+          if (isGeneralManager)
+            AdminDashboardTile(
+              title: 'Managers & Accounts',
+              subtitle: 'Manage manager accounts and team assignments',
+              icon: Icons.manage_accounts_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AdminManagersPage()),
+                );
+              },
+            ),
+          AdminDashboardTile(
+            title: 'Monthly Summary',
+            subtitle: isGeneralManager
+                ? 'View the company monthly summary'
+                : 'View your team monthly summary',
+            icon: Icons.calendar_month_outlined,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminMonthlySummaryPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                  ),
+                ),
+              );
+            },
+          ),
+          AdminDashboardTile(
+            title: 'Doctors & Pharmacies',
+            subtitle: isGeneralManager
+                ? 'View all registered doctors and pharmacies'
+                : 'View customers belonging to your team',
+            icon: Icons.local_hospital_outlined,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminEntitiesPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                    canManage: isGeneralManager,
+                  ),
+                ),
+              );
+            },
+          ),
+          AdminDashboardTile(
+            title: 'Recent Reports',
+            subtitle: isGeneralManager
+                ? 'Open the latest company reports'
+                : 'Open the latest reports from your team',
+            icon: Icons.assignment_outlined,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminRecentReportsPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                  ),
+                ),
+              );
+            },
+          ),
+          AdminDashboardTile(
+            title: 'All Gifts & Reminders',
+            subtitle: isGeneralManager
+                ? 'View all gifts and reminders'
+                : 'View gifts and reminders for your team',
+            icon: Icons.card_giftcard_outlined,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminAllGiftsPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                    canManage: isGeneralManager,
+                  ),
+                ),
+              );
+            },
+          ),
+          AdminDashboardTile(
+            title: 'Representative Leaves',
+            subtitle: isGeneralManager
+                ? 'View all current, upcoming and previous leaves'
+                : 'View leave records for your team',
+            icon: Icons.beach_access,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AdminLeavesPage(
+                    visibleRepresentativeNames: visibleRepresentativeNames,
+                    canManage: isGeneralManager,
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminManagersPage extends StatefulWidget {
+  const AdminManagersPage({super.key});
+
+  @override
+  State<AdminManagersPage> createState() => _AdminManagersPageState();
+}
+
+class _AdminManagersPageState extends State<AdminManagersPage> {
+  final List<String> allRepresentatives = const [
+    'Ahmad Ali',
+    'Omar Hassan',
+    'Khaled Mahmoud',
+  ];
+
+  final List<Map<String, dynamic>> managers = [
+    {
+      'name': 'Manager Samer',
+      'username': 'manager1',
+      'email': 'samer@company.com',
+      'phone': '0930000010',
+      'isActive': true,
+      'representatives': <String>['Ahmad Ali', 'Omar Hassan'],
+    },
+    {
+      'name': 'Manager Lina',
+      'username': 'manager2',
+      'email': 'lina@company.com',
+      'phone': '0930000011',
+      'isActive': true,
+      'representatives': <String>['Khaled Mahmoud'],
+    },
+  ];
+
+  String searchText = '';
+
+  List<Map<String, dynamic>> get filteredManagers {
+    final query = searchText.trim().toLowerCase();
+    if (query.isEmpty) return managers;
+
+    return managers.where((manager) {
+      return manager['name'].toString().toLowerCase().contains(query) ||
+          manager['username'].toString().toLowerCase().contains(query) ||
+          manager['email'].toString().toLowerCase().contains(query);
+    }).toList();
+  }
+
+  Set<String> get assignedRepresentatives {
+    return managers
+        .expand<String>(
+          (manager) => List<String>.from(manager['representatives'] as List),
+        )
+        .toSet();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final unassigned = allRepresentatives
+        .where((name) => !assignedRepresentatives.contains(name))
+        .toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Managers & Accounts'),
+        actions: [
+          IconButton(
+            tooltip: 'Add Manager',
+            onPressed: _addManager,
+            icon: const Icon(Icons.person_add_alt_1_outlined),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                child: Icon(Icons.admin_panel_settings_outlined),
+              ),
+              title: Text(
+                'General Manager',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text('generalmanager • Full company access'),
+              trailing: Chip(label: Text('Owner')),
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search Managers',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) => setState(() => searchText = value),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _ManagerSummaryCard(
+                  label: 'Managers',
+                  value: '${managers.length}',
+                  icon: Icons.supervisor_account_outlined,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _ManagerSummaryCard(
+                  label: 'Unassigned Reps',
+                  value: '${unassigned.length}',
+                  icon: Icons.person_off_outlined,
+                ),
+              ),
+            ],
+          ),
+          if (unassigned.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Unassigned Representatives',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(unassigned.join(', ')),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            '${filteredManagers.length} Manager Accounts',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          if (filteredManagers.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No managers found')),
+              ),
+            ),
+          ...filteredManagers.map((manager) {
+            final representatives = List<String>.from(
+              manager['representatives'] as List,
+            );
+            final isActive = manager['isActive'] == true;
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                onTap: () => _openManagerDetails(manager),
+                leading: CircleAvatar(
+                  child: Icon(
+                    isActive
+                        ? Icons.supervisor_account_outlined
+                        : Icons.person_off_outlined,
+                  ),
+                ),
+                title: Text(
+                  manager['name'].toString(),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  '${manager['username']}\n'
+                  '${representatives.length} representative${representatives.length == 1 ? '' : 's'}: '
+                  '${representatives.isEmpty ? 'None assigned' : representatives.join(', ')}',
+                ),
+                isThreeLine: true,
+                trailing: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Chip(label: Text(isActive ? 'Active' : 'Disabled')),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addManager,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Manager'),
+      ),
+    );
+  }
+
+  Future<void> _addManager() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManagerAccountFormPage(
+          title: 'Add Manager',
+          allRepresentatives: allRepresentatives,
+          unavailableRepresentatives: assignedRepresentatives,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    setState(() => managers.add(result));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${result['name']} added successfully')),
+    );
+  }
+
+  Future<void> _openManagerDetails(Map<String, dynamic> manager) async {
+    final otherAssignments = managers
+        .where((item) => !identical(item, manager))
+        .expand<String>(
+          (item) => List<String>.from(item['representatives'] as List),
+        )
+        .toSet();
+
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManagerAccountDetailsPage(
+          manager: Map<String, dynamic>.from(manager),
+          allRepresentatives: allRepresentatives,
+          unavailableRepresentatives: otherAssignments,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final index = managers.indexOf(manager);
+    if (index == -1) return;
+
+    final wasDeleted = result['_deleted'] == true;
+    setState(() {
+      if (wasDeleted) {
+        managers.removeAt(index);
+      } else {
+        managers[index] = result;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasDeleted
+              ? '${manager['name']} deleted successfully'
+              : '${result['name']} updated successfully',
+        ),
+      ),
+    );
+  }
+}
+
+class _ManagerSummaryCard extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData icon;
+
+  const _ManagerSummaryCard({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Icon(icon),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(label, textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ManagerAccountDetailsPage extends StatefulWidget {
+  final Map<String, dynamic> manager;
+  final List<String> allRepresentatives;
+  final Set<String> unavailableRepresentatives;
+
+  const ManagerAccountDetailsPage({
+    super.key,
+    required this.manager,
+    required this.allRepresentatives,
+    required this.unavailableRepresentatives,
+  });
+
+  @override
+  State<ManagerAccountDetailsPage> createState() =>
+      _ManagerAccountDetailsPageState();
+}
+
+class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
+  late Map<String, dynamic> manager;
+  bool wasUpdated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    manager = Map<String, dynamic>.from(widget.manager);
+    manager['representatives'] = List<String>.from(
+      widget.manager['representatives'] as List,
+    );
+  }
+
+  void _close() {
+    Navigator.pop<Map<String, dynamic>>(context, wasUpdated ? manager : null);
+  }
+
+  Future<void> _edit() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ManagerAccountFormPage(
+          title: 'Edit Manager',
+          manager: manager,
+          allRepresentatives: widget.allRepresentatives,
+          unavailableRepresentatives: widget.unavailableRepresentatives,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+    setState(() {
+      manager = result;
+      wasUpdated = true;
+    });
+  }
+
+  Future<void> _toggleActive() async {
+    final currentlyActive = manager['isActive'] == true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(currentlyActive ? 'Disable Manager?' : 'Enable Manager?'),
+        content: Text(
+          currentlyActive
+              ? 'This manager will not be able to sign in until the account is enabled again.'
+              : 'This manager will be allowed to sign in again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(currentlyActive ? 'Disable' : 'Enable'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      manager['isActive'] = !currentlyActive;
+      wasUpdated = true;
+    });
+  }
+
+  Future<void> _delete() async {
+    final representatives = List<String>.from(
+      manager['representatives'] as List,
+    );
+    if (representatives.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Reassign this manager’s representatives before deleting the account.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Manager?'),
+        content: Text(
+          'Delete ${manager['name']} permanently? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      Navigator.pop<Map<String, dynamic>>(context, {'_deleted': true});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final representatives = List<String>.from(
+      manager['representatives'] as List,
+    );
+    final isActive = manager['isActive'] == true;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _close();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Manager Account'),
+          leading: IconButton(
+            onPressed: _close,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            IconButton(
+              tooltip: 'Edit Manager',
+              onPressed: _edit,
+              icon: const Icon(Icons.edit_outlined),
+            ),
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    CircleAvatar(
+                      radius: 34,
+                      child: Icon(
+                        isActive
+                            ? Icons.supervisor_account_outlined
+                            : Icons.person_off_outlined,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      manager['name'].toString(),
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Chip(label: Text(isActive ? 'Active' : 'Disabled')),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _AdminInfoRow(
+                      label: 'Username',
+                      value: manager['username'].toString(),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Email',
+                      value: manager['email'].toString(),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Phone',
+                      value: manager['phone'].toString(),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Representatives',
+                      value: '${representatives.length}',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Assigned Representatives',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            if (representatives.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(18),
+                  child: Center(child: Text('No representatives assigned')),
+                ),
+              )
+            else
+              ...representatives.map(
+                (name) => Card(
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      child: Icon(Icons.badge_outlined),
+                    ),
+                    title: Text(name),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: _toggleActive,
+              icon: Icon(
+                isActive ? Icons.person_off_outlined : Icons.person_outline,
+              ),
+              label: Text(isActive ? 'Disable Account' : 'Enable Account'),
+            ),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: _delete,
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete Manager'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ManagerAccountFormPage extends StatefulWidget {
+  final String title;
+  final Map<String, dynamic>? manager;
+  final List<String> allRepresentatives;
+  final Set<String> unavailableRepresentatives;
+
+  const ManagerAccountFormPage({
+    super.key,
+    required this.title,
+    this.manager,
+    required this.allRepresentatives,
+    required this.unavailableRepresentatives,
+  });
+
+  @override
+  State<ManagerAccountFormPage> createState() => _ManagerAccountFormPageState();
+}
+
+class _ManagerAccountFormPageState extends State<ManagerAccountFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController nameController;
+  late final TextEditingController usernameController;
+  late final TextEditingController emailController;
+  late final TextEditingController phoneController;
+  late final TextEditingController passwordController;
+  late Set<String> selectedRepresentatives;
+  late bool isActive;
+
+  bool get isEditing => widget.manager != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final manager = widget.manager;
+    nameController = TextEditingController(text: manager?['name']?.toString());
+    usernameController = TextEditingController(
+      text: manager?['username']?.toString(),
+    );
+    emailController = TextEditingController(
+      text: manager?['email']?.toString(),
+    );
+    phoneController = TextEditingController(
+      text: manager?['phone']?.toString(),
+    );
+    passwordController = TextEditingController();
+    selectedRepresentatives = manager == null
+        ? <String>{}
+        : List<String>.from(manager['representatives'] as List).toSet();
+    isActive = manager?['isActive'] == true || manager == null;
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    usernameController.dispose();
+    emailController.dispose();
+    phoneController.dispose();
+    passwordController.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!formKey.currentState!.validate()) return;
+
+    Navigator.pop<Map<String, dynamic>>(context, {
+      'name': nameController.text.trim(),
+      'username': usernameController.text.trim(),
+      'email': emailController.text.trim(),
+      'phone': phoneController.text.trim(),
+      'isActive': isActive,
+      'representatives': selectedRepresentatives.toList(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: 'Manager Name',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Manager name is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: usernameController,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Username is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: emailController,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Email',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                final text = value?.trim() ?? '';
+                if (text.isEmpty) return 'Email is required';
+                if (!text.contains('@')) return 'Enter a valid email';
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Phone is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: passwordController,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: isEditing
+                    ? 'New Password (optional)'
+                    : 'Temporary Password',
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (!isEditing && (value == null || value.trim().isEmpty)) {
+                  return 'Temporary password is required';
+                }
+                if (value != null && value.isNotEmpty && value.length < 4) {
+                  return 'Password must contain at least 4 characters';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Account Active'),
+              subtitle: const Text('Disabled accounts cannot sign in'),
+              value: isActive,
+              onChanged: (value) => setState(() => isActive = value),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Assign Representatives',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            const Text('A representative can belong to only one manager.'),
+            const SizedBox(height: 8),
+            ...widget.allRepresentatives.map((representative) {
+              final unavailable = widget.unavailableRepresentatives.contains(
+                representative,
+              );
+              final selected = selectedRepresentatives.contains(representative);
+
+              return CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(representative),
+                subtitle: unavailable && !selected
+                    ? const Text('Assigned to another manager')
+                    : null,
+                value: selected,
+                onChanged: unavailable && !selected
+                    ? null
+                    : (value) {
+                        setState(() {
+                          if (value == true) {
+                            selectedRepresentatives.add(representative);
+                          } else {
+                            selectedRepresentatives.remove(representative);
+                          }
+                        });
+                      },
+              );
+            }),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _save,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(isEditing ? 'Save Changes' : 'Create Manager'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminStatisticCard extends StatelessWidget {
+  final String title;
+  final String value;
+  final IconData icon;
+
+  const AdminStatisticCard({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 30, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminDashboardTile extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const AdminDashboardTile({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        onTap: onTap,
+        leading: CircleAvatar(child: Icon(icon)),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+      ),
+    );
+  }
+}
+
+class AdminRepresentativesPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManageRepresentatives;
+
+  const AdminRepresentativesPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+    required this.canManageRepresentatives,
+  });
+
+  @override
+  State<AdminRepresentativesPage> createState() =>
+      _AdminRepresentativesPageState();
+}
+
+class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
+  final List<Map<String, dynamic>> representatives = [
+    {
+      'name': 'Ahmad Ali',
+      'doctorVisits': 42,
+      'pharmacyVisits': 21,
+      'reports': 63,
+      'gifts': 12,
+      'leaveDays': 1,
+    },
+    {
+      'name': 'Omar Hassan',
+      'doctorVisits': 38,
+      'pharmacyVisits': 19,
+      'reports': 57,
+      'gifts': 9,
+      'leaveDays': 0,
+    },
+    {
+      'name': 'Khaled Mahmoud',
+      'doctorVisits': 31,
+      'pharmacyVisits': 16,
+      'reports': 47,
+      'gifts': 8,
+      'leaveDays': 2,
+    },
+  ];
+
+  String searchText = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+
+    final filteredRepresentatives = representatives.where((representative) {
+      final name = representative['name'].toString();
+      return (widget.canManageRepresentatives ||
+              widget.visibleRepresentativeNames.contains(name)) &&
+          name.toLowerCase().contains(query);
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Representatives'),
+        actions: [
+          if (widget.canManageRepresentatives)
+            IconButton(
+              tooltip: 'Add Representative',
+              onPressed: _addRepresentative,
+              icon: const Icon(Icons.person_add_outlined),
+            ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search Representative',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredRepresentatives.length} Representatives',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredRepresentatives.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No representatives found')),
+              ),
+            ),
+
+          ...filteredRepresentatives.map((representative) {
+            return RepresentativePerformanceCard(
+              name: representative['name'] as String,
+              doctorVisits: representative['doctorVisits'] as int,
+              pharmacyVisits: representative['pharmacyVisits'] as int,
+              reports: representative['reports'] as int,
+              gifts: representative['gifts'] as int,
+              leaveDays: representative['leaveDays'] as int,
+              onTap: () {
+                _openRepresentativeDetails(representative);
+              },
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openRepresentativeDetails(
+    Map<String, dynamic> representative,
+  ) async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminRepresentativeDetailsPage(
+          representative: Map<String, dynamic>.from(representative),
+          canEdit: widget.canManageRepresentatives,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) {
+      return;
+    }
+
+    final originalIndex = representatives.indexOf(representative);
+
+    if (originalIndex == -1) {
+      return;
+    }
+
+    final wasDeleted = result['_deleted'] == true;
+
+    setState(() {
+      if (wasDeleted) {
+        representatives.removeAt(originalIndex);
+      } else {
+        representatives[originalIndex] = result;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasDeleted
+              ? '${representative['name']} deleted successfully'
+              : '${result['name']} updated successfully',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addRepresentative() async {
+    final newRepresentative = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => const AddAdminRepresentativePage()),
+    );
+
+    if (newRepresentative == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      representatives.add(newRepresentative);
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${newRepresentative['name']} added successfully'),
+      ),
+    );
+  }
+}
+
+class AddAdminRepresentativePage extends StatefulWidget {
+  const AddAdminRepresentativePage({super.key});
+
+  @override
+  State<AddAdminRepresentativePage> createState() =>
+      _AddAdminRepresentativePageState();
+}
+
+class _AddAdminRepresentativePageState
+    extends State<AddAdminRepresentativePage> {
+  final formKey = GlobalKey<FormState>();
+
+  final nameController = TextEditingController();
+  final usernameController = TextEditingController();
+  final phoneController = TextEditingController();
+  final areaController = TextEditingController();
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    usernameController.dispose();
+    phoneController.dispose();
+    areaController.dispose();
+
+    super.dispose();
+  }
+
+  void _saveRepresentative() {
+    if (!formKey.currentState!.validate()) {
+      return;
+    }
+
+    Navigator.pop<Map<String, dynamic>>(context, {
+      'name': nameController.text.trim(),
+      'username': usernameController.text.trim(),
+      'phone': phoneController.text.trim(),
+      'area': areaController.text.trim(),
+      'doctorVisits': 0,
+      'pharmacyVisits': 0,
+      'reports': 0,
+      'gifts': 0,
+      'leaveDays': 0,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add Representative')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: nameController,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Full name',
+                prefixIcon: Icon(Icons.person_outline),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Representative name is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: usernameController,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                prefixIcon: Icon(Icons.account_circle_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Username is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                prefixIcon: Icon(Icons.phone_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Phone number is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: areaController,
+              decoration: const InputDecoration(
+                labelText: 'Assigned area',
+                prefixIcon: Icon(Icons.location_on_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Assigned area is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 24),
+
+            FilledButton.icon(
+              onPressed: _saveRepresentative,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save Representative'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminRepresentativeDetailsPage extends StatefulWidget {
+  final Map<String, dynamic> representative;
+  final bool canEdit;
+
+  const AdminRepresentativeDetailsPage({
+    super.key,
+    required this.representative,
+    this.canEdit = true,
+  });
+
+  @override
+  State<AdminRepresentativeDetailsPage> createState() =>
+      _AdminRepresentativeDetailsPageState();
+}
+
+class _AdminRepresentativeDetailsPageState
+    extends State<AdminRepresentativeDetailsPage> {
+  late Map<String, dynamic> representative;
+  bool wasUpdated = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    representative = Map<String, dynamic>.from(widget.representative);
+  }
+
+  void _closePage() {
+    if (wasUpdated) {
+      Navigator.pop<Map<String, dynamic>>(context, representative);
+    } else {
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> _editRepresentative() async {
+    final updatedRepresentative = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditAdminRepresentativePage(
+          representative: Map<String, dynamic>.from(representative),
+        ),
+      ),
+    );
+
+    if (updatedRepresentative == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      representative = updatedRepresentative;
+      wasUpdated = true;
+    });
+  }
+
+  Future<void> _deleteRepresentative() async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete Representative?'),
+          content: Text(
+            'Are you sure you want to delete '
+            '"${representative['name']}"? '
+            'This action cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true || !mounted) {
+      return;
+    }
+
+    Navigator.pop<Map<String, dynamic>>(context, {
+      '_deleted': true,
+      ...representative,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !wasUpdated,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) {
+          return;
+        }
+
+        _closePage();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Representative Details'),
+          leading: IconButton(
+            onPressed: _closePage,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (widget.canEdit)
+              IconButton(
+                tooltip: 'Edit Representative',
+                onPressed: _editRepresentative,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+            if (widget.canEdit)
+              IconButton(
+                tooltip: 'Delete Representative',
+                onPressed: _deleteRepresentative,
+                icon: const Icon(Icons.delete_outline),
+              ),
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            CircleAvatar(
+              radius: 42,
+              child: Text(
+                _initials(representative['name']?.toString() ?? ''),
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            Text(
+              representative['name']?.toString() ?? '',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+
+            const SizedBox(height: 24),
+
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _RepresentativeInfoRow(
+                      label: 'Username',
+                      value:
+                          representative['username']?.toString().isNotEmpty ==
+                              true
+                          ? representative['username'].toString()
+                          : 'Not provided',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Phone',
+                      value:
+                          representative['phone']?.toString().isNotEmpty == true
+                          ? representative['phone'].toString()
+                          : 'Not provided',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Assigned area',
+                      value:
+                          representative['area']?.toString().isNotEmpty == true
+                          ? representative['area'].toString()
+                          : 'Not provided',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            const Text(
+              'Performance',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+
+            const SizedBox(height: 12),
+
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _RepresentativeInfoRow(
+                      label: 'Doctor visits',
+                      value: '${representative['doctorVisits'] ?? 0}',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Pharmacy visits',
+                      value: '${representative['pharmacyVisits'] ?? 0}',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Reports',
+                      value: '${representative['reports'] ?? 0}',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Gifts',
+                      value: '${representative['gifts'] ?? 0}',
+                    ),
+                    const Divider(),
+                    _RepresentativeInfoRow(
+                      label: 'Leave days',
+                      value: '${representative['leaveDays'] ?? 0}',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
+            const Text(
+              'Representative Management',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+
+            const SizedBox(height: 12),
+
+            AdminDashboardTile(
+              title: 'View Reports',
+              subtitle: 'Open all reports added by this representative',
+              icon: Icons.assignment_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminRepresentativeReportsPage(
+                      representativeName:
+                          representative['name']?.toString() ?? '',
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            AdminDashboardTile(
+              title: 'View Doctors',
+              subtitle: 'Doctors assigned to this representative',
+              icon: Icons.medical_services_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminRepresentativeEntitiesPage(
+                      representativeName:
+                          representative['name']?.toString() ?? '',
+                      entityType: 'Doctors',
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            AdminDashboardTile(
+              title: 'View Pharmacies',
+              subtitle: 'Pharmacies assigned to this representative',
+              icon: Icons.local_pharmacy_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminRepresentativeEntitiesPage(
+                      representativeName:
+                          representative['name']?.toString() ?? '',
+                      entityType: 'Pharmacies',
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            AdminDashboardTile(
+              title: 'View Gifts',
+              subtitle: 'Gifts distributed by this representative',
+              icon: Icons.card_giftcard_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminRepresentativeGiftsPage(
+                      representativeName:
+                          representative['name']?.toString() ?? '',
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _initials(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+
+    if (parts.isEmpty) {
+      return '?';
+    }
+
+    if (parts.length == 1) {
+      return parts.first[0].toUpperCase();
+    }
+
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+}
+
+class _RepresentativeInfoRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _RepresentativeInfoRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 2,
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(flex: 3, child: Text(value, textAlign: TextAlign.end)),
+      ],
+    );
+  }
+}
+
+class EditAdminRepresentativePage extends StatefulWidget {
+  final Map<String, dynamic> representative;
+
+  const EditAdminRepresentativePage({super.key, required this.representative});
+
+  @override
+  State<EditAdminRepresentativePage> createState() =>
+      _EditAdminRepresentativePageState();
+}
+
+class _EditAdminRepresentativePageState
+    extends State<EditAdminRepresentativePage> {
+  final formKey = GlobalKey<FormState>();
+
+  late final TextEditingController nameController;
+  late final TextEditingController usernameController;
+  late final TextEditingController phoneController;
+  late final TextEditingController areaController;
+
+  @override
+  void initState() {
+    super.initState();
+
+    nameController = TextEditingController(
+      text: widget.representative['name']?.toString() ?? '',
+    );
+
+    usernameController = TextEditingController(
+      text: widget.representative['username']?.toString() ?? '',
+    );
+
+    phoneController = TextEditingController(
+      text: widget.representative['phone']?.toString() ?? '',
+    );
+
+    areaController = TextEditingController(
+      text: widget.representative['area']?.toString() ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    usernameController.dispose();
+    phoneController.dispose();
+    areaController.dispose();
+
+    super.dispose();
+  }
+
+  void _saveChanges() {
+    if (!formKey.currentState!.validate()) {
+      return;
+    }
+
+    Navigator.pop<Map<String, dynamic>>(context, {
+      ...widget.representative,
+      'name': nameController.text.trim(),
+      'username': usernameController.text.trim(),
+      'phone': phoneController.text.trim(),
+      'area': areaController.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Edit Representative')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: nameController,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Full name',
+                prefixIcon: Icon(Icons.person_outline),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Representative name is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: usernameController,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                prefixIcon: Icon(Icons.account_circle_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Username is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                prefixIcon: Icon(Icons.phone_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Phone number is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: areaController,
+              decoration: const InputDecoration(
+                labelText: 'Assigned area',
+                prefixIcon: Icon(Icons.location_on_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Assigned area is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 24),
+
+            FilledButton.icon(
+              onPressed: _saveChanges,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save Changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class RepresentativePerformanceCard extends StatelessWidget {
+  final String name;
+  final int doctorVisits;
+  final int pharmacyVisits;
+  final int reports;
+  final int gifts;
+  final int leaveDays;
+  final VoidCallback? onTap;
+
+  const RepresentativePerformanceCard({
+    super.key,
+    required this.name,
+    required this.doctorVisits,
+    required this.pharmacyVisits,
+    required this.reports,
+    required this.gifts,
+    required this.leaveDays,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              const CircleAvatar(child: Icon(Icons.person)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text('$reports reports this month'),
+                    const SizedBox(height: 4),
+                    Text('${doctorVisits + pharmacyVisits} total visits'),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminInfoRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _AdminInfoRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminMonthlySummaryPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  const AdminMonthlySummaryPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+  });
+
+  @override
+  State<AdminMonthlySummaryPage> createState() =>
+      _AdminMonthlySummaryPageState();
+}
+
+class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
+  String selectedMonth = 'July';
+  String selectedYear = '2026';
+  String selectedRepresentative = 'All Representatives';
+  String selectedArea = 'All Areas';
+
+  final List<String> months = const [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+
+  final List<String> years = const ['2025', '2026', '2027'];
+
+  List<String> get representatives => [
+    'All Representatives',
+    ...widget.visibleRepresentativeNames,
+  ];
+
+  final List<String> areas = const [
+    'All Areas',
+    'Mezzeh',
+    'Malki',
+    'Abu Rummaneh',
+    'Kafr Sousa',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Monthly Summary')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Filters',
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+
+          DropdownButtonFormField<String>(
+            initialValue: selectedMonth,
+            decoration: const InputDecoration(
+              labelText: 'Month',
+              border: OutlineInputBorder(),
+            ),
+            items: months
+                .map(
+                  (month) => DropdownMenuItem(value: month, child: Text(month)),
+                )
+                .toList(),
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                selectedMonth = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          DropdownButtonFormField<String>(
+            initialValue: selectedYear,
+            decoration: const InputDecoration(
+              labelText: 'Year',
+              border: OutlineInputBorder(),
+            ),
+            items: years
+                .map((year) => DropdownMenuItem(value: year, child: Text(year)))
+                .toList(),
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                selectedYear = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          DropdownButtonFormField<String>(
+            initialValue: selectedRepresentative,
+            decoration: const InputDecoration(
+              labelText: 'Representative',
+              border: OutlineInputBorder(),
+            ),
+            items: representatives
+                .map(
+                  (representative) => DropdownMenuItem(
+                    value: representative,
+                    child: Text(representative),
+                  ),
+                )
+                .toList(),
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                selectedRepresentative = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          DropdownButtonFormField<String>(
+            initialValue: selectedArea,
+            decoration: const InputDecoration(
+              labelText: 'Area',
+              border: OutlineInputBorder(),
+            ),
+            items: areas
+                .map((area) => DropdownMenuItem(value: area, child: Text(area)))
+                .toList(),
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                selectedArea = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          FilledButton.icon(
+            onPressed: () {
+              setState(() {});
+            },
+            icon: const Icon(Icons.filter_alt_outlined),
+            label: const Text('Apply Filters'),
+          ),
+
+          const SizedBox(height: 28),
+
+          Text(
+            '$selectedMonth $selectedYear',
+            style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 4),
+
+          Text(
+            '$selectedRepresentative • $selectedArea',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          GridView.count(
+            crossAxisCount: 2,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            childAspectRatio: 1.3,
+            children: const [
+              AdminStatisticCard(
+                title: 'Total Reports',
+                value: '1,240',
+                icon: Icons.description_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Doctor Visits',
+                value: '820',
+                icon: Icons.medical_services_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Pharmacy Visits',
+                value: '420',
+                icon: Icons.local_pharmacy_outlined,
+              ),
+              AdminStatisticCard(
+                title: 'Gifts',
+                value: '210',
+                icon: Icons.card_giftcard,
+              ),
+              AdminStatisticCard(
+                title: 'Working Days',
+                value: '24',
+                icon: Icons.work_outline,
+              ),
+              AdminStatisticCard(
+                title: 'Leave Days',
+                value: '3',
+                icon: Icons.beach_access_outlined,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          const Text(
+            'Performance Details',
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _AdminInfoRow(
+                    label: 'Average visits per working day',
+                    value: '9.4',
+                  ),
+                  Divider(),
+                  _AdminInfoRow(label: 'Doctors visited', value: '315'),
+                  Divider(),
+                  _AdminInfoRow(label: 'Pharmacies visited', value: '144'),
+                  Divider(),
+                  _AdminInfoRow(label: 'Most active area', value: 'Mezzeh'),
+                  Divider(),
+                  _AdminInfoRow(
+                    label: 'Least active area',
+                    value: 'Kafr Sousa',
+                  ),
+                  Divider(),
+                  _AdminInfoRow(label: 'Most active day', value: 'July 14'),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Excel export will be connected later'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.table_view_outlined),
+                  label: const Text('Export Excel'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('PDF export will be connected later'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.picture_as_pdf_outlined),
+                  label: const Text('Export PDF'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminRecentReportsPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  const AdminRecentReportsPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+  });
+
+  @override
+  State<AdminRecentReportsPage> createState() => _AdminRecentReportsPageState();
+}
+
+class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
+  String selectedType = 'All';
+  String searchText = '';
+
+  final List<Map<String, String>> reports = [
+    {
+      'representative': 'Ahmad Ali',
+      'type': 'Doctor',
+      'name': 'Dr. Samer Khalil',
+      'area': 'Mezzeh',
+      'date': '2026-07-24',
+      'report':
+          'Discussed the new product and the doctor requested more samples.',
+    },
+    {
+      'representative': 'Omar Hassan',
+      'type': 'Pharmacy',
+      'name': 'Al Shifa Pharmacy',
+      'area': 'Malki',
+      'date': '2026-07-24',
+      'report':
+          'The pharmacist confirmed availability and requested promotional materials.',
+    },
+    {
+      'representative': 'Khaled Mahmoud',
+      'type': 'Doctor',
+      'name': 'Dr. Lina Ahmad',
+      'area': 'Abu Rummaneh',
+      'date': '2026-07-23',
+      'report':
+          'Follow-up visit completed. Doctor is supportive and interested in the product.',
+    },
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final filteredReports = reports.where((report) {
+      final matchesType =
+          selectedType == 'All' || report['type'] == selectedType;
+
+      final query = searchText.toLowerCase();
+
+      final matchesSearch =
+          report['representative']!.toLowerCase().contains(query) ||
+          report['name']!.toLowerCase().contains(query) ||
+          report['area']!.toLowerCase().contains(query);
+
+      return widget.visibleRepresentativeNames.contains(
+            report['representative'],
+          ) &&
+          matchesType &&
+          matchesSearch;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Recent Reports')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search',
+              hintText: 'Representative, doctor, pharmacy or area',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                value: 'All',
+                label: Text('All'),
+                icon: Icon(Icons.list_alt),
+              ),
+              ButtonSegment(
+                value: 'Doctor',
+                label: Text('Doctors'),
+                icon: Icon(Icons.medical_services_outlined),
+              ),
+              ButtonSegment(
+                value: 'Pharmacy',
+                label: Text('Pharmacies'),
+                icon: Icon(Icons.local_pharmacy_outlined),
+              ),
+            ],
+            selected: {selectedType},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedType = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredReports.length} Reports',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredReports.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No reports found')),
+              ),
+            ),
+
+          ...filteredReports.map(
+            (report) => AdminReportCard(
+              representative: report['representative']!,
+              type: report['type']!,
+              name: report['name']!,
+              area: report['area']!,
+              date: report['date']!,
+              report: report['report']!,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminReportCard extends StatelessWidget {
+  final String representative;
+  final String type;
+  final String name;
+  final String area;
+  final String date;
+  final String report;
+
+  const AdminReportCard({
+    super.key,
+    required this.representative,
+    required this.type,
+    required this.name,
+    required this.area,
+    required this.date,
+    required this.report,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctor = type == 'Doctor';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => AdminReportDetailsPage(
+                representative: representative,
+                type: type,
+                name: name,
+                area: area,
+                date: date,
+                report: report,
+              ),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                child: Icon(
+                  isDoctor
+                      ? Icons.medical_services_outlined
+                      : Icons.local_pharmacy_outlined,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text('$type • $area'),
+                    const SizedBox(height: 4),
+                    Text('Representative: $representative'),
+                    const SizedBox(height: 4),
+                    Text(date),
+                    const SizedBox(height: 8),
+                    Text(report, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AdminReportDetailsPage extends StatelessWidget {
+  final String representative;
+  final String type;
+  final String name;
+  final String area;
+  final String date;
+  final String report;
+
+  const AdminReportDetailsPage({
+    super.key,
+    required this.representative,
+    required this.type,
+    required this.name,
+    required this.area,
+    required this.date,
+    required this.report,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Report Details')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _AdminInfoRow(label: 'Representative', value: representative),
+                  const Divider(),
+                  _AdminInfoRow(label: 'Type', value: type),
+                  const Divider(),
+                  _AdminInfoRow(label: 'Name', value: name),
+                  const Divider(),
+                  _AdminInfoRow(label: 'Area', value: area),
+                  const Divider(),
+                  _AdminInfoRow(label: 'Date', value: date),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          const Text(
+            'Full Report',
+            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 10),
+
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                report,
+                style: const TextStyle(fontSize: 16, height: 1.5),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminLeavesPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const AdminLeavesPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminLeavesPage> createState() => _AdminLeavesPageState();
+}
+
+class _AdminLeavesPageState extends State<AdminLeavesPage> {
+  String selectedStatus = 'All';
+  String searchText = '';
+
+  final List<Map<String, String>> leaves = [
+    {
+      'representative': 'Ahmad Ali',
+      'startDate': '2026-07-25',
+      'endDate': '2026-07-27',
+      'reason': 'Personal leave',
+      'status': 'Current',
+    },
+    {
+      'representative': 'Omar Hassan',
+      'startDate': '2026-08-02',
+      'endDate': '2026-08-05',
+      'reason': 'Family leave',
+      'status': 'Upcoming',
+    },
+    {
+      'representative': 'Khaled Mahmoud',
+      'startDate': '2026-07-10',
+      'endDate': '2026-07-12',
+      'reason': 'Medical leave',
+      'status': 'Previous',
+    },
+  ];
+
+  Future<void> _addLeave() async {
+    final newLeave = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(builder: (_) => const AddEditAdminLeavePage()),
+    );
+
+    if (newLeave == null || !mounted) return;
+
+    setState(() {
+      leaves.add(newLeave);
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${newLeave['representative']} leave added successfully'),
+      ),
+    );
+  }
+
+  Future<void> _openLeaveDetails(Map<String, String> leave) async {
+    final result = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminLeaveDetailsPage(
+          leave: Map<String, String>.from(leave),
+          canManage: widget.canManage,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final originalIndex = leaves.indexOf(leave);
+    if (originalIndex == -1) return;
+
+    final wasDeleted = result['_deleted'] == 'true';
+
+    setState(() {
+      if (wasDeleted) {
+        leaves.removeAt(originalIndex);
+      } else {
+        leaves[originalIndex] = result;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasDeleted
+              ? '${leave['representative']} leave deleted successfully'
+              : '${result['representative']} leave updated successfully',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+
+    final filteredLeaves = leaves.where((leave) {
+      final matchesStatus =
+          selectedStatus == 'All' || leave['status'] == selectedStatus;
+
+      final matchesSearch =
+          leave['representative']!.toLowerCase().contains(query) ||
+          leave['reason']!.toLowerCase().contains(query);
+
+      return widget.visibleRepresentativeNames.contains(
+            leave['representative'],
+          ) &&
+          matchesStatus &&
+          matchesSearch;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Representative Leaves'),
+        actions: [
+          if (widget.canManage)
+            IconButton(
+              tooltip: 'Add Leave',
+              onPressed: _addLeave,
+              icon: const Icon(Icons.add),
+            ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search',
+              hintText: 'Representative or reason',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(value: 'Current', label: Text('Current')),
+              ButtonSegment(value: 'Upcoming', label: Text('Upcoming')),
+              ButtonSegment(value: 'Previous', label: Text('Previous')),
+            ],
+            selected: {selectedStatus},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedStatus = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredLeaves.length} Leave Records',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredLeaves.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No leave records found')),
+              ),
+            ),
+
+          ...filteredLeaves.map(
+            (leave) => AdminLeaveCard(
+              representative: leave['representative']!,
+              startDate: leave['startDate']!,
+              endDate: leave['endDate']!,
+              reason: leave['reason']!,
+              status: leave['status']!,
+              onTap: () => _openLeaveDetails(leave),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminLeaveCard extends StatelessWidget {
+  final String representative;
+  final String startDate;
+  final String endDate;
+  final String reason;
+  final String status;
+  final VoidCallback onTap;
+
+  const AdminLeaveCard({
+    super.key,
+    required this.representative,
+    required this.startDate,
+    required this.endDate,
+    required this.reason,
+    required this.status,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    IconData statusIcon;
+
+    if (status == 'Current') {
+      statusIcon = Icons.beach_access;
+    } else if (status == 'Upcoming') {
+      statusIcon = Icons.schedule;
+    } else {
+      statusIcon = Icons.history;
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(child: Icon(statusIcon)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      representative,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text('Status: $status'),
+                    const SizedBox(height: 4),
+                    Text('From: $startDate'),
+                    const SizedBox(height: 4),
+                    Text('To: $endDate'),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Reason: $reason',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AdminLeaveDetailsPage extends StatefulWidget {
+  final Map<String, String> leave;
+  final bool canManage;
+
+  const AdminLeaveDetailsPage({
+    super.key,
+    required this.leave,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminLeaveDetailsPage> createState() => _AdminLeaveDetailsPageState();
+}
+
+class _AdminLeaveDetailsPageState extends State<AdminLeaveDetailsPage> {
+  late Map<String, String> leave;
+  bool wasUpdated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    leave = Map<String, String>.from(widget.leave);
+  }
+
+  void _closePage() {
+    if (wasUpdated) {
+      Navigator.pop<Map<String, String>>(context, leave);
+    } else {
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> _editLeave() async {
+    final updatedLeave = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AddEditAdminLeavePage(
+          existingLeave: Map<String, String>.from(leave),
+        ),
+      ),
+    );
+
+    if (updatedLeave == null || !mounted) return;
+
+    setState(() {
+      leave = updatedLeave;
+      wasUpdated = true;
+    });
+  }
+
+  Future<void> _deleteLeave() async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete Leave?'),
+          content: Text(
+            'Delete the leave record for "${leave['representative']}"?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true || !mounted) return;
+
+    Navigator.pop<Map<String, String>>(context, {'_deleted': 'true', ...leave});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !wasUpdated,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _closePage();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Leave Details'),
+          leading: IconButton(
+            onPressed: _closePage,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (widget.canManage) ...[
+              IconButton(
+                tooltip: 'Edit Leave',
+                onPressed: _editLeave,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: 'Delete Leave',
+                onPressed: _deleteLeave,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    const CircleAvatar(
+                      radius: 38,
+                      child: Icon(Icons.beach_access, size: 36),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      leave['representative'] ?? '',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(leave['status'] ?? ''),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _AdminInfoRow(
+                      label: 'Start date',
+                      value: leave['startDate'] ?? '',
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'End date',
+                      value: leave['endDate'] ?? '',
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'Status',
+                      value: leave['status'] ?? '',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Reason',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  leave['reason'] ?? '',
+                  style: const TextStyle(fontSize: 16, height: 1.5),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AddEditAdminLeavePage extends StatefulWidget {
+  final Map<String, String>? existingLeave;
+
+  const AddEditAdminLeavePage({super.key, this.existingLeave});
+
+  @override
+  State<AddEditAdminLeavePage> createState() => _AddEditAdminLeavePageState();
+}
+
+class _AddEditAdminLeavePageState extends State<AddEditAdminLeavePage> {
+  final formKey = GlobalKey<FormState>();
+
+  late final TextEditingController representativeController;
+  late final TextEditingController startDateController;
+  late final TextEditingController endDateController;
+  late final TextEditingController reasonController;
+  late String status;
+
+  bool get isEditing => widget.existingLeave != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final leave = widget.existingLeave;
+
+    representativeController = TextEditingController(
+      text: leave?['representative'] ?? '',
+    );
+    startDateController = TextEditingController(
+      text: leave?['startDate'] ?? '',
+    );
+    endDateController = TextEditingController(text: leave?['endDate'] ?? '');
+    reasonController = TextEditingController(text: leave?['reason'] ?? '');
+    status = leave?['status'] ?? 'Upcoming';
+  }
+
+  @override
+  void dispose() {
+    representativeController.dispose();
+    startDateController.dispose();
+    endDateController.dispose();
+    reasonController.dispose();
+    super.dispose();
+  }
+
+  void _saveLeave() {
+    if (!formKey.currentState!.validate()) return;
+
+    Navigator.pop<Map<String, String>>(context, {
+      'representative': representativeController.text.trim(),
+      'startDate': startDateController.text.trim(),
+      'endDate': endDateController.text.trim(),
+      'reason': reasonController.text.trim(),
+      'status': status,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(isEditing ? 'Edit Leave' : 'Add Leave')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: representativeController,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Representative',
+                prefixIcon: Icon(Icons.badge_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Representative is required';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: startDateController,
+              decoration: const InputDecoration(
+                labelText: 'Start date',
+                hintText: '2026-08-01',
+                prefixIcon: Icon(Icons.calendar_today_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Start date is required';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: endDateController,
+              decoration: const InputDecoration(
+                labelText: 'End date',
+                hintText: '2026-08-03',
+                prefixIcon: Icon(Icons.event_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'End date is required';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: status,
+              decoration: const InputDecoration(
+                labelText: 'Status',
+                prefixIcon: Icon(Icons.info_outline),
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'Current', child: Text('Current')),
+                DropdownMenuItem(value: 'Upcoming', child: Text('Upcoming')),
+                DropdownMenuItem(value: 'Previous', child: Text('Previous')),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() {
+                  status = value;
+                });
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: reasonController,
+              minLines: 4,
+              maxLines: null,
+              decoration: const InputDecoration(
+                labelText: 'Leave reason / notes',
+                alignLabelWithHint: true,
+                prefixIcon: Icon(Icons.notes_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Leave reason is required';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _saveLeave,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(isEditing ? 'Save Changes' : 'Save Leave'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminRepresentativeReportsPage extends StatelessWidget {
+  final String representativeName;
+
+  const AdminRepresentativeReportsPage({
+    super.key,
+    required this.representativeName,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('$representativeName Reports')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          AdminReportCard(
+            representative: representativeName,
+            type: 'Doctor',
+            name: 'Dr. Samer Khalil',
+            area: 'Mezzeh',
+            date: '2026-07-24',
+            report:
+                'Discussed the new product and the doctor requested more samples.',
+          ),
+          AdminReportCard(
+            representative: representativeName,
+            type: 'Pharmacy',
+            name: 'Al Shifa Pharmacy',
+            area: 'Malki',
+            date: '2026-07-23',
+            report:
+                'The pharmacist requested promotional material and product samples.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminRepresentativeEntitiesPage extends StatelessWidget {
+  final String representativeName;
+  final String entityType;
+
+  const AdminRepresentativeEntitiesPage({
+    super.key,
+    required this.representativeName,
+    required this.entityType,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctors = entityType == 'Doctors';
+
+    final items = isDoctors
+        ? [
+            {'name': 'Dr. Samer Khalil', 'area': 'Mezzeh', 'rating': 'A+'},
+            {'name': 'Dr. Lina Ahmad', 'area': 'Malki', 'rating': 'A'},
+          ]
+        : [
+            {'name': 'Al Shifa Pharmacy', 'area': 'Mezzeh', 'rating': 'A'},
+            {'name': 'Al Amal Pharmacy', 'area': 'Kafr Sousa', 'rating': 'B'},
+          ];
+
+    return Scaffold(
+      appBar: AppBar(title: Text('$representativeName $entityType')),
+      body: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final item = items[index];
+
+          return Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ListTile(
+              leading: CircleAvatar(
+                child: Icon(
+                  isDoctors
+                      ? Icons.medical_services_outlined
+                      : Icons.local_pharmacy_outlined,
+                ),
+              ),
+              title: Text(
+                item['name']!,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(item['area']!),
+              trailing: Text(
+                item['rating']!,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class AdminRepresentativeGiftsPage extends StatefulWidget {
+  final String representativeName;
+
+  const AdminRepresentativeGiftsPage({
+    super.key,
+    required this.representativeName,
+  });
+
+  @override
+  State<AdminRepresentativeGiftsPage> createState() =>
+      _AdminRepresentativeGiftsPageState();
+}
+
+class _AdminRepresentativeGiftsPageState
+    extends State<AdminRepresentativeGiftsPage> {
+  String selectedType = 'All';
+
+  final List<Map<String, String>> gifts = [
+    {
+      'type': 'Doctor',
+      'name': 'Dr. Samer Khalil',
+      'gift': 'Product Samples',
+      'date': '2026-07-24',
+      'frequency': 'Monthly',
+      'nextDate': '2026-08-24',
+    },
+    {
+      'type': 'Pharmacy',
+      'name': 'Al Shifa Pharmacy',
+      'gift': 'Promotional Materials',
+      'date': '2026-07-22',
+      'frequency': 'One time',
+      'nextDate': '-',
+    },
+    {
+      'type': 'Doctor',
+      'name': 'Dr. Lina Ahmad',
+      'gift': 'Medical Notebook',
+      'date': '2026-07-15',
+      'frequency': 'Every 3 months',
+      'nextDate': '2026-10-15',
+    },
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final filteredGifts = gifts.where((gift) {
+      return selectedType == 'All' || gift['type'] == selectedType;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: Text('${widget.representativeName} Gifts')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(
+                value: 'Doctor',
+                label: Text('Doctors'),
+                icon: Icon(Icons.medical_services_outlined),
+              ),
+              ButtonSegment(
+                value: 'Pharmacy',
+                label: Text('Pharmacies'),
+                icon: Icon(Icons.local_pharmacy_outlined),
+              ),
+            ],
+            selected: {selectedType},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedType = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredGifts.length} Gifts',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredGifts.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No gifts found')),
+              ),
+            ),
+
+          ...filteredGifts.map(
+            (gift) => AdminGiftCard(
+              type: gift['type']!,
+              recipientName: gift['name']!,
+              giftName: gift['gift']!,
+              date: gift['date']!,
+              frequency: gift['frequency']!,
+              nextDate: gift['nextDate']!,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminGiftCard extends StatelessWidget {
+  final String type;
+  final String recipientName;
+  final String giftName;
+  final String date;
+  final String frequency;
+  final String nextDate;
+
+  const AdminGiftCard({
+    super.key,
+    required this.type,
+    required this.recipientName,
+    required this.giftName,
+    required this.date,
+    required this.frequency,
+    required this.nextDate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctor = type == 'Doctor';
+    final hasReminder = nextDate != '-';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CircleAvatar(
+              child: Icon(
+                isDoctor
+                    ? Icons.medical_services_outlined
+                    : Icons.local_pharmacy_outlined,
+              ),
+            ),
+
+            const SizedBox(width: 12),
+
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    recipientName,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+
+                  const SizedBox(height: 4),
+
+                  Text(type),
+
+                  const SizedBox(height: 10),
+
+                  _AdminInfoRow(label: 'Gift', value: giftName),
+
+                  _AdminInfoRow(label: 'Delivered on', value: date),
+
+                  _AdminInfoRow(label: 'Frequency', value: frequency),
+
+                  if (hasReminder)
+                    _AdminInfoRow(label: 'Next reminder', value: nextDate),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminAllGiftsPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const AdminAllGiftsPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminAllGiftsPage> createState() => _AdminAllGiftsPageState();
+}
+
+class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
+  String selectedFilter = 'All';
+  String searchText = '';
+
+  final List<Map<String, String>> gifts = [
+    {
+      'representative': 'Ahmad Ali',
+      'type': 'Doctor',
+      'recipient': 'Dr. Samer Khalil',
+      'gift': 'Product Samples',
+      'date': '2026-07-24',
+      'frequency': 'Monthly',
+      'nextDate': '2026-08-24',
+      'status': 'Upcoming',
+    },
+    {
+      'representative': 'Omar Hassan',
+      'type': 'Pharmacy',
+      'recipient': 'Al Shifa Pharmacy',
+      'gift': 'Promotional Materials',
+      'date': '2026-07-22',
+      'frequency': 'One time',
+      'nextDate': '-',
+      'status': 'Completed',
+    },
+    {
+      'representative': 'Khaled Mahmoud',
+      'type': 'Doctor',
+      'recipient': 'Dr. Lina Ahmad',
+      'gift': 'Medical Notebook',
+      'date': '2026-04-15',
+      'frequency': 'Every 3 months',
+      'nextDate': '2026-07-15',
+      'status': 'Overdue',
+    },
+  ];
+
+  Future<void> _addGift() async {
+    final newGift = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(builder: (_) => const AddAdminGiftPage()),
+    );
+
+    if (newGift == null || !mounted) return;
+
+    setState(() {
+      gifts.add(newGift);
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${newGift['gift']} added successfully')),
+    );
+  }
+
+  Future<void> _openGiftDetails(Map<String, String> gift) async {
+    final result = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminGiftDetailsPage(
+          gift: Map<String, String>.from(gift),
+          canManage: widget.canManage,
+        ),
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final originalIndex = gifts.indexOf(gift);
+    if (originalIndex == -1) return;
+
+    final wasDeleted = result['_deleted'] == 'true';
+
+    setState(() {
+      if (wasDeleted) {
+        gifts.removeAt(originalIndex);
+      } else {
+        gifts[originalIndex] = result;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasDeleted
+              ? '${gift['gift']} deleted successfully'
+              : '${result['gift']} updated successfully',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+
+    final filteredGifts = gifts.where((gift) {
+      final matchesFilter =
+          selectedFilter == 'All' || gift['status'] == selectedFilter;
+
+      final matchesSearch =
+          gift['representative']!.toLowerCase().contains(query) ||
+          gift['recipient']!.toLowerCase().contains(query) ||
+          gift['gift']!.toLowerCase().contains(query);
+
+      return widget.visibleRepresentativeNames.contains(
+            gift['representative'],
+          ) &&
+          matchesFilter &&
+          matchesSearch;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('All Gifts & Reminders'),
+        actions: [
+          if (widget.canManage)
+            IconButton(
+              tooltip: 'Add Gift',
+              onPressed: _addGift,
+              icon: const Icon(Icons.add),
+            ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search',
+              hintText: 'Representative, recipient or gift',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(value: 'Upcoming', label: Text('Upcoming')),
+              ButtonSegment(value: 'Overdue', label: Text('Overdue')),
+              ButtonSegment(value: 'Completed', label: Text('Completed')),
+            ],
+            selected: {selectedFilter},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedFilter = selection.first;
+              });
+            },
+          ),
+          const SizedBox(height: 20),
+          Text(
+            '${filteredGifts.length} Gift Records',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          if (filteredGifts.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No gift records found')),
+              ),
+            ),
+          ...filteredGifts.map(
+            (gift) => AdminAllGiftCard(
+              representative: gift['representative']!,
+              type: gift['type']!,
+              recipient: gift['recipient']!,
+              giftName: gift['gift']!,
+              date: gift['date']!,
+              frequency: gift['frequency']!,
+              nextDate: gift['nextDate']!,
+              status: gift['status']!,
+              onTap: () => _openGiftDetails(gift),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminAllGiftCard extends StatelessWidget {
+  final String representative;
+  final String type;
+  final String recipient;
+  final String giftName;
+  final String date;
+  final String frequency;
+  final String nextDate;
+  final String status;
+  final VoidCallback onTap;
+
+  const AdminAllGiftCard({
+    super.key,
+    required this.representative,
+    required this.type,
+    required this.recipient,
+    required this.giftName,
+    required this.date,
+    required this.frequency,
+    required this.nextDate,
+    required this.status,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    IconData statusIcon;
+
+    if (status == 'Overdue') {
+      statusIcon = Icons.warning_amber_outlined;
+    } else if (status == 'Upcoming') {
+      statusIcon = Icons.notifications_active_outlined;
+    } else {
+      statusIcon = Icons.check_circle_outline;
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(child: Icon(statusIcon)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      recipient,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text('$type • $status'),
+                    const SizedBox(height: 8),
+                    _AdminInfoRow(
+                      label: 'Representative',
+                      value: representative,
+                    ),
+                    _AdminInfoRow(label: 'Gift', value: giftName),
+                    _AdminInfoRow(label: 'Delivered on', value: date),
+                    _AdminInfoRow(label: 'Frequency', value: frequency),
+                    if (nextDate != '-')
+                      _AdminInfoRow(label: 'Next reminder', value: nextDate),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AddAdminGiftPage extends StatefulWidget {
+  const AddAdminGiftPage({super.key});
+
+  @override
+  State<AddAdminGiftPage> createState() => _AddAdminGiftPageState();
+}
+
+class _AddAdminGiftPageState extends State<AddAdminGiftPage> {
+  final formKey = GlobalKey<FormState>();
+  final recipientController = TextEditingController();
+  final giftController = TextEditingController();
+  final dateController = TextEditingController(text: '2026-07-27');
+  final nextDateController = TextEditingController();
+
+  String representative = 'Ahmad Ali';
+  String type = 'Doctor';
+  String frequency = 'One time';
+  String status = 'Completed';
+
+  final representatives = const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
+
+  @override
+  void dispose() {
+    recipientController.dispose();
+    giftController.dispose();
+    dateController.dispose();
+    nextDateController.dispose();
+    super.dispose();
+  }
+
+  void _saveGift() {
+    if (!formKey.currentState!.validate()) return;
+
+    Navigator.pop<Map<String, String>>(context, {
+      'representative': representative,
+      'type': type,
+      'recipient': recipientController.text.trim(),
+      'gift': giftController.text.trim(),
+      'date': dateController.text.trim(),
+      'frequency': frequency,
+      'nextDate': frequency == 'One time'
+          ? '-'
+          : nextDateController.text.trim(),
+      'status': status,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add Gift')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: representative,
+              decoration: const InputDecoration(
+                labelText: 'Representative',
+                border: OutlineInputBorder(),
+              ),
+              items: representatives
+                  .map(
+                    (item) => DropdownMenuItem(value: item, child: Text(item)),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) setState(() => representative = value);
+              },
+            ),
+            const SizedBox(height: 16),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'Doctor', label: Text('Doctor')),
+                ButtonSegment(value: 'Pharmacy', label: Text('Pharmacy')),
+              ],
+              selected: {type},
+              onSelectionChanged: (selection) {
+                setState(() => type = selection.first);
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: recipientController,
+              decoration: InputDecoration(
+                labelText: type == 'Doctor' ? 'Doctor name' : 'Pharmacy name',
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Recipient name is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: giftController,
+              decoration: const InputDecoration(
+                labelText: 'Gift',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Gift is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: dateController,
+              decoration: const InputDecoration(
+                labelText: 'Delivery date',
+                hintText: 'YYYY-MM-DD',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Delivery date is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: frequency,
+              decoration: const InputDecoration(
+                labelText: 'Frequency',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'One time', child: Text('One time')),
+                DropdownMenuItem(value: 'Weekly', child: Text('Weekly')),
+                DropdownMenuItem(value: 'Monthly', child: Text('Monthly')),
+                DropdownMenuItem(
+                  value: 'Every 3 months',
+                  child: Text('Every 3 months'),
+                ),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() {
+                  frequency = value;
+                  if (frequency == 'One time') nextDateController.clear();
+                });
+              },
+            ),
+            if (frequency != 'One time') ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: nextDateController,
+                decoration: const InputDecoration(
+                  labelText: 'Next reminder date',
+                  hintText: 'YYYY-MM-DD',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) =>
+                    frequency != 'One time' &&
+                        (value == null || value.trim().isEmpty)
+                    ? 'Next reminder date is required'
+                    : null,
+              ),
+            ],
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: status,
+              decoration: const InputDecoration(
+                labelText: 'Status',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'Upcoming', child: Text('Upcoming')),
+                DropdownMenuItem(value: 'Overdue', child: Text('Overdue')),
+                DropdownMenuItem(value: 'Completed', child: Text('Completed')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => status = value);
+              },
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _saveGift,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save Gift'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminGiftDetailsPage extends StatefulWidget {
+  final Map<String, String> gift;
+  final bool canManage;
+
+  const AdminGiftDetailsPage({
+    super.key,
+    required this.gift,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminGiftDetailsPage> createState() => _AdminGiftDetailsPageState();
+}
+
+class _AdminGiftDetailsPageState extends State<AdminGiftDetailsPage> {
+  late Map<String, String> gift;
+  bool wasUpdated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    gift = Map<String, String>.from(widget.gift);
+  }
+
+  void _closePage() {
+    if (wasUpdated) {
+      Navigator.pop<Map<String, String>>(context, gift);
+    } else {
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> _editGift() async {
+    final updatedGift = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditAdminGiftPage(gift: Map<String, String>.from(gift)),
+      ),
+    );
+
+    if (updatedGift == null || !mounted) return;
+
+    setState(() {
+      gift = updatedGift;
+      wasUpdated = true;
+    });
+  }
+
+  Future<void> _deleteGift() async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Gift?'),
+        content: Text(
+          'Delete "${gift['gift']}" for ${gift['recipient']}? This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldDelete != true || !mounted) return;
+
+    Navigator.pop<Map<String, String>>(context, {'_deleted': 'true', ...gift});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !wasUpdated,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _closePage();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Gift Details'),
+          leading: IconButton(
+            onPressed: _closePage,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (widget.canManage) ...[
+              IconButton(
+                tooltip: 'Edit Gift',
+                onPressed: _editGift,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: 'Delete Gift',
+                onPressed: _deleteGift,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  children: [
+                    const CircleAvatar(
+                      radius: 36,
+                      child: Icon(Icons.card_giftcard_outlined, size: 34),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      gift['gift'] ?? '',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(gift['recipient'] ?? ''),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _AdminInfoRow(
+                      label: 'Representative',
+                      value: gift['representative'] ?? '',
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(label: 'Type', value: gift['type'] ?? ''),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'Recipient',
+                      value: gift['recipient'] ?? '',
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'Delivered on',
+                      value: gift['date'] ?? '',
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'Frequency',
+                      value: gift['frequency'] ?? '',
+                    ),
+                    if ((gift['nextDate'] ?? '-') != '-') ...[
+                      const Divider(),
+                      _AdminInfoRow(
+                        label: 'Next reminder',
+                        value: gift['nextDate'] ?? '',
+                      ),
+                    ],
+                    const Divider(),
+                    _AdminInfoRow(label: 'Status', value: gift['status'] ?? ''),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class EditAdminGiftPage extends StatefulWidget {
+  final Map<String, String> gift;
+
+  const EditAdminGiftPage({super.key, required this.gift});
+
+  @override
+  State<EditAdminGiftPage> createState() => _EditAdminGiftPageState();
+}
+
+class _EditAdminGiftPageState extends State<EditAdminGiftPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController recipientController;
+  late final TextEditingController giftController;
+  late final TextEditingController dateController;
+  late final TextEditingController nextDateController;
+
+  late String representative;
+  late String type;
+  late String frequency;
+  late String status;
+
+  final representatives = const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
+
+  @override
+  void initState() {
+    super.initState();
+    recipientController = TextEditingController(text: widget.gift['recipient']);
+    giftController = TextEditingController(text: widget.gift['gift']);
+    dateController = TextEditingController(text: widget.gift['date']);
+    nextDateController = TextEditingController(
+      text: widget.gift['nextDate'] == '-' ? '' : widget.gift['nextDate'],
+    );
+    representative = widget.gift['representative'] ?? representatives.first;
+    type = widget.gift['type'] ?? 'Doctor';
+    frequency = widget.gift['frequency'] ?? 'One time';
+    status = widget.gift['status'] ?? 'Completed';
+  }
+
+  @override
+  void dispose() {
+    recipientController.dispose();
+    giftController.dispose();
+    dateController.dispose();
+    nextDateController.dispose();
+    super.dispose();
+  }
+
+  void _saveChanges() {
+    if (!formKey.currentState!.validate()) return;
+
+    Navigator.pop<Map<String, String>>(context, {
+      'representative': representative,
+      'type': type,
+      'recipient': recipientController.text.trim(),
+      'gift': giftController.text.trim(),
+      'date': dateController.text.trim(),
+      'frequency': frequency,
+      'nextDate': frequency == 'One time'
+          ? '-'
+          : nextDateController.text.trim(),
+      'status': status,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Edit Gift')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: representative,
+              decoration: const InputDecoration(
+                labelText: 'Representative',
+                border: OutlineInputBorder(),
+              ),
+              items: representatives
+                  .map(
+                    (item) => DropdownMenuItem(value: item, child: Text(item)),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) setState(() => representative = value);
+              },
+            ),
+            const SizedBox(height: 16),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'Doctor', label: Text('Doctor')),
+                ButtonSegment(value: 'Pharmacy', label: Text('Pharmacy')),
+              ],
+              selected: {type},
+              onSelectionChanged: (selection) {
+                setState(() => type = selection.first);
+              },
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: recipientController,
+              decoration: InputDecoration(
+                labelText: type == 'Doctor' ? 'Doctor name' : 'Pharmacy name',
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Recipient name is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: giftController,
+              decoration: const InputDecoration(
+                labelText: 'Gift',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Gift is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: dateController,
+              decoration: const InputDecoration(
+                labelText: 'Delivery date',
+                hintText: 'YYYY-MM-DD',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Delivery date is required'
+                  : null,
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: frequency,
+              decoration: const InputDecoration(
+                labelText: 'Frequency',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'One time', child: Text('One time')),
+                DropdownMenuItem(value: 'Weekly', child: Text('Weekly')),
+                DropdownMenuItem(value: 'Monthly', child: Text('Monthly')),
+                DropdownMenuItem(
+                  value: 'Every 3 months',
+                  child: Text('Every 3 months'),
+                ),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() {
+                  frequency = value;
+                  if (frequency == 'One time') nextDateController.clear();
+                });
+              },
+            ),
+            if (frequency != 'One time') ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: nextDateController,
+                decoration: const InputDecoration(
+                  labelText: 'Next reminder date',
+                  hintText: 'YYYY-MM-DD',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) =>
+                    frequency != 'One time' &&
+                        (value == null || value.trim().isEmpty)
+                    ? 'Next reminder date is required'
+                    : null,
+              ),
+            ],
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: status,
+              decoration: const InputDecoration(
+                labelText: 'Status',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'Upcoming', child: Text('Upcoming')),
+                DropdownMenuItem(value: 'Overdue', child: Text('Overdue')),
+                DropdownMenuItem(value: 'Completed', child: Text('Completed')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => status = value);
+              },
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _saveChanges,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save Changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminEntitiesPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const AdminEntitiesPage({
+    super.key,
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminEntitiesPage> createState() => _AdminEntitiesPageState();
+}
+
+class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
+  String selectedType = 'All';
+  String selectedSupportStatus = 'All';
+  String selectedRepresentative = 'All Representatives';
+  String searchText = '';
+
+  List<String> get representatives => [
+    'All Representatives',
+    ...widget.visibleRepresentativeNames,
+  ];
+
+  final List<Map<String, String>> entities = [
+    {
+      'type': 'Doctor',
+      'name': 'Dr. Samer Khalil',
+      'area': 'Mezzeh',
+      'rating': 'A+',
+      'supportive': 'Yes',
+      'notSupportiveReason': '',
+      'representative': 'Ahmad Ali',
+      'specialty': 'Cardiology',
+      'phone': '0930000001',
+    },
+    {
+      'type': 'Doctor',
+      'name': 'Dr. Lina Ahmad',
+      'area': 'Abu Rummaneh',
+      'rating': 'A',
+      'supportive': 'No',
+      'notSupportiveReason': 'Currently supports a competing product.',
+      'representative': 'Khaled Mahmoud',
+      'specialty': 'Dermatology',
+      'phone': '0930000002',
+    },
+    {
+      'type': 'Pharmacy',
+      'name': 'Al Shifa Pharmacy',
+      'area': 'Malki',
+      'rating': 'A',
+      'supportive': 'Yes',
+      'notSupportiveReason': '',
+      'representative': 'Omar Hassan',
+      'specialty': 'Responsible pharmacist: Dr. Rami',
+      'phone': '0930000003',
+    },
+    {
+      'type': 'Pharmacy',
+      'name': 'Al Amal Pharmacy',
+      'area': 'Kafr Sousa',
+      'rating': 'B',
+      'supportive': 'No',
+      'notSupportiveReason': 'Not interested in the product at this time.',
+      'representative': 'Ahmad Ali',
+      'specialty': 'Responsible pharmacist: Dr. Nour',
+      'phone': '0930000004',
+    },
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+
+    final filteredEntities = entities.where((entity) {
+      final matchesType =
+          selectedType == 'All' || entity['type'] == selectedType;
+
+      final matchesRepresentative =
+          selectedRepresentative == 'All Representatives' ||
+          entity['representative'] == selectedRepresentative;
+
+      final matchesSupportStatus =
+          selectedSupportStatus == 'All' ||
+          entity['supportive'] == selectedSupportStatus;
+
+      final matchesSearch =
+          entity['name']!.toLowerCase().contains(query) ||
+          entity['area']!.toLowerCase().contains(query) ||
+          entity['representative']!.toLowerCase().contains(query);
+
+      return widget.visibleRepresentativeNames.contains(
+            entity['representative'],
+          ) &&
+          matchesType &&
+          matchesRepresentative &&
+          matchesSupportStatus &&
+          matchesSearch;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Doctors & Pharmacies'),
+        actions: [
+          if (widget.canManage)
+            IconButton(
+              tooltip: 'Add Doctor or Pharmacy',
+              onPressed: () async {
+                final newEntity = await Navigator.push<Map<String, String>>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddAdminEntityPage(
+                      representatives: representatives
+                          .where(
+                            (representative) =>
+                                representative != 'All Representatives',
+                          )
+                          .toList(),
+                    ),
+                  ),
+                );
+
+                if (newEntity == null) return;
+
+                setState(() {
+                  entities.add(newEntity);
+                });
+              },
+              icon: const Icon(Icons.add),
+            ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search',
+              hintText: 'Name, area or representative',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(
+                value: 'Doctor',
+                label: Text('Doctors'),
+                icon: Icon(Icons.medical_services_outlined),
+              ),
+              ButtonSegment(
+                value: 'Pharmacy',
+                label: Text('Pharmacies'),
+                icon: Icon(Icons.local_pharmacy_outlined),
+              ),
+            ],
+            selected: {selectedType},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedType = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All Status')),
+              ButtonSegment(
+                value: 'Yes',
+                label: Text('Supportive'),
+                icon: Icon(Icons.thumb_up_outlined),
+              ),
+              ButtonSegment(
+                value: 'No',
+                label: Text('Not Supportive'),
+                icon: Icon(Icons.thumb_down_outlined),
+              ),
+            ],
+            selected: {selectedSupportStatus},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedSupportStatus = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          const SizedBox(height: 12),
+
+          DropdownButtonFormField<String>(
+            initialValue: selectedRepresentative,
+            decoration: const InputDecoration(
+              labelText: 'Representative',
+              border: OutlineInputBorder(),
+            ),
+            items: representatives.map((representative) {
+              return DropdownMenuItem(
+                value: representative,
+                child: Text(representative),
+              );
+            }).toList(),
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                selectedRepresentative = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredEntities.length} Results',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredEntities.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No results found')),
+              ),
+            ),
+
+          ...filteredEntities.map((entity) {
+            return AdminEntityCard(
+              type: entity['type'] ?? '',
+              name: entity['name'] ?? '',
+              area: entity['area'] ?? '',
+              rating: entity['rating'] ?? '',
+              supportive: entity['supportive'] ?? 'No',
+              representative: entity['representative'] ?? '',
+              additionalInfo: entity['specialty'] ?? '',
+              phone: entity['phone'] ?? '',
+              onTap: () async {
+                final updatedEntity = await Navigator.push<Map<String, String>>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminEntityDetailsPage(
+                      type: entity['type'] ?? '',
+                      name: entity['name'] ?? '',
+                      area: entity['area'] ?? '',
+                      rating: entity['rating'] ?? '',
+                      supportive: entity['supportive'] ?? 'No',
+                      representative: entity['representative'] ?? '',
+                      additionalInfo: entity['specialty'] ?? '',
+                      phone: entity['phone'] ?? '',
+                      notSupportiveReason: entity['notSupportiveReason'] ?? '',
+                      canManage: widget.canManage,
+                    ),
+                  ),
+                );
+
+                if (updatedEntity == null || !mounted) {
+                  return;
+                }
+
+                final originalIndex = entities.indexOf(entity);
+
+                if (originalIndex == -1) {
+                  return;
+                }
+
+                final wasDeleted = updatedEntity['_deleted'] == 'true';
+
+                setState(() {
+                  if (wasDeleted) {
+                    entities.removeAt(originalIndex);
+                  } else {
+                    entities[originalIndex] = updatedEntity;
+                  }
+                });
+
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      wasDeleted
+                          ? '${entity['name']} deleted successfully'
+                          : '${updatedEntity['name']} updated successfully',
+                    ),
+                  ),
+                );
+              },
+            );
+          }),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminEntityCard extends StatelessWidget {
+  final String type;
+  final String name;
+  final String area;
+  final String rating;
+  final String supportive;
+  final String representative;
+  final String additionalInfo;
+  final String phone;
+  final VoidCallback onTap;
+
+  const AdminEntityCard({
+    super.key,
+    required this.type,
+    required this.name,
+    required this.area,
+    required this.rating,
+    required this.supportive,
+    required this.representative,
+    required this.additionalInfo,
+    required this.phone,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctor = type == 'Doctor';
+    final isSupportive = supportive == 'Yes';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        onTap: onTap,
+        contentPadding: const EdgeInsets.all(16),
+
+        leading: CircleAvatar(
+          child: Icon(
+            isDoctor
+                ? Icons.medical_services_outlined
+                : Icons.local_pharmacy_outlined,
+          ),
+        ),
+
+        title: Text(
+          name,
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('$type • $area'),
+              const SizedBox(height: 4),
+              Text(
+                isDoctor
+                    ? 'Specialty: $additionalInfo'
+                    : 'Responsible pharmacist: $additionalInfo',
+              ),
+              const SizedBox(height: 4),
+              Text('Representative: $representative'),
+              const SizedBox(height: 8),
+
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  Chip(
+                    avatar: const Icon(Icons.star_outline, size: 18),
+                    label: Text('Rating $rating'),
+                  ),
+                  Chip(
+                    avatar: Icon(
+                      isSupportive
+                          ? Icons.thumb_up_outlined
+                          : Icons.thumb_down_outlined,
+                      size: 18,
+                    ),
+                    label: Text(isSupportive ? 'Supportive' : 'Not Supportive'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+      ),
+    );
+  }
+}
+
+class AdminEntityDetailsPage extends StatefulWidget {
+  final String type;
+  final String name;
+  final String area;
+  final String rating;
+  final String supportive;
+  final String representative;
+  final String additionalInfo;
+  final String phone;
+  final String notSupportiveReason;
+  final bool canManage;
+
+  const AdminEntityDetailsPage({
+    super.key,
+    required this.type,
+    required this.name,
+    required this.area,
+    required this.rating,
+    required this.supportive,
+    required this.representative,
+    required this.additionalInfo,
+    required this.phone,
+    required this.notSupportiveReason,
+    required this.canManage,
+  });
+
+  @override
+  State<AdminEntityDetailsPage> createState() => _AdminEntityDetailsPageState();
+}
+
+class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
+  late String type;
+  late String name;
+  late String area;
+  late String rating;
+  late String supportive;
+  late String representative;
+  late String additionalInfo;
+  late String phone;
+  late String notSupportiveReason;
+
+  bool wasUpdated = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    type = widget.type;
+    name = widget.name;
+    area = widget.area;
+    rating = widget.rating;
+    supportive = widget.supportive;
+    representative = widget.representative;
+    additionalInfo = widget.additionalInfo;
+    phone = widget.phone;
+    notSupportiveReason = widget.notSupportiveReason;
+  }
+
+  Map<String, String> get currentEntity {
+    return {
+      'type': type,
+      'name': name,
+      'area': area,
+      'rating': rating,
+      'supportive': supportive,
+      'representative': representative,
+      'specialty': additionalInfo,
+      'phone': phone,
+      'notSupportiveReason': notSupportiveReason,
+    };
+  }
+
+  void _closePage() {
+    if (wasUpdated) {
+      Navigator.pop<Map<String, String>>(context, currentEntity);
+    } else {
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> _deleteEntity() async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: Text('Delete $type?'),
+          content: Text(
+            'Are you sure you want to delete "$name"? This action cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true || !mounted) {
+      return;
+    }
+
+    Navigator.pop<Map<String, String>>(context, {
+      '_deleted': 'true',
+      'type': type,
+      'name': name,
+      'area': area,
+      'rating': rating,
+      'supportive': supportive,
+      'representative': representative,
+      'specialty': additionalInfo,
+      'phone': phone,
+      'notSupportiveReason': notSupportiveReason,
+    });
+  }
+
+  Future<void> _editEntity() async {
+    final updatedEntity = await Navigator.push<Map<String, String>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EditAdminEntityPage(
+          type: type,
+          name: name,
+          area: area,
+          rating: rating,
+          supportive: supportive,
+          representative: representative,
+          additionalInfo: additionalInfo,
+          phone: phone,
+          notSupportiveReason: notSupportiveReason,
+        ),
+      ),
+    );
+
+    if (updatedEntity == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      type = updatedEntity['type'] ?? type;
+      name = updatedEntity['name'] ?? name;
+      area = updatedEntity['area'] ?? area;
+      rating = updatedEntity['rating'] ?? rating;
+      supportive = updatedEntity['supportive'] ?? supportive;
+      representative = updatedEntity['representative'] ?? representative;
+      additionalInfo = updatedEntity['specialty'] ?? additionalInfo;
+      phone = updatedEntity['phone'] ?? phone;
+      notSupportiveReason =
+          updatedEntity['notSupportiveReason'] ?? notSupportiveReason;
+      wasUpdated = true;
+    });
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Changes saved successfully')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !wasUpdated,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) {
+          return;
+        }
+
+        _closePage();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text('$type Details'),
+          leading: IconButton(
+            tooltip: 'Back',
+            onPressed: _closePage,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (widget.canManage) ...[
+              IconButton(
+                tooltip: 'Edit $type',
+                onPressed: _editEntity,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: 'Delete $type',
+                onPressed: _deleteEntity,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  children: [
+                    CircleAvatar(
+                      radius: 35,
+                      child: Icon(
+                        type == 'Doctor'
+                            ? Icons.medical_services_outlined
+                            : Icons.local_pharmacy_outlined,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      name,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _AdminInfoRow(label: 'Type', value: type),
+                    const Divider(),
+                    _AdminInfoRow(label: 'Area / Address', value: area),
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: type == 'Doctor'
+                          ? 'Specialty'
+                          : 'Responsible pharmacist',
+                      value: additionalInfo,
+                    ),
+                    const Divider(),
+                    _AdminInfoRow(label: 'Phone', value: phone),
+                    const Divider(),
+                    _AdminInfoRow(label: 'Rating', value: rating),
+                    const Divider(),
+                    _AdminInfoRow(label: 'Supportive', value: supportive),
+                    if (supportive == 'No') ...[
+                      const Divider(),
+                      _AdminInfoRow(
+                        label: 'Not supportive reason',
+                        value: notSupportiveReason.isEmpty
+                            ? 'No reason provided'
+                            : notSupportiveReason,
+                      ),
+                    ],
+                    const Divider(),
+                    _AdminInfoRow(
+                      label: 'Representative',
+                      value: representative,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            AdminDashboardTile(
+              title: 'View Reports',
+              subtitle: 'Open all visit reports',
+              icon: Icons.description_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminEntityReportsPage(
+                      entityType: type,
+                      entityName: name,
+                      area: area,
+                      representative: representative,
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            AdminDashboardTile(
+              title: 'View Gifts',
+              subtitle: 'Open all gifts and reminders',
+              icon: Icons.card_giftcard_outlined,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AdminEntityGiftsPage(
+                      entityType: type,
+                      entityName: name,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdminEntityReportsPage extends StatefulWidget {
+  final String entityType;
+  final String entityName;
+  final String area;
+  final String representative;
+
+  const AdminEntityReportsPage({
+    super.key,
+    required this.entityType,
+    required this.entityName,
+    required this.area,
+    required this.representative,
+  });
+
+  @override
+  State<AdminEntityReportsPage> createState() => _AdminEntityReportsPageState();
+}
+
+class _AdminEntityReportsPageState extends State<AdminEntityReportsPage> {
+  String selectedPeriod = 'All';
+
+  final List<Map<String, String>> reports = [
+    {
+      'date': '2026-07-24',
+      'report':
+          'Discussed the new product, current availability, and future follow-up requirements.',
+    },
+    {
+      'date': '2026-07-12',
+      'report':
+          'Follow-up visit completed. The recipient requested additional promotional materials.',
+    },
+    {
+      'date': '2026-06-28',
+      'report':
+          'Introduced the product and recorded initial feedback during the visit.',
+    },
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleReports = selectedPeriod == 'All'
+        ? reports
+        : reports.where((report) {
+            return report['date']!.startsWith('2026-07');
+          }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: Text('${widget.entityName} Reports')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _AdminInfoRow(label: 'Type', value: widget.entityType),
+                  const Divider(),
+                  _AdminInfoRow(label: 'Area', value: widget.area),
+                  const Divider(),
+                  _AdminInfoRow(
+                    label: 'Representative',
+                    value: widget.representative,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(value: 'This Month', label: Text('This Month')),
+            ],
+            selected: {selectedPeriod},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedPeriod = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${visibleReports.length} Reports',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (visibleReports.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No reports found')),
+              ),
+            ),
+
+          ...visibleReports.map(
+            (report) => Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => AdminReportDetailsPage(
+                        representative: widget.representative,
+                        type: widget.entityType,
+                        name: widget.entityName,
+                        area: widget.area,
+                        date: report['date']!,
+                        report: report['report']!,
+                      ),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const CircleAvatar(
+                        child: Icon(Icons.description_outlined),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              report['date']!,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              report['report']!,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.arrow_forward_ios, size: 16),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminEntityGiftsPage extends StatefulWidget {
+  final String entityType;
+  final String entityName;
+
+  const AdminEntityGiftsPage({
+    super.key,
+    required this.entityType,
+    required this.entityName,
+  });
+
+  @override
+  State<AdminEntityGiftsPage> createState() => _AdminEntityGiftsPageState();
+}
+
+class _AdminEntityGiftsPageState extends State<AdminEntityGiftsPage> {
+  String selectedStatus = 'All';
+
+  final List<Map<String, String>> gifts = [
+    {
+      'gift': 'Product Samples',
+      'date': '2026-07-24',
+      'frequency': 'Monthly',
+      'nextDate': '2026-08-24',
+      'status': 'Upcoming',
+      'representative': 'Ahmad Ali',
+    },
+    {
+      'gift': 'Medical Notebook',
+      'date': '2026-04-15',
+      'frequency': 'Every 3 months',
+      'nextDate': '2026-07-15',
+      'status': 'Overdue',
+      'representative': 'Ahmad Ali',
+    },
+    {
+      'gift': 'Promotional Materials',
+      'date': '2026-07-02',
+      'frequency': 'One time',
+      'nextDate': '-',
+      'status': 'Completed',
+      'representative': 'Ahmad Ali',
+    },
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final filteredGifts = gifts.where((gift) {
+      return selectedStatus == 'All' || gift['status'] == selectedStatus;
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: Text('${widget.entityName} Gifts')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                child: Icon(
+                  widget.entityType == 'Doctor'
+                      ? Icons.medical_services_outlined
+                      : Icons.local_pharmacy_outlined,
+                ),
+              ),
+              title: Text(
+                widget.entityName,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(widget.entityType),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'All', label: Text('All')),
+              ButtonSegment(value: 'Upcoming', label: Text('Upcoming')),
+              ButtonSegment(value: 'Overdue', label: Text('Overdue')),
+              ButtonSegment(value: 'Completed', label: Text('Completed')),
+            ],
+            selected: {selectedStatus},
+            onSelectionChanged: (selection) {
+              setState(() {
+                selectedStatus = selection.first;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredGifts.length} Gift Records',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredGifts.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No gifts found')),
+              ),
+            ),
+
+          ...filteredGifts.map(
+            (gift) => Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        const CircleAvatar(
+                          child: Icon(Icons.card_giftcard_outlined),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            gift['gift']!,
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          gift['status']!,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    _AdminInfoRow(
+                      label: 'Representative',
+                      value: gift['representative']!,
+                    ),
+                    _AdminInfoRow(label: 'Delivered on', value: gift['date']!),
+                    _AdminInfoRow(
+                      label: 'Frequency',
+                      value: gift['frequency']!,
+                    ),
+                    if (gift['nextDate'] != '-')
+                      _AdminInfoRow(
+                        label: 'Next reminder',
+                        value: gift['nextDate']!,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DraftReportsPage extends StatefulWidget {
+  const DraftReportsPage({super.key});
+
+  @override
+  State<DraftReportsPage> createState() => _DraftReportsPageState();
+}
+
+class _DraftReportsPageState extends State<DraftReportsPage> {
+  String searchText = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+
+    final filteredDrafts = visitDrafts.where((draft) {
+      return draft['name']!.toLowerCase().contains(query) ||
+          draft['report']!.toLowerCase().contains(query);
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Draft Reports')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search drafts',
+              hintText: 'Doctor or pharmacy name',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) {
+              setState(() {
+                searchText = value;
+              });
+            },
+          ),
+
+          const SizedBox(height: 20),
+
+          Text(
+            '${filteredDrafts.length} Draft Reports',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 12),
+
+          if (filteredDrafts.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(28),
+                child: Column(
+                  children: [
+                    Icon(Icons.drafts_outlined, size: 48),
+                    SizedBox(height: 12),
+                    Text(
+                      'No draft reports',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      'Unfinished visit reports will appear here.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          ...filteredDrafts.map(
+            (draft) => Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const CircleAvatar(
+                          child: Icon(Icons.description_outlined),
+                        ),
+
+                        const SizedBox(width: 12),
+
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                draft['name']!,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text('Visit date: ${draft['date']}'),
+                            ],
+                          ),
+                        ),
+
+                        IconButton(
+                          tooltip: 'Delete Draft',
+                          onPressed: () {
+                            _deleteDraft(draft);
+                          },
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    Text(
+                      draft['report']!,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => EditDraftReportPage(draft: draft),
+                            ),
+                          );
+
+                          if (!mounted) return;
+
+                          setState(() {});
+                        },
+                        icon: const Icon(Icons.edit_outlined),
+                        label: const Text('Continue Report'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteDraft(Map<String, String> draft) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete draft?'),
+          content: Text('Delete the unfinished report for ${draft['name']}?'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, false);
+              },
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(dialogContext, true);
+              },
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true) return;
+
+    setState(() {
+      visitDrafts.remove(draft);
+    });
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Draft deleted')));
+  }
+}
+
+class EditDraftReportPage extends StatefulWidget {
+  final Map<String, String> draft;
+
+  const EditDraftReportPage({super.key, required this.draft});
+
+  @override
+  State<EditDraftReportPage> createState() => _EditDraftReportPageState();
+}
+
+class _EditDraftReportPageState extends State<EditDraftReportPage> {
+  late final TextEditingController dateController;
+  late final TextEditingController reportController;
+
+  bool isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    dateController = TextEditingController(text: widget.draft['date']);
+
+    reportController = TextEditingController(text: widget.draft['report']);
+  }
+
+  @override
+  void dispose() {
+    dateController.dispose();
+    reportController.dispose();
+    super.dispose();
+  }
+
+  void _updateDraft() {
+    if (reportController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Report text is required')));
+
+      return;
+    }
+
+    setState(() {
+      widget.draft['date'] = dateController.text.trim();
+
+      widget.draft['report'] = reportController.text.trim();
+
+      widget.draft['lastEdited'] = DateTime.now().toString();
+    });
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Draft updated')));
+  }
+
+  Future<void> _submitReport() async {
+    if (dateController.text.trim().isEmpty ||
+        reportController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Visit date and report are required')),
+      );
+
+      return;
+    }
+
+    setState(() {
+      isSubmitting = true;
+    });
+
+    await Future.delayed(const Duration(milliseconds: 600));
+
+    visitDrafts.remove(widget.draft);
+
+    if (!mounted) return;
+
+    setState(() {
+      isSubmitting = false;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Report submitted successfully')),
+    );
+
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Continue Draft'),
+        actions: [
+          IconButton(
+            tooltip: 'Save Draft',
+            onPressed: _updateDraft,
+            icon: const Icon(Icons.save_outlined),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            widget.draft['name']!,
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+          ),
+
+          const SizedBox(height: 16),
+
+          TextField(
+            controller: dateController,
+            decoration: const InputDecoration(
+              labelText: 'Visit date',
+              border: OutlineInputBorder(),
+              prefixIcon: Icon(Icons.calendar_today_outlined),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          TextField(
+            controller: reportController,
+            minLines: 8,
+            maxLines: null,
+            decoration: const InputDecoration(
+              labelText: 'Report',
+              alignLabelWithHint: true,
+              border: OutlineInputBorder(),
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          OutlinedButton.icon(
+            onPressed: _updateDraft,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('Update Draft'),
+          ),
+
+          const SizedBox(height: 12),
+
+          FilledButton.icon(
+            onPressed: isSubmitting ? null : _submitReport,
+            icon: isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.check_circle_outline),
+            label: Text(isSubmitting ? 'Submitting...' : 'Submit Report'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AddAdminEntityPage extends StatefulWidget {
+  final List<String> representatives;
+
+  const AddAdminEntityPage({super.key, required this.representatives});
+
+  @override
+  State<AddAdminEntityPage> createState() => _AddAdminEntityPageState();
+}
+
+class _AddAdminEntityPageState extends State<AddAdminEntityPage> {
+  final formKey = GlobalKey<FormState>();
+
+  final nameController = TextEditingController();
+  final areaController = TextEditingController();
+  final additionalInfoController = TextEditingController();
+  final phoneController = TextEditingController();
+  final notSupportiveReasonController = TextEditingController();
+
+  String selectedType = 'Doctor';
+  String selectedRating = 'A';
+  String selectedRepresentative = '';
+  bool supportive = true;
+
+  @override
+  void initState() {
+    super.initState();
+
+    if (widget.representatives.isNotEmpty) {
+      selectedRepresentative = widget.representatives.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    areaController.dispose();
+    additionalInfoController.dispose();
+    phoneController.dispose();
+    notSupportiveReasonController.dispose();
+
+    super.dispose();
+  }
+
+  void _saveEntity() {
+    if (!formKey.currentState!.validate()) {
+      return;
+    }
+
+    if (selectedRepresentative.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Select a representative')));
+
+      return;
+    }
+
+    Navigator.pop<Map<String, String>>(context, {
+      'type': selectedType,
+      'name': nameController.text.trim(),
+      'area': areaController.text.trim(),
+      'rating': selectedRating,
+      'supportive': supportive ? 'Yes' : 'No',
+      'notSupportiveReason': supportive
+          ? ''
+          : notSupportiveReasonController.text.trim(),
+      'representative': selectedRepresentative,
+      'specialty': additionalInfoController.text.trim(),
+      'phone': phoneController.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctor = selectedType == 'Doctor';
+
+    return Scaffold(
+      appBar: AppBar(title: Text(isDoctor ? 'Add Doctor' : 'Add Pharmacy')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: 'Doctor',
+                  label: Text('Doctor'),
+                  icon: Icon(Icons.medical_services_outlined),
+                ),
+                ButtonSegment(
+                  value: 'Pharmacy',
+                  label: Text('Pharmacy'),
+                  icon: Icon(Icons.local_pharmacy_outlined),
+                ),
+              ],
+              selected: {selectedType},
+              onSelectionChanged: (selection) {
+                setState(() {
+                  selectedType = selection.first;
+                  additionalInfoController.clear();
+                });
+              },
+            ),
+
+            const SizedBox(height: 20),
+
+            TextFormField(
+              controller: nameController,
+              decoration: InputDecoration(
+                labelText: isDoctor ? 'Doctor name' : 'Pharmacy name',
+                prefixIcon: Icon(
+                  isDoctor
+                      ? Icons.person_outline
+                      : Icons.local_pharmacy_outlined,
+                ),
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Name is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: areaController,
+              decoration: const InputDecoration(
+                labelText: 'Area / Address',
+                prefixIcon: Icon(Icons.location_on_outlined),
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Area or address is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: additionalInfoController,
+              decoration: InputDecoration(
+                labelText: isDoctor ? 'Specialty' : 'Responsible pharmacist',
+                prefixIcon: Icon(
+                  isDoctor
+                      ? Icons.medical_information_outlined
+                      : Icons.person_outline,
+                ),
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return isDoctor
+                      ? 'Specialty is required'
+                      : 'Responsible pharmacist is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                prefixIcon: Icon(Icons.phone_outlined),
+                border: OutlineInputBorder(),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            DropdownButtonFormField<String>(
+              initialValue: selectedRating,
+              decoration: const InputDecoration(
+                labelText: 'Rating',
+                prefixIcon: Icon(Icons.star_outline),
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'A+', child: Text('A+')),
+                DropdownMenuItem(value: 'A', child: Text('A')),
+                DropdownMenuItem(value: 'B', child: Text('B')),
+                DropdownMenuItem(value: 'C', child: Text('C')),
+              ],
+              onChanged: (value) {
+                if (value == null) {
+                  return;
+                }
+
+                setState(() {
+                  selectedRating = value;
+                });
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            DropdownButtonFormField<String>(
+              initialValue: selectedRepresentative.isEmpty
+                  ? null
+                  : selectedRepresentative,
+              decoration: const InputDecoration(
+                labelText: 'Assigned representative',
+                prefixIcon: Icon(Icons.badge_outlined),
+                border: OutlineInputBorder(),
+              ),
+              items: widget.representatives
+                  .map(
+                    (representative) => DropdownMenuItem(
+                      value: representative,
+                      child: Text(representative),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                if (value == null) {
+                  return;
+                }
+
+                setState(() {
+                  selectedRepresentative = value;
+                });
+              },
+            ),
+
+            const SizedBox(height: 8),
+
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Supportive'),
+              subtitle: Text(
+                supportive
+                    ? 'This recipient supports the product'
+                    : 'This recipient is not supportive',
+              ),
+              value: supportive,
+              onChanged: (value) {
+                setState(() {
+                  supportive = value;
+
+                  if (supportive) {
+                    notSupportiveReasonController.clear();
+                  }
+                });
+              },
+            ),
+
+            if (!supportive) ...[
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: notSupportiveReasonController,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for not being supportive',
+                  alignLabelWithHint: true,
+                  prefixIcon: Icon(Icons.warning_amber_outlined),
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  if (!supportive && (value == null || value.trim().isEmpty)) {
+                    return 'Reason is required';
+                  }
+
+                  return null;
+                },
+              ),
+            ],
+
+            const SizedBox(height: 24),
+
+            FilledButton.icon(
+              onPressed: _saveEntity,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(isDoctor ? 'Save Doctor' : 'Save Pharmacy'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class EditAdminEntityPage extends StatefulWidget {
+  final String type;
+  final String name;
+  final String area;
+  final String rating;
+  final String supportive;
+  final String representative;
+  final String additionalInfo;
+  final String phone;
+  final String notSupportiveReason;
+
+  const EditAdminEntityPage({
+    super.key,
+    required this.type,
+    required this.name,
+    required this.area,
+    required this.rating,
+    required this.supportive,
+    required this.representative,
+    required this.additionalInfo,
+    required this.phone,
+    required this.notSupportiveReason,
+  });
+
+  @override
+  State<EditAdminEntityPage> createState() => _EditAdminEntityPageState();
+}
+
+class _EditAdminEntityPageState extends State<EditAdminEntityPage> {
+  final formKey = GlobalKey<FormState>();
+
+  late final TextEditingController nameController;
+  late final TextEditingController areaController;
+  late final TextEditingController additionalInfoController;
+  late final TextEditingController phoneController;
+  late final TextEditingController notSupportiveReasonController;
+
+  late String rating;
+  late String representative;
+  late bool supportive;
+
+  @override
+  void initState() {
+    super.initState();
+
+    nameController = TextEditingController(text: widget.name);
+
+    areaController = TextEditingController(text: widget.area);
+
+    additionalInfoController = TextEditingController(
+      text: widget.additionalInfo,
+    );
+
+    phoneController = TextEditingController(text: widget.phone);
+
+    notSupportiveReasonController = TextEditingController(
+      text: widget.notSupportiveReason,
+    );
+
+    rating = widget.rating;
+    representative = widget.representative;
+    supportive = widget.supportive == 'Yes';
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    areaController.dispose();
+    additionalInfoController.dispose();
+    phoneController.dispose();
+    notSupportiveReasonController.dispose();
+
+    super.dispose();
+  }
+
+  void _saveChanges() {
+    if (!formKey.currentState!.validate()) {
+      return;
+    }
+
+    Navigator.pop<Map<String, String>>(context, {
+      'type': widget.type,
+      'name': nameController.text.trim(),
+      'area': areaController.text.trim(),
+      'rating': rating,
+      'supportive': supportive ? 'Yes' : 'No',
+      'notSupportiveReason': supportive
+          ? ''
+          : notSupportiveReasonController.text.trim(),
+      'representative': representative,
+      'specialty': additionalInfoController.text.trim(),
+      'phone': phoneController.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDoctor = widget.type == 'Doctor';
+
+    const representatives = ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
+
+    return Scaffold(
+      appBar: AppBar(title: Text('Edit ${widget.type}')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: nameController,
+              decoration: InputDecoration(
+                labelText: isDoctor ? 'Doctor name' : 'Pharmacy name',
+                border: const OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Name is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: areaController,
+              decoration: const InputDecoration(
+                labelText: 'Area / Address',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Area or address is required';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: additionalInfoController,
+              decoration: InputDecoration(
+                labelText: isDoctor ? 'Specialty' : 'Responsible pharmacist',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                border: OutlineInputBorder(),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            DropdownButtonFormField<String>(
+              initialValue: rating,
+              decoration: const InputDecoration(
+                labelText: 'Rating',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'A+', child: Text('A+')),
+                DropdownMenuItem(value: 'A', child: Text('A')),
+                DropdownMenuItem(value: 'B', child: Text('B')),
+                DropdownMenuItem(value: 'C', child: Text('C')),
+              ],
+              onChanged: (value) {
+                if (value == null) {
+                  return;
+                }
+
+                setState(() {
+                  rating = value;
+                });
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            DropdownButtonFormField<String>(
+              initialValue: representative,
+              decoration: const InputDecoration(
+                labelText: 'Assigned representative',
+                border: OutlineInputBorder(),
+              ),
+              items: representatives
+                  .map(
+                    (item) => DropdownMenuItem(value: item, child: Text(item)),
+                  )
+                  .toList(),
+              onChanged: (value) {
+                if (value == null) {
+                  return;
+                }
+
+                setState(() {
+                  representative = value;
+                });
+              },
+            ),
+
+            const SizedBox(height: 8),
+
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Supportive'),
+              value: supportive,
+              onChanged: (value) {
+                setState(() {
+                  supportive = value;
+
+                  if (supportive) {
+                    notSupportiveReasonController.clear();
+                  }
+                });
+              },
+            ),
+
+            if (!supportive) ...[
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: notSupportiveReasonController,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for not being supportive',
+                  alignLabelWithHint: true,
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  if (!supportive && (value == null || value.trim().isEmpty)) {
+                    return 'Reason is required';
+                  }
+
+                  return null;
+                },
+              ),
+            ],
+
+            const SizedBox(height: 24),
+
+            FilledButton.icon(
+              onPressed: _saveChanges,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save Changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
