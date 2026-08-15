@@ -1,3 +1,6 @@
+from calendar import monthrange
+from datetime import timedelta
+
 from django.db.models import Q
 from django.utils import timezone
 
@@ -30,6 +33,45 @@ def create_notification_if_missing(
     )
 
     return notification, created
+
+
+def add_months(original_date, number_of_months):
+    month_index = original_date.month - 1 + number_of_months
+    year = original_date.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(original_date.day, monthrange(year, month)[1])
+    return original_date.replace(year=year, month=month, day=day)
+
+
+def next_recurrence_date(original_date, recurrence_frequency):
+    if recurrence_frequency == Gift.RECURRENCE_WEEKLY:
+        return original_date + timedelta(days=7)
+    if recurrence_frequency == Gift.RECURRENCE_MONTHLY:
+        return add_months(original_date, 1)
+    if recurrence_frequency == Gift.RECURRENCE_EVERY_THREE_MONTHS:
+        return add_months(original_date, 3)
+    return None
+
+
+def customer_events_between(queryset, start_date, end_date):
+    """Include one-off dates and annual month/day occurrences in a range."""
+    annual_dates = Q()
+    current_date = start_date
+    while current_date <= end_date:
+        annual_dates |= Q(
+            event_date__month=current_date.month,
+            event_date__day=current_date.day,
+        )
+        current_date += timedelta(days=1)
+
+    return queryset.filter(
+        Q(
+            repeats_annually=False,
+            event_date__gte=start_date,
+            event_date__lte=end_date,
+        )
+        | Q(repeats_annually=True) & annual_dates
+    )
 
 
 def generate_due_notifications():
@@ -120,6 +162,17 @@ def generate_due_notifications():
 
             if created:
                 created_count += 1
+
+        if notification_type == Notification.TYPE_RECURRING_GIFT:
+            next_date = gift.next_reminder_date
+            while next_date and next_date <= today:
+                next_date = next_recurrence_date(
+                    next_date,
+                    gift.recurrence_frequency,
+                )
+            if next_date != gift.next_reminder_date:
+                gift.next_reminder_date = next_date
+                gift.save(update_fields=["next_reminder_date", "updated_at"])
 
     events = CustomerEvent.objects.select_related(
         "doctor",

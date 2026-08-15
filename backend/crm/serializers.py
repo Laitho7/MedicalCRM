@@ -13,25 +13,7 @@ from .models import (
     RepresentativeLeave,
     VisitReport,
 )
-import calendar
-from datetime import timedelta
-
-from django.utils import timezone
-
-def add_months(original_date, number_of_months):
-    month_index = original_date.month - 1 + number_of_months
-
-    year = original_date.year + month_index // 12
-    month = month_index % 12 + 1
-
-    last_day = calendar.monthrange(year, month)[1]
-    day = min(original_date.day, last_day)
-
-    return original_date.replace(
-        year=year,
-        month=month,
-        day=day,
-    )
+from .services import next_recurrence_date
 
 def get_user_role_for_serializer(user):
     if not user or not user.is_authenticated:
@@ -984,19 +966,7 @@ class GiftSerializer(serializers.ModelSerializer):
         gift_date,
         recurrence_frequency,
     ):
-        if recurrence_frequency == Gift.RECURRENCE_WEEKLY:
-            return gift_date + timedelta(days=7)
-
-        if recurrence_frequency == Gift.RECURRENCE_MONTHLY:
-            return add_months(gift_date, 1)
-
-        if (
-            recurrence_frequency
-            == Gift.RECURRENCE_EVERY_THREE_MONTHS
-        ):
-            return add_months(gift_date, 3)
-
-        return None
+        return next_recurrence_date(gift_date, recurrence_frequency)
 
     def create(self, validated_data):
         is_periodic = validated_data.get(
@@ -1410,4 +1380,4 @@ class NotificationSerializer(serializers.ModelSerializer):
         if obj.manager:
             return "manager"
 
-        return None    
+        return None
