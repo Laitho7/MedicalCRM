@@ -1064,11 +1064,6 @@ class RepresentativeLeaveListCreateView(
             "representative__manager",
         )
 
-        status_value = self.request.query_params.get("status")
-
-        if status_value:
-            queryset = queryset.filter(status=status_value)
-
         if role == "general_manager":
             return queryset
 
@@ -1521,7 +1516,7 @@ class DashboardSummaryView(APIView):
                 is_draft=True,
             ).count(),
 
-            "pending_leave_requests_count": leaves.filter(
+            "active_or_upcoming_leaves_count": leaves.filter(
                 end_date__gte=today,
             ).count(),
 

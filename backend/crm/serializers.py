@@ -1022,11 +1022,55 @@ class GiftSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         was_delivered = instance.delivered
-        instance = super().update(instance, validated_data)
-        if instance.is_periodic and not was_delivered and instance.delivered:
-            next_date = self.calculate_next_reminder_date(
-                instance.gift_date, instance.recurrence_frequency
+
+        is_periodic = validated_data.get(
+            "is_periodic",
+            instance.is_periodic,
+        )
+
+        recurrence_frequency = validated_data.get(
+            "recurrence_frequency",
+            instance.recurrence_frequency,
+        )
+
+        gift_date = validated_data.get(
+            "gift_date",
+            instance.gift_date,
+        )
+
+        delivered = validated_data.get(
+            "delivered",
+             instance.delivered,
+        )
+
+        if is_periodic and not delivered:
+            validated_data["next_reminder_date"] = (
+                self.calculate_next_reminder_date(
+                    gift_date,
+                    recurrence_frequency,
+                )
             )
+        elif not is_periodic:
+            validated_data["recurrence_frequency"] = (
+                Gift.RECURRENCE_NONE
+            )
+            validated_data["next_reminder_date"] = None
+
+        instance = super().update(
+            instance,
+            validated_data,
+        )
+
+        if (
+            instance.is_periodic
+            and not was_delivered
+            and instance.delivered
+        ):
+            next_date = self.calculate_next_reminder_date(
+                instance.gift_date,
+                instance.recurrence_frequency,
+            )
+
             Gift.objects.get_or_create(
                 doctor=instance.doctor,
                 pharmacy=instance.pharmacy,
@@ -1037,12 +1081,16 @@ class GiftSerializer(serializers.ModelSerializer):
                 recurrence_frequency=instance.recurrence_frequency,
                 delivered=False,
                 defaults={
-                    "next_reminder_date": self.calculate_next_reminder_date(
-                        next_date, instance.recurrence_frequency
+                    "next_reminder_date": (
+                        self.calculate_next_reminder_date(
+                            next_date,
+                            instance.recurrence_frequency,
+                        )
                     ),
                     "notes": instance.notes,
                 },
             )
+
         return instance
 
 class CustomerEventSerializer(serializers.ModelSerializer):
