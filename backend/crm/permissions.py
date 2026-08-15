@@ -1,5 +1,4 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
-from .models import RepresentativeLeave
 
 def get_user_role(user):
     if not user or not user.is_authenticated:
@@ -97,7 +96,7 @@ class DoctorAccessPermission(BasePermission):
             return True
 
         if role == "representative":
-            return request.method in SAFE_METHODS
+            return request.method in SAFE_METHODS or request.method == "PATCH"
 
         return False
 
@@ -116,7 +115,7 @@ class DoctorAccessPermission(BasePermission):
 
         if role == "representative":
             return (
-                request.method in SAFE_METHODS
+                (request.method in SAFE_METHODS or request.method == "PATCH")
                 and obj.representative is not None
                 and obj.representative.user_id == request.user.id
             )
@@ -133,7 +132,7 @@ class PharmacyAccessPermission(BasePermission):
             return True
 
         if role == "representative":
-            return request.method in SAFE_METHODS
+            return request.method in SAFE_METHODS or request.method == "PATCH"
 
         return False
 
@@ -152,7 +151,7 @@ class PharmacyAccessPermission(BasePermission):
 
         if role == "representative":
             return (
-                request.method in SAFE_METHODS
+                (request.method in SAFE_METHODS or request.method == "PATCH")
                 and obj.representative is not None
                 and obj.representative.user_id == request.user.id
             )
@@ -165,11 +164,9 @@ class VisitReportAccessPermission(BasePermission):
     def has_permission(self, request, view):
         role = get_user_role(request.user)
 
-        return role in [
-            "general_manager",
-            "manager",
-            "representative",
-        ]
+        if role == "manager":
+            return request.method in SAFE_METHODS
+        return role in ["general_manager", "representative"]
 
     def has_object_permission(self, request, view, obj):
         role = get_user_role(request.user)
@@ -179,6 +176,8 @@ class VisitReportAccessPermission(BasePermission):
 
         if role == "manager":
             return (
+                request.method in SAFE_METHODS
+                and
                 obj.representative is not None
                 and obj.representative.manager_id
                 == request.user.manager_profile.id
@@ -190,7 +189,7 @@ class VisitReportAccessPermission(BasePermission):
                 and obj.representative.user_id == request.user.id
             )
 
-        return False           
+        return False
 
 class GiftAccessPermission(BasePermission):
     message = "You do not have permission to access this gift."
@@ -223,7 +222,7 @@ class GiftAccessPermission(BasePermission):
                 and obj.representative.user_id == request.user.id
             )
 
-        return False     
+        return False
 
 class CustomerEventAccessPermission(BasePermission):
     message = "You do not have permission to access this event."
@@ -264,11 +263,9 @@ class RepresentativeLeaveAccessPermission(BasePermission):
     def has_permission(self, request, view):
         role = get_user_role(request.user)
 
-        return role in [
-            "general_manager",
-            "manager",
-            "representative",
-        ]
+        if role == "manager":
+            return request.method in SAFE_METHODS
+        return role in ["general_manager", "representative"]
 
     def has_object_permission(self, request, view, obj):
         role = get_user_role(request.user)
@@ -278,6 +275,8 @@ class RepresentativeLeaveAccessPermission(BasePermission):
 
         if role == "manager":
             return (
+                request.method in SAFE_METHODS
+                and
                 obj.representative.manager_id
                 == request.user.manager_profile.id
             )
@@ -286,12 +285,9 @@ class RepresentativeLeaveAccessPermission(BasePermission):
             if obj.representative.user_id != request.user.id:
                 return False
 
-            if request.method in SAFE_METHODS:
-                return True
+            return True
 
-            return obj.status == RepresentativeLeave.STATUS_PENDING
-
-        return False   
+        return False
 
 class NotificationAccessPermission(BasePermission):
     message = "You do not have permission to access this notification."
@@ -336,4 +332,4 @@ class DashboardAccessPermission(BasePermission):
             "general_manager",
             "manager",
             "representative",
-        ]             
+        ]

@@ -361,7 +361,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
     search_fields = [
         "name",
         "area__name",
-        "nearest_pharmacy",
+        "nearest_pharmacy__name",
         "not_supportive_reason",
         "representative__user__username",
         "representative__user__first_name",
@@ -538,7 +538,6 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
 
     search_fields = [
         "report",
-        "notes",
         "doctor__name",
         "pharmacy__name",
         "representative__user__username",
@@ -549,7 +548,6 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
     ordering_fields = [
         "id",
         "visit_date",
-        "visit_rating",
         "is_draft",
         "created_at",
         "updated_at",
@@ -571,6 +569,13 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             "representative__user",
             "representative__manager",
         )
+
+        doctor_id = self.request.query_params.get("doctor_id")
+        pharmacy_id = self.request.query_params.get("pharmacy_id")
+        if doctor_id:
+            queryset = queryset.filter(doctor_id=doctor_id)
+        if pharmacy_id:
+            queryset = queryset.filter(pharmacy_id=pharmacy_id)
 
         if role == "general_manager":
             return queryset
@@ -715,6 +720,13 @@ class GiftListCreateView(generics.ListCreateAPIView):
             "representative__manager",
         )
 
+        doctor_id = self.request.query_params.get("doctor_id")
+        pharmacy_id = self.request.query_params.get("pharmacy_id")
+        if doctor_id:
+            queryset = queryset.filter(doctor_id=doctor_id)
+        if pharmacy_id:
+            queryset = queryset.filter(pharmacy_id=pharmacy_id)
+
         if role == "general_manager":
             return queryset
 
@@ -780,7 +792,7 @@ class DueGiftReminderListView(generics.ListAPIView):
     ]
 
     ordering = [
-        "next_reminder_date",
+        "gift_date",
     ]
 
     def get_queryset(self):
@@ -790,9 +802,8 @@ class DueGiftReminderListView(generics.ListAPIView):
         today = timezone.localdate()
 
         queryset = Gift.objects.filter(
-            is_periodic=True,
-            next_reminder_date__isnull=False,
-            next_reminder_date__lte=today,
+            delivered=False,
+            gift_date__lte=today,
         ).select_related(
             "doctor",
             "pharmacy",
@@ -861,6 +872,13 @@ class CustomerEventListCreateView(
             "representative__user",
             "representative__manager",
         )
+
+        doctor_id = self.request.query_params.get("doctor_id")
+        pharmacy_id = self.request.query_params.get("pharmacy_id")
+        if doctor_id:
+            queryset = queryset.filter(doctor_id=doctor_id)
+        if pharmacy_id:
+            queryset = queryset.filter(pharmacy_id=pharmacy_id)
 
         if role == "general_manager":
             return queryset
@@ -1009,7 +1027,6 @@ class RepresentativeLeaveListCreateView(
 
     search_fields = [
         "reason",
-        "manager_notes",
         "representative__user__username",
         "representative__user__first_name",
         "representative__user__last_name",
@@ -1019,7 +1036,6 @@ class RepresentativeLeaveListCreateView(
         "id",
         "start_date",
         "end_date",
-        "status",
         "created_at",
         "updated_at",
     ]
@@ -1027,6 +1043,16 @@ class RepresentativeLeaveListCreateView(
     ordering = [
         "-created_at",
     ]
+
+    def perform_create(self, serializer):
+        leave = serializer.save()
+        representative = leave.representative
+        title = "Representative leave registered"
+        message = f"{representative} registered leave from {leave.start_date} to {leave.end_date}."
+        if representative.manager:
+            create_notification_if_missing(manager=representative.manager, notification_type=Notification.TYPE_LEAVE, title=title, message=message, event_date=leave.start_date)
+        for general_manager in Manager.objects.filter(role=Manager.ROLE_GENERAL_MANAGER, is_active=True):
+            create_notification_if_missing(manager=general_manager, notification_type=Notification.TYPE_LEAVE, title=title, message=message, event_date=leave.start_date)
 
     def get_queryset(self):
         user = self.request.user
@@ -1090,157 +1116,6 @@ class RepresentativeLeaveDetailView(
             )
 
         return queryset.none()       
-
-class RepresentativeLeaveReviewView(APIView):
-    permission_classes = [
-        RepresentativeLeaveAccessPermission,
-    ]
-
-    def patch(self, request, pk):
-        role = get_user_role(request.user)
-
-        queryset = RepresentativeLeave.objects.select_related(
-            "representative",
-            "representative__user",
-            "representative__manager",
-            "representative__manager__user",
-        )
-
-        if role == "general_manager":
-            leave_request = get_object_or_404(
-                queryset,
-                pk=pk,
-            )
-
-        elif role == "manager":
-            leave_request = get_object_or_404(
-                queryset,
-                pk=pk,
-                representative__manager=request.user.manager_profile,
-            )
-
-        else:
-            return Response(
-                {
-                    "detail": (
-                        "Only managers and the general manager "
-                        "can review leave requests."
-                    )
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        self.check_object_permissions(
-            request,
-            leave_request,
-        )
-
-        requested_status = request.data.get("status")
-
-        allowed_statuses = [
-            RepresentativeLeave.STATUS_APPROVED,
-            RepresentativeLeave.STATUS_REJECTED,
-        ]
-
-        if requested_status not in allowed_statuses:
-            return Response(
-                {
-                    "status": (
-                        "Status must be either approved or rejected."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if (
-            leave_request.status
-            != RepresentativeLeave.STATUS_PENDING
-        ):
-            return Response(
-                {
-                    "detail": (
-                        "This leave request has already been reviewed."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        leave_request.status = requested_status
-        leave_request.manager_notes = request.data.get(
-            "manager_notes",
-            leave_request.manager_notes,
-        )
-
-        leave_request.save(
-            update_fields=[
-                "status",
-                "manager_notes",
-                "updated_at",
-            ]
-        )
-
-        # Create leave review notifications
-        representative = leave_request.representative
-        manager = representative.manager
-
-        representative_name = (
-            representative.user.get_full_name()
-            or representative.user.username
-        )
-
-        if (
-            requested_status
-            == RepresentativeLeave.STATUS_APPROVED
-        ):
-            notification_title = "Leave request approved"
-
-            notification_message = (
-                f"Your leave request from "
-                f"{leave_request.start_date} to "
-                f"{leave_request.end_date} was approved."
-            )
-
-        else:
-            notification_title = "Leave request rejected"
-
-            notification_message = (
-                f"Your leave request from "
-                f"{leave_request.start_date} to "
-                f"{leave_request.end_date} was rejected."
-            )
-
-        create_notification_if_missing(
-            representative=representative,
-            notification_type=Notification.TYPE_LEAVE,
-            title=notification_title,
-            message=notification_message,
-            event_date=leave_request.start_date,
-        )
-
-        if manager:
-            create_notification_if_missing(
-                manager=manager,
-                notification_type=Notification.TYPE_LEAVE,
-                title=notification_title,
-                message=(
-                    f"{notification_title} for "
-                    f"{representative_name}."
-                ),
-                event_date=leave_request.start_date,
-            )
-
-        serializer = RepresentativeLeaveSerializer(
-            leave_request,
-            context={
-                "request": request,
-            },
-        )
-
-        return Response(
-            serializer.data,
-            status=status.HTTP_200_OK,
-        )
-
 
 class NotificationListView(generics.ListAPIView):
     serializer_class = NotificationSerializer
@@ -1647,14 +1522,13 @@ class DashboardSummaryView(APIView):
             ).count(),
 
             "pending_leave_requests_count": leaves.filter(
-                status=RepresentativeLeave.STATUS_PENDING,
+                end_date__gte=today,
             ).count(),
 
             "due_recurring_gifts_count": gifts.filter(
                 is_periodic=True,
                 delivered=False,
-                next_reminder_date__isnull=False,
-                next_reminder_date__lte=today,
+                gift_date__lte=today,
             ).count(),
 
             "upcoming_events_count": customer_events_between(
@@ -1811,7 +1685,6 @@ class TodayCompletedReportsView(generics.ListAPIView):
 
     search_fields = [
         "report",
-        "notes",
         "doctor__name",
         "pharmacy__name",
         "representative__user__username",

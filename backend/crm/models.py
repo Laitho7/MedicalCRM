@@ -21,7 +21,6 @@ RATING_CHOICES = [
 
 class Area(models.Model):
     name = models.CharField(max_length=100, unique=True)
-    notes = models.TextField(blank=True, null=True)
 
     def __str__(self):
         return self.name
@@ -122,6 +121,9 @@ class Doctor(models.Model):
     )
 
     name = models.CharField(max_length=150)
+    specialty = models.CharField(max_length=150, blank=True, null=True)
+    phone = models.CharField(max_length=30, blank=True, null=True)
+    address = models.TextField(blank=True, null=True)
 
     rating = models.CharField(
         max_length=2,
@@ -137,8 +139,10 @@ class Doctor(models.Model):
         blank=True,
     )
 
-    nearest_pharmacy = models.CharField(
-        max_length=150,
+    nearest_pharmacy = models.ForeignKey(
+        "Pharmacy",
+        on_delete=models.SET_NULL,
+        related_name="nearby_doctors",
         blank=True,
         null=True,
     )
@@ -148,11 +152,6 @@ class Doctor(models.Model):
     interested_in_social_media = models.BooleanField(default=False)
 
     not_supportive_reason = models.TextField(
-        blank=True,
-        null=True,
-    )
-
-    notes = models.TextField(
         blank=True,
         null=True,
     )
@@ -201,17 +200,13 @@ class Pharmacy(models.Model):
         null=True,
         blank=True,
     )
+    address = models.TextField(blank=True, null=True)
 
     is_supportive = models.BooleanField(default=False)
 
     interested_in_social_media = models.BooleanField(default=False)
 
     not_supportive_reason = models.TextField(
-        blank=True,
-        null=True,
-    )
-
-    notes = models.TextField(
         blank=True,
         null=True,
     )
@@ -252,17 +247,6 @@ class VisitReport(models.Model):
     visit_date = models.DateField()
 
     report = models.TextField()
-
-    visit_rating = models.CharField(
-        max_length=2,
-        choices=RATING_CHOICES,
-        default="B",
-    )
-
-    notes = models.TextField(
-        blank=True,
-        null=True,
-    )
 
     is_draft = models.BooleanField(default=False)
 
@@ -415,12 +399,10 @@ class Gift(models.Model):
 class CustomerEvent(models.Model):
     EVENT_BIRTHDAY = "birthday"
     EVENT_PRIVATE = "private_event"
-    EVENT_OTHER = "other"
 
     EVENT_TYPE_CHOICES = [
         (EVENT_BIRTHDAY, "Birthday"),
         (EVENT_PRIVATE, "Private Event"),
-        (EVENT_OTHER, "Other"),
     ]
 
     doctor = models.ForeignKey(
@@ -450,7 +432,7 @@ class CustomerEvent(models.Model):
     event_type = models.CharField(
         max_length=20,
         choices=EVENT_TYPE_CHOICES,
-        default=EVENT_OTHER,
+        default=EVENT_PRIVATE,
     )
 
     title = models.CharField(max_length=150)
@@ -507,16 +489,6 @@ class CustomerEvent(models.Model):
 # =========================================================
 
 class RepresentativeLeave(models.Model):
-    STATUS_PENDING = "pending"
-    STATUS_APPROVED = "approved"
-    STATUS_REJECTED = "rejected"
-
-    STATUS_CHOICES = [
-        (STATUS_PENDING, "Pending"),
-        (STATUS_APPROVED, "Approved"),
-        (STATUS_REJECTED, "Rejected"),
-    ]
-
     representative = models.ForeignKey(
         Representative,
         on_delete=models.CASCADE,
@@ -528,17 +500,6 @@ class RepresentativeLeave(models.Model):
     end_date = models.DateField()
 
     reason = models.TextField(
-        blank=True,
-        null=True,
-    )
-
-    status = models.CharField(
-        max_length=20,
-        choices=STATUS_CHOICES,
-        default=STATUS_PENDING,
-    )
-
-    manager_notes = models.TextField(
         blank=True,
         null=True,
     )

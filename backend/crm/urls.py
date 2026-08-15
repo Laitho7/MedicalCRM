@@ -26,7 +26,6 @@ from .views import (
     UpcomingCustomerEventListView,
     RepresentativeLeaveDetailView,
     RepresentativeLeaveListCreateView,
-    RepresentativeLeaveReviewView,
     GenerateDueNotificationsView,
     NotificationDetailView,
     NotificationListView,
@@ -161,11 +160,6 @@ path(
     "leaves/",
     RepresentativeLeaveListCreateView.as_view(),
     name="representative-leave-list-create",
-),
-path(
-    "leaves/<int:pk>/review/",
-    RepresentativeLeaveReviewView.as_view(),
-    name="representative-leave-review",
 ),
 path(
     "leaves/<int:pk>/",

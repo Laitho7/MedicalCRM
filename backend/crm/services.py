@@ -79,12 +79,8 @@ def generate_due_notifications():
     created_count = 0
 
     due_gifts = Gift.objects.filter(
-        Q(gift_date=today)
-        | Q(
-            is_periodic=True,
-            next_reminder_date__isnull=False,
-            next_reminder_date__lte=today,
-        )
+        delivered=False,
+        gift_date__lte=today,
     ).select_related(
         "doctor",
         "pharmacy",
@@ -111,34 +107,18 @@ def generate_due_notifications():
         else:
             continue
 
-        if (
-            gift.is_periodic
-            and gift.next_reminder_date
-            and gift.next_reminder_date <= today
-        ):
-            notification_type = (
-                Notification.TYPE_RECURRING_GIFT
-            )
-
+        if gift.is_periodic:
+            notification_type = Notification.TYPE_RECURRING_GIFT
             title = "Recurring gift reminder"
-
-            message = (
-                f"{gift.gift_type} is due for "
-                f"{customer_name}."
-            )
-
-            event_date = gift.next_reminder_date
+            message = f"{gift.gift_type} is due for {customer_name}."
 
         else:
             notification_type = Notification.TYPE_GIFT
             title = "Gift reminder"
 
-            message = (
-                f"{gift.gift_type} is scheduled today "
-                f"for {customer_name}."
-            )
+            message = f"{gift.gift_type} is due for {customer_name}."
 
-            event_date = gift.gift_date
+        event_date = gift.gift_date
 
         _, created = create_notification_if_missing(
             representative=representative,
@@ -162,17 +142,6 @@ def generate_due_notifications():
 
             if created:
                 created_count += 1
-
-        if notification_type == Notification.TYPE_RECURRING_GIFT:
-            next_date = gift.next_reminder_date
-            while next_date and next_date <= today:
-                next_date = next_recurrence_date(
-                    next_date,
-                    gift.recurrence_frequency,
-                )
-            if next_date != gift.next_reminder_date:
-                gift.next_reminder_date = next_date
-                gift.save(update_fields=["next_reminder_date", "updated_at"])
 
     events = CustomerEvent.objects.select_related(
         "doctor",
