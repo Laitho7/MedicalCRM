@@ -1,4 +1,6 @@
 from django.contrib.auth.models import User
+from django.db import transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
@@ -440,6 +442,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         return instance
 
 class DoctorSerializer(serializers.ModelSerializer):
+    nearest_pharmacy_name = serializers.CharField(source="nearest_pharmacy.name", read_only=True)
     representative_name = serializers.SerializerMethodField()
 
     area_name = serializers.CharField(
@@ -452,16 +455,19 @@ class DoctorSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "specialty",
+            "phone",
+            "address",
             "representative",
             "representative_name",
             "rating",
             "area",
             "area_name",
             "nearest_pharmacy",
+            "nearest_pharmacy_name",
             "is_supportive",
             "interested_in_social_media",
             "not_supportive_reason",
-            "notes",
         ]
 
     def get_representative_name(self, obj):
@@ -496,6 +502,12 @@ class DoctorSerializer(serializers.ModelSerializer):
         return representative
 
     def validate(self, attrs):
+        request = self.context.get("request")
+        if request and get_user_role_for_serializer(request.user) == "representative":
+            allowed = {"rating", "phone", "is_supportive", "interested_in_social_media", "not_supportive_reason"}
+            forbidden = set(request.data) - allowed
+            if forbidden:
+                raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", False),
@@ -541,10 +553,10 @@ class PharmacySerializer(serializers.ModelSerializer):
             "rating",
             "area",
             "area_name",
+            "address",
             "is_supportive",
             "interested_in_social_media",
             "not_supportive_reason",
-            "notes",
         ]
 
     def get_representative_name(self, obj):
@@ -579,6 +591,12 @@ class PharmacySerializer(serializers.ModelSerializer):
         return representative
 
     def validate(self, attrs):
+        request = self.context.get("request")
+        if request and get_user_role_for_serializer(request.user) == "representative":
+            allowed = {"rating", "phone", "is_supportive", "interested_in_social_media", "not_supportive_reason"}
+            forbidden = set(request.data) - allowed
+            if forbidden:
+                raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", False),
@@ -633,8 +651,6 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "representative_name",
             "visit_date",
             "report",
-            "visit_rating",
-            "notes",
             "is_draft",
             "created_at",
             "updated_at",
@@ -753,6 +769,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
         return attrs    
 
 class GiftSerializer(serializers.ModelSerializer):
+    status = serializers.SerializerMethodField()
     doctor_name = serializers.CharField(
         source="doctor.name",
         read_only=True,
@@ -791,6 +808,7 @@ class GiftSerializer(serializers.ModelSerializer):
             "recurrence_display",
             "next_reminder_date",
             "delivered",
+            "status",
             "notes",
             "created_at",
             "updated_at",
@@ -801,6 +819,11 @@ class GiftSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def get_status(self, obj):
+        if obj.delivered:
+            return "completed"
+        return "overdue" if obj.gift_date < timezone.localdate() else "upcoming"
 
     def get_representative_name(self, obj):
         if not obj.representative:
@@ -996,7 +1019,10 @@ class GiftSerializer(serializers.ModelSerializer):
 
         return super().create(validated_data)
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        was_delivered = instance.delivered
+
         is_periodic = validated_data.get(
             "is_periodic",
             instance.is_periodic,
@@ -1012,20 +1038,60 @@ class GiftSerializer(serializers.ModelSerializer):
             instance.gift_date,
         )
 
-        if is_periodic:
+        delivered = validated_data.get(
+            "delivered",
+             instance.delivered,
+        )
+
+        if is_periodic and not delivered:
             validated_data["next_reminder_date"] = (
                 self.calculate_next_reminder_date(
                     gift_date,
                     recurrence_frequency,
                 )
             )
-        else:
+        elif not is_periodic:
             validated_data["recurrence_frequency"] = (
                 Gift.RECURRENCE_NONE
             )
             validated_data["next_reminder_date"] = None
 
-        return super().update(instance, validated_data)    
+        instance = super().update(
+            instance,
+            validated_data,
+        )
+
+        if (
+            instance.is_periodic
+            and not was_delivered
+            and instance.delivered
+        ):
+            next_date = self.calculate_next_reminder_date(
+                instance.gift_date,
+                instance.recurrence_frequency,
+            )
+
+            Gift.objects.get_or_create(
+                doctor=instance.doctor,
+                pharmacy=instance.pharmacy,
+                representative=instance.representative,
+                gift_type=instance.gift_type,
+                gift_date=next_date,
+                is_periodic=True,
+                recurrence_frequency=instance.recurrence_frequency,
+                delivered=False,
+                defaults={
+                    "next_reminder_date": (
+                        self.calculate_next_reminder_date(
+                            next_date,
+                            instance.recurrence_frequency,
+                        )
+                    ),
+                    "notes": instance.notes,
+                },
+            )
+
+        return instance
 
 class CustomerEventSerializer(serializers.ModelSerializer):
     doctor_name = serializers.CharField(
@@ -1192,133 +1258,26 @@ class CustomerEventSerializer(serializers.ModelSerializer):
         return attrs    
 
 class RepresentativeLeaveSerializer(serializers.ModelSerializer):
-    representative = serializers.PrimaryKeyRelatedField(
-    queryset=Representative.objects.all(),
-    required=False,
-    )
+    representative = serializers.PrimaryKeyRelatedField(queryset=Representative.objects.all(), required=False)
     representative_name = serializers.SerializerMethodField()
-
-    status_display = serializers.CharField(
-        source="get_status_display",
-        read_only=True,
-    )
 
     class Meta:
         model = RepresentativeLeave
-        fields = [
-            "id",
-            "representative",
-            "representative_name",
-            "start_date",
-            "end_date",
-            "reason",
-            "status",
-            "status_display",
-            "manager_notes",
-            "created_at",
-            "updated_at",
-        ]
-
-        read_only_fields = [
-            "created_at",
-            "updated_at",
-        ]
+        fields = ["id", "representative", "representative_name", "start_date", "end_date", "reason", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
 
     def get_representative_name(self, obj):
-        user = obj.representative.user
-        return user.get_full_name() or user.username
+        return obj.representative.user.get_full_name() or obj.representative.user.username
 
     def validate(self, attrs):
         request = self.context.get("request")
-
-        representative = attrs.get(
-            "representative",
-            getattr(self.instance, "representative", None),
-        )
-
-        start_date = attrs.get(
-            "start_date",
-            getattr(self.instance, "start_date", None),
-        )
-
-        end_date = attrs.get(
-            "end_date",
-            getattr(self.instance, "end_date", None),
-        )
-
-        if start_date and end_date and end_date < start_date:
-            raise serializers.ValidationError(
-                {
-                    "end_date": (
-                        "The leave end date cannot be before "
-                        "the start date."
-                    )
-                }
-            )
-
-        if request:
-            role = get_user_role_for_serializer(request.user)
-
-            if role == "representative":
-                representative = request.user.representative_profile
-                attrs["representative"] = representative
-
-                if self.instance:
-                    if (
-                        self.instance.status
-                        != RepresentativeLeave.STATUS_PENDING
-                    ):
-                        raise serializers.ValidationError(
-                            "You cannot edit a leave request "
-                            "after it has been reviewed."
-                        )
-
-                attrs["status"] = RepresentativeLeave.STATUS_PENDING
-                attrs["manager_notes"] = None
-
-            elif role == "manager":
-                if not representative:
-                    raise serializers.ValidationError(
-                        {
-                            "representative": (
-                                "A representative is required."
-                            )
-                        }
-                    )
-
-                if (
-                    representative.manager_id
-                    != request.user.manager_profile.id
-                ):
-                    raise serializers.ValidationError(
-                        {
-                            "representative": (
-                                "You can only manage leave requests "
-                                "for your own representatives."
-                            )
-                        }
-                    )
-
-            elif role == "general_manager":
-                if not representative:
-                    raise serializers.ValidationError(
-                        {
-                            "representative": (
-                                "A representative is required."
-                            )
-                        }
-                    )
-
-        if not representative:
-            raise serializers.ValidationError(
-                {
-                    "representative": (
-                        "A representative is required."
-                    )
-                }
-            )
-
-        return attrs    
+        start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "The leave end date cannot be before the start date."})
+        if request and get_user_role_for_serializer(request.user) == "representative":
+            attrs["representative"] = request.user.representative_profile
+        return attrs
 
 class NotificationSerializer(serializers.ModelSerializer):
     representative_name = serializers.SerializerMethodField()

@@ -21,6 +21,7 @@ from .models import (
     VisitReport,
 )
 from .services import generate_due_notifications
+from .serializers import GiftSerializer
 
 
 class CRMAPITestCase(APITestCase):
@@ -182,7 +183,7 @@ class RolePermissionTests(CRMAPITestCase):
         self.assertEqual([item["id"] for item in doctors.data], [self.doctor.id])
         self.assertEqual(update.status_code, status.HTTP_200_OK)
 
-    def test_representative_is_read_only_for_customers_and_sees_only_own(self):
+    def test_representative_has_restricted_customer_patch_and_sees_only_own(self):
         self.authenticate(self.rep_user)
         doctors = self.client.get(reverse("doctor-list-create"))
         update = self.client.patch(
@@ -192,7 +193,11 @@ class RolePermissionTests(CRMAPITestCase):
             reverse("pharmacy-list-create"), {"name": "Forbidden"}
         )
         self.assertEqual([item["id"] for item in doctors.data], [self.doctor.id])
-        self.assertEqual(update.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(update.status_code, status.HTTP_400_BAD_REQUEST)
+        allowed = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]), {"phone": "123"}
+        )
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
         self.assertEqual(create.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_cross_manager_detail_access_is_hidden(self):
@@ -206,11 +211,104 @@ class RolePermissionTests(CRMAPITestCase):
                 self.client.get(reverse(route, args=[object_id])).status_code,
                 status.HTTP_404_NOT_FOUND,
             )
+    def test_manager_customer_update_allowed_but_create_delete_forbidden(self):
+        self.authenticate(self.manager_user)
+
+        for list_route, detail_route, customer in [
+            ("doctor-list-create", "doctor-detail", self.doctor),
+            ("pharmacy-list-create", "pharmacy-detail", self.pharmacy),
+        ]:
+            self.assertEqual(
+                self.client.post(
+                    reverse(list_route),
+                    {"name": "No"},
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+            self.assertEqual(
+                self.client.patch(
+                    reverse(detail_route, args=[customer.id]),
+                    {"phone": "555"},
+                ).status_code,
+                status.HTTP_200_OK,
+            )
+
+            self.assertEqual(
+                self.client.delete(
+                    reverse(detail_route, args=[customer.id]),
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+    def test_representative_customer_admin_fields_are_blocked(self):
+        self.authenticate(self.rep_user)
+
+        for route, customer in [
+            ("doctor-detail", self.doctor),
+            ("pharmacy-detail", self.pharmacy),
+        ]:
+            response = self.client.patch(
+                reverse(route, args=[customer.id]),
+                {
+                    "area": self.other_area.id,
+                    "representative": self.other_rep.id,
+                },
+            )
+
+            self.assertEqual(
+                response.status_code,
+                status.HTTP_400_BAD_REQUEST,
+            )
+
+            customer.refresh_from_db()
+
+            self.assertEqual(customer.area, self.area)
+            self.assertEqual(
+                customer.representative,
+                self.rep,
+            )
+
+    def test_general_manager_retains_customer_crud(self):
+        self.authenticate(self.general_user)
+
+        created = self.client.post(
+            reverse("doctor-list-create"),
+            {
+                "name": "Admin Doctor",
+                "representative": self.rep.id,
+                "area": self.area.id,
+                "is_supportive": True,
+            },
+        )
+
+        self.assertEqual(
+            created.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        detail = reverse(
+            "doctor-detail",
+            args=[created.data["id"]],
+        )
+
+        self.assertEqual(
+            self.client.patch(
+                detail,
+                {"phone": "999"},
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+
+        self.assertEqual(
+            self.client.delete(detail).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
 
 
 class CustomerValidationTests(CRMAPITestCase):
     def test_doctor_requires_reason_when_not_supportive(self):
-        self.authenticate(self.manager_user)
+        self.authenticate(self.general_user)
         response = self.client.post(
             reverse("doctor-list-create"),
             {"name": "Unsupported", "representative": self.rep.id, "is_supportive": False},
@@ -219,7 +317,7 @@ class CustomerValidationTests(CRMAPITestCase):
         self.assertIn("not_supportive_reason", response.data)
 
     def test_pharmacy_clears_reason_when_supportive(self):
-        self.authenticate(self.manager_user)
+        self.authenticate(self.general_user)
         response = self.client.post(
             reverse("pharmacy-list-create"),
             {
@@ -232,7 +330,7 @@ class CustomerValidationTests(CRMAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(response.data["not_supportive_reason"])
 
-    def test_manager_cannot_assign_customer_to_another_team(self):
+    def test_manager_cannot_create_customer_for_another_team(self):
         self.authenticate(self.manager_user)
         response = self.client.post(
             reverse("doctor-list-create"),
@@ -242,7 +340,7 @@ class CustomerValidationTests(CRMAPITestCase):
                 "is_supportive": True,
             },
         )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class ReportTests(CRMAPITestCase):
@@ -288,6 +386,32 @@ class ReportTests(CRMAPITestCase):
             self.client.get(reverse("report-detail", args=[report.id])).status_code,
             status.HTTP_404_NOT_FOUND,
         )
+    def test_report_api_does_not_require_or_expose_retired_fields(self):
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse("report-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "visit_date": "2026-08-15",
+                "report": "Contract report",
+            },
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertNotIn(
+            "visit_rating",
+            response.data,
+        )
+
+        self.assertNotIn(
+            "notes",
+            response.data,
+        )
 
 
 class GiftRecurrenceTests(CRMAPITestCase):
@@ -316,15 +440,14 @@ class GiftRecurrenceTests(CRMAPITestCase):
         self.assertEqual(monthly.next_reminder_date, date(2026, 2, 28))
         self.assertEqual(quarterly.next_reminder_date, date(2027, 2, 28))
 
-    def test_generation_advances_each_recurrence_beyond_today(self):
+    def test_generation_does_not_advance_occurrence_recurrence(self):
         today = date(2026, 8, 15)
-        expected = {
-            Gift.RECURRENCE_WEEKLY: date(2026, 8, 22),
-            Gift.RECURRENCE_MONTHLY: date(2026, 9, 15),
-            Gift.RECURRENCE_EVERY_THREE_MONTHS: date(2026, 11, 15),
-        }
         gifts = []
-        for frequency in expected:
+        for frequency in [
+            Gift.RECURRENCE_WEEKLY,
+            Gift.RECURRENCE_MONTHLY,
+            Gift.RECURRENCE_EVERY_THREE_MONTHS,
+        ]:
             gifts.append(
                 Gift.objects.create(
                     doctor=self.doctor,
@@ -340,8 +463,264 @@ class GiftRecurrenceTests(CRMAPITestCase):
             generate_due_notifications()
         for gift in gifts:
             gift.refresh_from_db()
-            self.assertEqual(gift.next_reminder_date, expected[gift.recurrence_frequency])
+            self.assertEqual(gift.next_reminder_date, today)
 
+    def test_status_uses_current_occurrence_gift_date(self):
+        today = date(2026, 8, 15)
+        overdue = Gift(
+            doctor=self.doctor, representative=self.rep, gift_type="Past",
+            gift_date=date(2026, 8, 1), next_reminder_date=date(2026, 9, 1),
+            is_periodic=True, delivered=False,
+        )
+        upcoming = Gift(
+            doctor=self.doctor, representative=self.rep, gift_type="Future",
+            gift_date=date(2026, 8, 16), delivered=False,
+        )
+        completed = Gift(
+            doctor=self.doctor, representative=self.rep, gift_type="Done",
+            gift_date=date(2025, 1, 1), delivered=True,
+        )
+        with patch("crm.serializers.timezone.localdate", return_value=today):
+            self.assertEqual(GiftSerializer(overdue).data["status"], "overdue")
+            self.assertEqual(GiftSerializer(upcoming).data["status"], "upcoming")
+            self.assertEqual(GiftSerializer(completed).data["status"], "completed")
+
+    def test_overdue_occurrence_notification_is_idempotent(self):
+        today = date(2026, 8, 15)
+        Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Yesterday",
+            gift_date=today - timedelta(days=1), delivered=False,
+        )
+        with patch("crm.services.timezone.localdate", return_value=today):
+            self.assertEqual(generate_due_notifications(), 2)
+            self.assertEqual(generate_due_notifications(), 0)
+        self.assertEqual(Notification.objects.filter(notification_type=Notification.TYPE_GIFT).count(), 2)
+
+    def test_due_reminder_endpoint_uses_gift_date(self):
+        today = date(2026, 8, 15)
+        overdue = Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Overdue",
+            gift_date=today - timedelta(days=1),
+            next_reminder_date=date(2026, 9, 1), delivered=False,
+        )
+        Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Future",
+            gift_date=today + timedelta(days=1), delivered=False,
+        )
+        self.authenticate(self.rep_user)
+        with patch("crm.views.timezone.localdate", return_value=today):
+            response = self.client.get(reverse("due-gift-reminder-list"))
+        self.assertEqual([item["id"] for item in response.data], [overdue.id])
+
+    def test_periodic_delivery_creates_one_future_occurrence(self):
+        gift = self._create_via_api(Gift.RECURRENCE_MONTHLY, date(2026, 8, 31))
+        url = reverse("gift-detail", args=[gift.id])
+        first = self.client.patch(url, {"delivered": True})
+        second = self.client.patch(url, {"delivered": True})
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        gift.refresh_from_db()
+        self.assertTrue(gift.delivered)
+        future = Gift.objects.exclude(pk=gift.pk)
+        self.assertEqual(future.count(), 1)
+        self.assertEqual(future.get().gift_date, date(2026, 9, 30))
+        self.assertFalse(future.get().delivered)
+
+    def test_changing_periodic_gift_date_recalculates_reminder(self):
+        gift = self._create_via_api(
+            Gift.RECURRENCE_MONTHLY,
+            date(2026, 1, 31),
+        )
+
+        response = self.client.patch(
+            reverse("gift-detail", args=[gift.id]),
+            {"gift_date": "2026-02-28"},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        gift.refresh_from_db()
+
+        self.assertEqual(
+            gift.next_reminder_date,
+            date(2026, 3, 28),
+        )
+
+    def test_changing_recurrence_frequency_recalculates_reminder(self):
+        gift = self._create_via_api(
+            Gift.RECURRENCE_MONTHLY,
+            date(2026, 2, 28),
+        )
+
+        response = self.client.patch(
+            reverse("gift-detail", args=[gift.id]),
+            {
+                "recurrence_frequency":
+                    Gift.RECURRENCE_WEEKLY,
+            },
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        gift.refresh_from_db()
+
+        self.assertEqual(
+            gift.next_reminder_date,
+            date(2026, 3, 7),
+        )
+
+    def test_disabling_periodic_schedule_clears_recurrence(self):
+        gift = self._create_via_api(
+            Gift.RECURRENCE_MONTHLY,
+            date(2026, 1, 31),
+        )
+
+        response = self.client.patch(
+            reverse("gift-detail", args=[gift.id]),
+            {"is_periodic": False},
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+        )
+
+        gift.refresh_from_db()
+
+        self.assertEqual(
+            gift.recurrence_frequency,
+            Gift.RECURRENCE_NONE,
+        )
+
+        self.assertIsNone(
+            gift.next_reminder_date,
+        )
+    def test_manager_gift_and_event_access_is_team_read_only(self):
+        gift = Gift.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            gift_type="Team gift",
+            gift_date=date(2026, 8, 15),
+        )
+
+        event = CustomerEvent.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            event_type=CustomerEvent.EVENT_BIRTHDAY,
+            title="Team event",
+            event_date=date(2026, 8, 15),
+        )
+
+        self.authenticate(self.manager_user)
+
+        for list_route, detail_route, obj in [
+            ("gift-list-create", "gift-detail", gift),
+            (
+                "customer-event-list-create",
+                "customer-event-detail",
+                event,
+            ),
+        ]:
+            listing = self.client.get(
+                reverse(list_route)
+            )
+
+            self.assertIn(
+                obj.id,
+                [item["id"] for item in listing.data],
+            )
+
+            self.assertEqual(
+                self.client.post(
+                    reverse(list_route),
+                    {},
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+            detail = reverse(
+                detail_route,
+                args=[obj.id],
+            )
+
+            self.assertEqual(
+                self.client.patch(
+                    detail,
+                    {"notes": "No"},
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+            self.assertEqual(
+                self.client.delete(
+                    detail
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+    def test_general_manager_retains_gift_and_event_crud(self):
+        self.authenticate(self.general_user)
+
+        gift = self.client.post(
+            reverse("gift-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "representative": self.rep.id,
+                "gift_type": "Admin gift",
+                "gift_date": "2026-08-15",
+            },
+        )
+
+        event = self.client.post(
+            reverse("customer-event-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "representative": self.rep.id,
+                "event_type": "birthday",
+                "title": "Admin event",
+                "event_date": "2026-08-15",
+            },
+        )
+
+        self.assertEqual(
+            gift.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertEqual(
+            event.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        for route, response in [
+            ("gift-detail", gift),
+            ("customer-event-detail", event),
+        ]:
+            detail = reverse(
+                route,
+                args=[response.data["id"]],
+            )
+
+            self.assertEqual(
+                self.client.patch(
+                    detail,
+                    {"notes": "Updated"},
+                ).status_code,
+                status.HTTP_200_OK,
+            )
+
+            self.assertEqual(
+                self.client.delete(
+                    detail
+                ).status_code,
+                status.HTTP_204_NO_CONTENT,
+            )
 
 class CustomerEventTests(CRMAPITestCase):
     def test_representative_event_ownership_and_cross_customer_validation(self):
@@ -398,7 +777,7 @@ class CustomerEventTests(CRMAPITestCase):
 
 
 class LeaveTests(CRMAPITestCase):
-    def test_representative_can_create_only_own_pending_leave(self):
+    def test_representative_can_create_only_own_leave(self):
         self.authenticate(self.rep_user)
         response = self.client.post(
             reverse("representative-leave-list-create"),
@@ -406,15 +785,14 @@ class LeaveTests(CRMAPITestCase):
                 "representative": self.other_rep.id,
                 "start_date": "2026-09-01",
                 "end_date": "2026-09-02",
-                "status": "approved",
             },
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         leave = RepresentativeLeave.objects.get(id=response.data["id"])
         self.assertEqual(leave.representative, self.rep)
-        self.assertEqual(leave.status, RepresentativeLeave.STATUS_PENDING)
+        self.assertEqual(leave.representative, self.rep)
 
-    def test_manager_can_review_own_team_but_not_other_team(self):
+    def test_manager_leave_access_is_read_only_and_scoped(self):
         own = RepresentativeLeave.objects.create(
             representative=self.rep,
             start_date=date(2026, 9, 1),
@@ -427,17 +805,17 @@ class LeaveTests(CRMAPITestCase):
         )
         self.authenticate(self.manager_user)
         accepted = self.client.patch(
-            reverse("representative-leave-review", args=[own.id]),
-            {"status": "approved", "manager_notes": "Approved"},
+            reverse("representative-leave-detail", args=[own.id]),
+            {"reason": "Changed"},
         )
         denied = self.client.patch(
-            reverse("representative-leave-review", args=[other.id]),
-            {"status": "approved"},
+            reverse("representative-leave-detail", args=[other.id]),
+            {"reason": "Changed"},
         )
-        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
-        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(accepted.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_representative_cannot_review_leave(self):
+    def test_representative_can_edit_own_leave(self):
         leave = RepresentativeLeave.objects.create(
             representative=self.rep,
             start_date=date(2026, 9, 1),
@@ -445,10 +823,37 @@ class LeaveTests(CRMAPITestCase):
         )
         self.authenticate(self.rep_user)
         response = self.client.patch(
-            reverse("representative-leave-review", args=[leave.id]),
-            {"status": "approved"},
+            reverse("representative-leave-detail", args=[leave.id]),
+            {"reason": "Personal"},
         )
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+    def test_leave_api_does_not_require_or_expose_retired_workflow_fields(self):
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse(
+                "representative-leave-list-create"
+            ),
+            {
+                "start_date": "2026-09-01",
+                "end_date": "2026-09-02",
+            },
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        self.assertNotIn(
+            "status",
+            response.data,
+        )
+
+        self.assertNotIn(
+            "manager_notes",
+            response.data,
+        )
 
 
 class NotificationTests(CRMAPITestCase):
@@ -516,6 +921,24 @@ class NotificationTests(CRMAPITestCase):
 
 
 class DashboardTests(CRMAPITestCase):
+    def test_due_recurring_gift_count_uses_occurrence_gift_date(self):
+        today = date(2026, 8, 15)
+        Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Overdue",
+            gift_date=date(2026, 8, 1), next_reminder_date=date(2026, 9, 1),
+            is_periodic=True, recurrence_frequency=Gift.RECURRENCE_MONTHLY,
+            delivered=False,
+        )
+        Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Future",
+            gift_date=date(2026, 8, 16), is_periodic=True,
+            recurrence_frequency=Gift.RECURRENCE_MONTHLY, delivered=False,
+        )
+        self.authenticate(self.rep_user)
+        with patch("crm.views.timezone.localdate", return_value=today):
+            response = self.client.get(reverse("dashboard-summary"))
+        self.assertEqual(response.data["due_recurring_gifts_count"], 1)
+
     def test_dashboard_is_scoped_for_each_role(self):
         self.authenticate(self.rep_user)
         representative = self.client.get(reverse("dashboard-summary"))
@@ -529,6 +952,48 @@ class DashboardTests(CRMAPITestCase):
         self.assertEqual(representative.data["role"], "representative")
         self.assertEqual(manager.data["role"], "manager")
         self.assertEqual(general.data["role"], "general_manager")
+    def test_dashboard_uses_active_or_upcoming_leave_count(self):
+        today = date(2026, 8, 15)
+
+        RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=today - timedelta(days=2),
+            end_date=today,
+        )
+
+        RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=today + timedelta(days=1),
+            end_date=today + timedelta(days=2),
+        )
+
+        RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=today - timedelta(days=3),
+            end_date=today - timedelta(days=1),
+        )
+
+        self.authenticate(self.rep_user)
+
+        with patch(
+            "crm.views.timezone.localdate",
+            return_value=today,
+        ):
+            response = self.client.get(
+                reverse("dashboard-summary")
+            )
+
+        self.assertEqual(
+            response.data[
+                "active_or_upcoming_leaves_count"
+            ],
+            2,
+        )
+
+        self.assertNotIn(
+            "pending_leave_requests_count",
+            response.data,
+        )
 
 
 class DatabaseConstraintTests(CRMAPITestCase):

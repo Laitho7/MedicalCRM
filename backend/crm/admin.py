@@ -89,7 +89,7 @@ class DoctorAdmin(admin.ModelAdmin):
 
     search_fields = (
         "name",
-        "nearest_pharmacy",
+        "nearest_pharmacy__name",
         "not_supportive_reason",
     )
 
@@ -129,13 +129,11 @@ class VisitReportAdmin(admin.ModelAdmin):
         "customer_name",
         "representative",
         "visit_date",
-        "visit_rating",
         "is_draft",
     )
 
     list_filter = (
         "is_draft",
-        "visit_rating",
         "visit_date",
         "representative",
     )
@@ -246,11 +244,9 @@ class RepresentativeLeaveAdmin(admin.ModelAdmin):
         "representative",
         "start_date",
         "end_date",
-        "status",
     )
 
     list_filter = (
-        "status",
         "start_date",
         "end_date",
         "representative",
