@@ -1,15 +1,14 @@
+from datetime import timedelta
+
 from django.contrib.auth import authenticate
+from django.db.models import Count, Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import filters, generics, status
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.utils import timezone
-from datetime import timedelta
-from rest_framework.response import Response
-from rest_framework.views import APIView
-from django.shortcuts import get_object_or_404
-from django.db.models import Count, Q
 
 from .models import (
     Area,
@@ -51,6 +50,7 @@ from .serializers import (
     VisitReportSerializer,
 )
 from .services import (
+    customer_events_between,
     create_notification_if_missing,
     generate_due_notifications,
 )
@@ -926,9 +926,10 @@ class UpcomingCustomerEventListView(generics.ListAPIView):
         today = timezone.localdate()
         end_date = today + timedelta(days=30)
 
-        queryset = CustomerEvent.objects.filter(
-            event_date__gte=today,
-            event_date__lte=end_date,
+        queryset = customer_events_between(
+            CustomerEvent.objects.all(),
+            today,
+            end_date,
         ).select_related(
             "doctor",
             "pharmacy",
@@ -964,8 +965,10 @@ class TodayCustomerEventListView(generics.ListAPIView):
 
         today = timezone.localdate()
 
-        queryset = CustomerEvent.objects.filter(
-            event_date=today,
+        queryset = customer_events_between(
+            CustomerEvent.objects.all(),
+            today,
+            today,
         ).select_related(
             "doctor",
             "pharmacy",
@@ -1491,7 +1494,7 @@ class NotificationUnreadCountView(APIView):
         )
 
 class GenerateDueNotificationsView(APIView):
-    permission_classes = [NotificationAccessPermission]
+    permission_classes = [IsGeneralManager]
 
     def post(self, request):
         created_count = generate_due_notifications()
@@ -1654,9 +1657,10 @@ class DashboardSummaryView(APIView):
                 next_reminder_date__lte=today,
             ).count(),
 
-            "upcoming_events_count": events.filter(
-                event_date__gte=today,
-                event_date__lte=upcoming_events_end,
+            "upcoming_events_count": customer_events_between(
+                events,
+                today,
+                upcoming_events_end,
             ).count(),
 
             "unread_notifications_count": notifications.filter(
@@ -1848,4 +1852,4 @@ class TodayCompletedReportsView(generics.ListAPIView):
                 representative__user=user,
             )
 
-        return queryset.none()        
+        return queryset.none()

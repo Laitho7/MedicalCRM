@@ -1,3 +1,575 @@
-from django.test import TestCase
+from datetime import date, timedelta
+from unittest.mock import patch
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.db import IntegrityError, transaction
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APITestCase
+
+from .models import (
+    Area,
+    CustomerEvent,
+    Doctor,
+    Gift,
+    Manager,
+    Notification,
+    Pharmacy,
+    Representative,
+    RepresentativeLeave,
+    VisitReport,
+)
+from .services import generate_due_notifications
+
+
+class CRMAPITestCase(APITestCase):
+    password = "safe-test-password"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.area = Area.objects.create(name="Central")
+        cls.other_area = Area.objects.create(name="North")
+
+        cls.general_user = User.objects.create_user(
+            "general", password=cls.password
+        )
+        cls.general_manager = Manager.objects.create(
+            user=cls.general_user,
+            role=Manager.ROLE_GENERAL_MANAGER,
+        )
+        cls.manager_user = User.objects.create_user(
+            "manager-one", password=cls.password
+        )
+        cls.manager = Manager.objects.create(user=cls.manager_user)
+        cls.other_manager_user = User.objects.create_user(
+            "manager-two", password=cls.password
+        )
+        cls.other_manager = Manager.objects.create(user=cls.other_manager_user)
+
+        cls.rep_user = User.objects.create_user("rep-one", password=cls.password)
+        cls.rep = Representative.objects.create(
+            user=cls.rep_user, manager=cls.manager, area=cls.area
+        )
+        cls.other_rep_user = User.objects.create_user(
+            "rep-two", password=cls.password
+        )
+        cls.other_rep = Representative.objects.create(
+            user=cls.other_rep_user,
+            manager=cls.other_manager,
+            area=cls.other_area,
+        )
+
+        cls.doctor = Doctor.objects.create(
+            representative=cls.rep,
+            area=cls.area,
+            name="Doctor One",
+            is_supportive=True,
+        )
+        cls.other_doctor = Doctor.objects.create(
+            representative=cls.other_rep,
+            area=cls.other_area,
+            name="Doctor Two",
+            is_supportive=True,
+        )
+        cls.pharmacy = Pharmacy.objects.create(
+            representative=cls.rep,
+            area=cls.area,
+            name="Pharmacy One",
+            is_supportive=True,
+        )
+        cls.other_pharmacy = Pharmacy.objects.create(
+            representative=cls.other_rep,
+            area=cls.other_area,
+            name="Pharmacy Two",
+            is_supportive=True,
+        )
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+
+class AuthenticationTests(CRMAPITestCase):
+    def test_login_returns_token_and_role(self):
+        response = self.client.post(
+            reverse("login"),
+            {"username": self.rep_user.username, "password": self.password},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["user"]["role"], "representative")
+        self.assertTrue(Token.objects.filter(user=self.rep_user).exists())
+
+    def test_login_rejects_missing_invalid_and_roleless_credentials(self):
+        missing = self.client.post(reverse("login"), {})
+        invalid = self.client.post(
+            reverse("login"), {"username": self.rep_user.username, "password": "bad"}
+        )
+        roleless = User.objects.create_user("roleless", password=self.password)
+        no_role = self.client.post(
+            reverse("login"), {"username": roleless.username, "password": self.password}
+        )
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(no_role.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_login_rejects_disabled_profile(self):
+        self.rep.is_active = False
+        self.rep.save(update_fields=["is_active"])
+        response = self.client.post(
+            reverse("login"),
+            {"username": self.rep_user.username, "password": self.password},
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_me_requires_authentication_and_returns_current_user(self):
+        self.assertEqual(
+            self.client.get(reverse("current-user")).status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.authenticate(self.manager_user)
+        response = self.client.get(reverse("current-user"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["user"]["role"], "manager")
+
+    def test_logout_deletes_token(self):
+        token = Token.objects.create(user=self.rep_user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        response = self.client.post(reverse("logout"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(Token.objects.filter(user=self.rep_user).exists())
+
+
+class RolePermissionTests(CRMAPITestCase):
+    def test_general_manager_can_manage_managers_representatives_and_areas(self):
+        self.authenticate(self.general_user)
+        manager_response = self.client.post(
+            reverse("manager-list-create"),
+            {"username": "new-manager", "password": self.password, "role": "manager"},
+        )
+        representative_response = self.client.post(
+            reverse("representative-list-create"),
+            {"username": "new-rep", "password": self.password, "manager": self.manager.id},
+        )
+        area_response = self.client.post(reverse("area-list-create"), {"name": "West"})
+        self.assertEqual(manager_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(representative_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(area_response.status_code, status.HTTP_201_CREATED)
+
+    def test_manager_cannot_manage_accounts_or_areas(self):
+        self.authenticate(self.manager_user)
+        self.assertEqual(
+            self.client.get(reverse("manager-list-create")).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(reverse("representative-list-create"), {}).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(reverse("area-list-create"), {"name": "West"}).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_manager_lists_only_own_team_and_can_manage_own_doctor(self):
+        self.authenticate(self.manager_user)
+        representatives = self.client.get(reverse("representative-list-create"))
+        doctors = self.client.get(reverse("doctor-list-create"))
+        update = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]), {"name": "Updated"}
+        )
+        self.assertEqual([item["id"] for item in representatives.data], [self.rep.id])
+        self.assertEqual([item["id"] for item in doctors.data], [self.doctor.id])
+        self.assertEqual(update.status_code, status.HTTP_200_OK)
+
+    def test_representative_is_read_only_for_customers_and_sees_only_own(self):
+        self.authenticate(self.rep_user)
+        doctors = self.client.get(reverse("doctor-list-create"))
+        update = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]), {"name": "Forbidden"}
+        )
+        create = self.client.post(
+            reverse("pharmacy-list-create"), {"name": "Forbidden"}
+        )
+        self.assertEqual([item["id"] for item in doctors.data], [self.doctor.id])
+        self.assertEqual(update.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(create.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_cross_manager_detail_access_is_hidden(self):
+        self.authenticate(self.manager_user)
+        for route, object_id in [
+            ("representative-detail", self.other_rep.id),
+            ("doctor-detail", self.other_doctor.id),
+            ("pharmacy-detail", self.other_pharmacy.id),
+        ]:
+            self.assertEqual(
+                self.client.get(reverse(route, args=[object_id])).status_code,
+                status.HTTP_404_NOT_FOUND,
+            )
+
+
+class CustomerValidationTests(CRMAPITestCase):
+    def test_doctor_requires_reason_when_not_supportive(self):
+        self.authenticate(self.manager_user)
+        response = self.client.post(
+            reverse("doctor-list-create"),
+            {"name": "Unsupported", "representative": self.rep.id, "is_supportive": False},
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("not_supportive_reason", response.data)
+
+    def test_pharmacy_clears_reason_when_supportive(self):
+        self.authenticate(self.manager_user)
+        response = self.client.post(
+            reverse("pharmacy-list-create"),
+            {
+                "name": "Supportive Pharmacy",
+                "representative": self.rep.id,
+                "is_supportive": True,
+                "not_supportive_reason": "obsolete",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(response.data["not_supportive_reason"])
+
+    def test_manager_cannot_assign_customer_to_another_team(self):
+        self.authenticate(self.manager_user)
+        response = self.client.post(
+            reverse("doctor-list-create"),
+            {
+                "name": "Cross Team",
+                "representative": self.other_rep.id,
+                "is_supportive": True,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ReportTests(CRMAPITestCase):
+    def test_representative_creation_forces_ownership_and_draft_is_listed(self):
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "representative": self.other_rep.id,
+                "visit_date": "2026-08-15",
+                "report": "Draft report",
+                "is_draft": True,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        report = VisitReport.objects.get(id=response.data["id"])
+        self.assertEqual(report.representative, self.rep)
+        drafts = self.client.get(reverse("draft-report-list"))
+        self.assertEqual([item["id"] for item in drafts.data], [report.id])
+
+    def test_report_rejects_cross_owner_customer(self):
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            {
+                "doctor": self.other_doctor.id,
+                "visit_date": "2026-08-15",
+                "report": "Forbidden",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_manager_cannot_access_other_team_report(self):
+        report = VisitReport.objects.create(
+            doctor=self.other_doctor,
+            representative=self.other_rep,
+            visit_date=date(2026, 8, 15),
+            report="Other team",
+        )
+        self.authenticate(self.manager_user)
+        self.assertEqual(
+            self.client.get(reverse("report-detail", args=[report.id])).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+
+class GiftRecurrenceTests(CRMAPITestCase):
+    def _create_via_api(self, frequency, gift_date):
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("gift-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "gift_type": "Sample",
+                "gift_date": gift_date.isoformat(),
+                "is_periodic": True,
+                "recurrence_frequency": frequency,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return Gift.objects.get(id=response.data["id"])
+
+    def test_weekly_monthly_and_three_month_initial_recurrence(self):
+        weekly = self._create_via_api(Gift.RECURRENCE_WEEKLY, date(2026, 1, 31))
+        monthly = self._create_via_api(Gift.RECURRENCE_MONTHLY, date(2026, 1, 31))
+        quarterly = self._create_via_api(
+            Gift.RECURRENCE_EVERY_THREE_MONTHS, date(2026, 11, 30)
+        )
+        self.assertEqual(weekly.next_reminder_date, date(2026, 2, 7))
+        self.assertEqual(monthly.next_reminder_date, date(2026, 2, 28))
+        self.assertEqual(quarterly.next_reminder_date, date(2027, 2, 28))
+
+    def test_generation_advances_each_recurrence_beyond_today(self):
+        today = date(2026, 8, 15)
+        expected = {
+            Gift.RECURRENCE_WEEKLY: date(2026, 8, 22),
+            Gift.RECURRENCE_MONTHLY: date(2026, 9, 15),
+            Gift.RECURRENCE_EVERY_THREE_MONTHS: date(2026, 11, 15),
+        }
+        gifts = []
+        for frequency in expected:
+            gifts.append(
+                Gift.objects.create(
+                    doctor=self.doctor,
+                    representative=self.rep,
+                    gift_type=frequency,
+                    gift_date=date(2025, 1, 15),
+                    is_periodic=True,
+                    recurrence_frequency=frequency,
+                    next_reminder_date=today,
+                )
+            )
+        with patch("crm.services.timezone.localdate", return_value=today):
+            generate_due_notifications()
+        for gift in gifts:
+            gift.refresh_from_db()
+            self.assertEqual(gift.next_reminder_date, expected[gift.recurrence_frequency])
+
+
+class CustomerEventTests(CRMAPITestCase):
+    def test_representative_event_ownership_and_cross_customer_validation(self):
+        self.authenticate(self.rep_user)
+        valid = self.client.post(
+            reverse("customer-event-list-create"),
+            {
+                "doctor": self.doctor.id,
+                "title": "Birthday",
+                "event_type": "birthday",
+                "event_date": "2020-08-15",
+                "repeats_annually": True,
+            },
+        )
+        invalid = self.client.post(
+            reverse("customer-event-list-create"),
+            {
+                "doctor": self.other_doctor.id,
+                "title": "Other",
+                "event_date": "2026-08-15",
+            },
+        )
+        self.assertEqual(valid.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(valid.data["representative"], self.rep.id)
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_today_endpoint_includes_annual_event_from_prior_year(self):
+        CustomerEvent.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            title="Annual",
+            event_date=date(2020, 8, 15),
+            repeats_annually=True,
+        )
+        self.authenticate(self.rep_user)
+        with patch("crm.views.timezone.localdate", return_value=date(2026, 8, 15)):
+            response = self.client.get(reverse("today-customer-events"))
+        self.assertEqual(len(response.data), 1)
+
+    def test_upcoming_and_dashboard_include_annual_event_across_year_boundary(self):
+        event = CustomerEvent.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            title="January anniversary",
+            event_date=date(2020, 1, 5),
+            repeats_annually=True,
+        )
+        self.authenticate(self.rep_user)
+        with patch("crm.views.timezone.localdate", return_value=date(2026, 12, 20)):
+            upcoming = self.client.get(reverse("upcoming-customer-events"))
+            dashboard = self.client.get(reverse("dashboard-summary"))
+        self.assertEqual([item["id"] for item in upcoming.data], [event.id])
+        self.assertEqual(dashboard.data["upcoming_events_count"], 1)
+
+
+class LeaveTests(CRMAPITestCase):
+    def test_representative_can_create_only_own_pending_leave(self):
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("representative-leave-list-create"),
+            {
+                "representative": self.other_rep.id,
+                "start_date": "2026-09-01",
+                "end_date": "2026-09-02",
+                "status": "approved",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        leave = RepresentativeLeave.objects.get(id=response.data["id"])
+        self.assertEqual(leave.representative, self.rep)
+        self.assertEqual(leave.status, RepresentativeLeave.STATUS_PENDING)
+
+    def test_manager_can_review_own_team_but_not_other_team(self):
+        own = RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=date(2026, 9, 1),
+            end_date=date(2026, 9, 2),
+        )
+        other = RepresentativeLeave.objects.create(
+            representative=self.other_rep,
+            start_date=date(2026, 9, 1),
+            end_date=date(2026, 9, 2),
+        )
+        self.authenticate(self.manager_user)
+        accepted = self.client.patch(
+            reverse("representative-leave-review", args=[own.id]),
+            {"status": "approved", "manager_notes": "Approved"},
+        )
+        denied = self.client.patch(
+            reverse("representative-leave-review", args=[other.id]),
+            {"status": "approved"},
+        )
+        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_representative_cannot_review_leave(self):
+        leave = RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=date(2026, 9, 1),
+            end_date=date(2026, 9, 2),
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.patch(
+            reverse("representative-leave-review", args=[leave.id]),
+            {"status": "approved"},
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class NotificationTests(CRMAPITestCase):
+    def setUp(self):
+        self.own = Notification.objects.create(
+            representative=self.rep,
+            notification_type=Notification.TYPE_OTHER,
+            title="Own",
+            message="Own notification",
+        )
+        self.other = Notification.objects.create(
+            representative=self.other_rep,
+            notification_type=Notification.TYPE_OTHER,
+            title="Other",
+            message="Other notification",
+        )
+
+    def test_representative_read_unread_operations_are_scoped(self):
+        self.authenticate(self.rep_user)
+        count = self.client.get(reverse("notification-unread-count"))
+        marked = self.client.patch(reverse("notification-mark-read", args=[self.own.id]))
+        denied = self.client.patch(reverse("notification-mark-read", args=[self.other.id]))
+        self.assertEqual(count.data["unread_count"], 1)
+        self.assertEqual(marked.status_code, status.HTTP_200_OK)
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_mark_all_read_does_not_change_other_team(self):
+        self.authenticate(self.rep_user)
+        response = self.client.patch(reverse("notification-mark-all-read"))
+        self.own.refresh_from_db()
+        self.other.refresh_from_db()
+        self.assertEqual(response.data["updated_count"], 1)
+        self.assertTrue(self.own.is_read)
+        self.assertFalse(self.other.is_read)
+
+    def test_representative_cannot_generate_global_notifications(self):
+        self.authenticate(self.rep_user)
+        response = self.client.post(reverse("generate-due-notifications"))
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_manager_cannot_generate_global_notifications(self):
+        self.authenticate(self.manager_user)
+        response = self.client.post(reverse("generate-due-notifications"))
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_general_manager_can_generate_global_notifications(self):
+        self.authenticate(self.general_user)
+        response = self.client.post(reverse("generate-due-notifications"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_generation_is_idempotent_for_events(self):
+        today = date(2026, 8, 15)
+        CustomerEvent.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            event_type=CustomerEvent.EVENT_BIRTHDAY,
+            title="Birthday",
+            event_date=today,
+        )
+        with patch("crm.services.timezone.localdate", return_value=today):
+            first = generate_due_notifications()
+            second = generate_due_notifications()
+        self.assertEqual(first, 2)
+        self.assertEqual(second, 0)
+
+
+class DashboardTests(CRMAPITestCase):
+    def test_dashboard_is_scoped_for_each_role(self):
+        self.authenticate(self.rep_user)
+        representative = self.client.get(reverse("dashboard-summary"))
+        self.authenticate(self.manager_user)
+        manager = self.client.get(reverse("dashboard-summary"))
+        self.authenticate(self.general_user)
+        general = self.client.get(reverse("dashboard-summary"))
+        self.assertEqual(representative.data["doctors_count"], 1)
+        self.assertEqual(manager.data["doctors_count"], 1)
+        self.assertEqual(general.data["doctors_count"], 2)
+        self.assertEqual(representative.data["role"], "representative")
+        self.assertEqual(manager.data["role"], "manager")
+        self.assertEqual(general.data["role"], "general_manager")
+
+
+class DatabaseConstraintTests(CRMAPITestCase):
+    def assert_integrity_error(self, callback):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            callback()
+
+    def test_visit_report_requires_exactly_one_customer(self):
+        self.assert_integrity_error(
+            lambda: VisitReport.objects.create(
+                representative=self.rep,
+                visit_date=date(2026, 8, 15),
+                report="Invalid",
+            )
+        )
+
+    def test_gift_requires_exactly_one_customer(self):
+        self.assert_integrity_error(
+            lambda: Gift.objects.create(
+                doctor=self.doctor,
+                pharmacy=self.pharmacy,
+                representative=self.rep,
+                gift_type="Invalid",
+                gift_date=date(2026, 8, 15),
+            )
+        )
+
+    def test_customer_event_requires_exactly_one_customer(self):
+        self.assert_integrity_error(
+            lambda: CustomerEvent.objects.create(
+                representative=self.rep,
+                title="Invalid",
+                event_date=date(2026, 8, 15),
+            )
+        )
+
+    def test_leave_end_must_not_precede_start(self):
+        self.assert_integrity_error(
+            lambda: RepresentativeLeave.objects.create(
+                representative=self.rep,
+                start_date=date(2026, 8, 16),
+                end_date=date(2026, 8, 15),
+            )
+        )

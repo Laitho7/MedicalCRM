@@ -270,6 +270,17 @@ class VisitReport(models.Model):
 
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(doctor__isnull=False, pharmacy__isnull=True)
+                    | models.Q(doctor__isnull=True, pharmacy__isnull=False)
+                ),
+                name="visit_report_exactly_one_customer",
+            ),
+        ]
+
     def clean(self):
         if self.doctor and self.pharmacy:
             raise ValidationError(
@@ -365,6 +376,17 @@ class Gift(models.Model):
 
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(doctor__isnull=False, pharmacy__isnull=True)
+                    | models.Q(doctor__isnull=True, pharmacy__isnull=False)
+                ),
+                name="gift_exactly_one_customer",
+            ),
+        ]
+
     def clean(self):
         if self.doctor and self.pharmacy:
             raise ValidationError(
@@ -448,6 +470,17 @@ class CustomerEvent(models.Model):
 
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(doctor__isnull=False, pharmacy__isnull=True)
+                    | models.Q(doctor__isnull=True, pharmacy__isnull=False)
+                ),
+                name="customer_event_exactly_one_customer",
+            ),
+        ]
+
     def clean(self):
         if self.doctor and self.pharmacy:
             raise ValidationError(
@@ -513,6 +546,14 @@ class RepresentativeLeave(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(end_date__gte=models.F("start_date")),
+                name="leave_end_on_or_after_start",
+            ),
+        ]
 
     def clean(self):
         if self.end_date < self.start_date:
