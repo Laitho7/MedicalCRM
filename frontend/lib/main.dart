@@ -1,9 +1,8 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'core/api_client.dart';
 
-const String apiBaseUrl = 'http://127.0.0.1:8000/api';
+import 'package:flutter/material.dart';
 
 class AppSession {
   static String? token;
@@ -140,10 +139,13 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     try {
-      final response = await http.post(
-        Uri.parse('$apiBaseUrl/auth/login/'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'username': username, 'password': password}),
+      final response = await apiClient.post(
+        '/auth/login/',
+        body: {
+          'username': username,
+          'password': password,
+        },
+        includeAuth: false,
       );
 
       final Map<String, dynamic> data =
@@ -160,7 +162,7 @@ class _LoginPageState extends State<LoginPage> {
       }
 
       final String token = data['token'].toString();
-
+      apiClient.token = token;
       final Map<String, dynamic> user = data['user'] as Map<String, dynamic>;
 
       AppSession.token = token;
@@ -866,9 +868,10 @@ class _DoctorListPageState extends State<DoctorListPage> {
     }
 
     try {
-      final response = await http.get(
-        Uri.parse('$apiBaseUrl/doctors/'),
-        headers: {'Authorization': 'Token $token'},
+      apiClient.token = token;
+
+      final response = await apiClient.get(
+      '/doctors/',
       );
 
       if (!mounted) return;
@@ -905,18 +908,23 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
   @override
   Widget build(BuildContext context) {
-  final List<String> currentList = selectedTab == 0
+  final List<Map<String, dynamic>> currentList = selectedTab == 0
     ? apiDoctors
-          .map((doctor) => doctor['name']?.toString() ?? '')
-          .where((name) => name.isNotEmpty)
-          .toList()
-    : pharmacists;
+    : pharmacists
+          .map(
+            (name) => <String, dynamic>{
+              'id': null,
+              'name': name,
+            },
+          )
+          .toList();
 
   final query = searchText.trim().toLowerCase();
 
-final filteredList = currentList
+  final filteredList = currentList
     .where(
-      (item) => item.toLowerCase().contains(query),
+      (item) =>
+          (item['name']?.toString() ?? '').toLowerCase().contains(query),
     )
     .toList();
 
@@ -1113,7 +1121,9 @@ final filteredList = currentList
                 itemCount: filteredList.length,
                 separatorBuilder: (_, __) => const Divider(),
                 itemBuilder: (context, index) {
-                  final name = filteredList[index];
+                  final item = filteredList[index];
+                  final name = item['name']?.toString() ?? '';
+                  final int? doctorId = item['id'] as int?;
 
                   return ListTile(
                     title: Text(name),
@@ -1123,7 +1133,7 @@ final filteredList = currentList
                         context,
                         MaterialPageRoute(
                           builder: (_) => selectedTab == 0
-                              ? DoctorDetailsPage(doctorName: name)
+                              ? DoctorDetailsPage(doctorId: doctorId,doctorName: name,)
                               : PharmacistDetailsPage(pharmacistName: name),
                         ),
                       );
@@ -1262,9 +1272,36 @@ class PharmacistDetailsPage extends StatelessWidget {
 }
 
 class DoctorDetailsPage extends StatelessWidget {
+  final int? doctorId;
   final String doctorName;
 
-  const DoctorDetailsPage({super.key, required this.doctorName});
+  const DoctorDetailsPage({
+    super.key,
+    this.doctorId,
+    required this.doctorName,
+  });
+
+  Future<Map<String, dynamic>> _loadDoctorDetails() async {
+  if (doctorId == null) {
+    throw Exception('Doctor ID is missing.');
+  }
+
+  final response = await apiClient.get(
+    '/doctors/$doctorId/',
+  );
+
+  if (response.statusCode != 200) {
+    throw Exception(
+      'Failed to load doctor: ${response.statusCode}',
+    );
+  }
+
+  final decoded = jsonDecode(response.body);
+
+  return Map<String, dynamic>.from(
+    decoded as Map,
+  );
+}
 
   @override
   Widget build(BuildContext context) {
@@ -1273,47 +1310,125 @@ class DoctorDetailsPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _InfoCard(
-            title: 'Doctor Info',
-            children: [
-              _InfoRow(label: 'Name', value: doctorName),
-              _InfoRow(
-                label: 'Area / Specific address',
-                value: 'حي الورود - جانب فلافل الشعلة',
-              ),
-              _InfoRow(label: 'Specialty', value: 'جلدية'),
-              _InfoRow(label: 'Rating', value: 'A+'),
-              _InfoRow(label: 'Phone numbers', value: '0930000000'),
-              _InfoRow(label: 'Clinic hours', value: 'كل يوم من 6-7'),
-              _InfoRow(label: 'Detailed address', value: 'جانب فلافل الشعلة'),
-              _InfoRow(label: 'Linked pharmacies', value: 'العلاء - ندى'),
-              _InfoRow(
-                label: 'Hospitals / Centers + Position',
-                value: 'مشفى 601',
-              ),
-              _InfoRow(
-                label: 'Secretary / Printed prescriptions importance',
-                value: '-',
-              ),
-              _InfoRow(label: 'Personal use', value: '-'),
-              _InfoRow(label: 'Personal use delivery date', value: '-'),
-              _InfoRow(label: 'Social media activity', value: 'فعال'),
-              _InfoRow(label: 'Doctor type', value: 'Pushover (Friendly)'),
-              _InfoRow(label: 'Birth date', value: '-'),
-              _InfoRow(label: 'Special occasions', value: '-'),
-              _InfoRow(label: 'Supportive', value: 'Yes'),
-              _InfoRow(label: 'Not supportive reason', value: '-'),
-            ],
+          FutureBuilder<Map<String, dynamic>>(
+  future: _loadDoctorDetails(),
+  builder: (context, snapshot) {
+    if (snapshot.connectionState == ConnectionState.waiting) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(
+            child: CircularProgressIndicator(),
           ),
+        ),
+      );
+    }
+
+    if (snapshot.hasError || !snapshot.hasData) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            'Could not load doctor details.',
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.error,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final doctor = snapshot.data!;
+
+    final supportive =
+        doctor['is_supportive'] == true ? 'Yes' : 'No';
+
+    final socialMedia =
+        doctor['interested_in_social_media'] == true
+            ? 'Yes'
+            : 'No';
+
+    return _InfoCard(
+      title: 'Doctor Info',
+      children: [
+        _InfoRow(
+          label: 'Name',
+          value: doctor['name']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Specialty',
+          value: doctor['specialty']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Phone',
+          value: doctor['phone']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Rating',
+          value: doctor['rating']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Area',
+          value: doctor['area_name']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Detailed address',
+          value: doctor['address']?.toString() ?? '-',
+        ),
+        _InfoRow(
+          label: 'Nearest pharmacy',
+          value:
+              doctor['nearest_pharmacy_name']?.toString() ??
+              '-',
+        ),
+        _InfoRow(
+          label: 'Representative',
+          value:
+              doctor['representative_name']?.toString() ??
+              '-',
+        ),
+        _InfoRow(
+          label: 'Supportive',
+          value: supportive,
+        ),
+        _InfoRow(
+          label: 'Social media interest',
+          value: socialMedia,
+        ),
+        _InfoRow(
+          label: 'Not supportive reason',
+          value:
+              doctor['not_supportive_reason']?.toString() ??
+              '-',
+        ),
+      ],
+    );
+  },
+),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: () {
-              Navigator.push(
+            onPressed: () async {
+              final updated = await Navigator.push<bool>(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => EditDoctorInfoPage(doctorName: doctorName),
+                  builder: (_) => EditDoctorInfoPage(
+                    doctorId: doctorId,
+                    doctorName: doctorName,
+                  ),
                 ),
               );
+
+              if (updated == true && context.mounted) {
+                Navigator.pushReplacement(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => DoctorDetailsPage(
+                      doctorId: doctorId,
+                      doctorName: doctorName,
+                    ),
+                  ),
+                );
+              }
             },
             icon: const Icon(Icons.edit),
             label: const Text('Edit Doctor Info'),
@@ -2225,9 +2340,14 @@ class _AddGiftPageState extends State<AddGiftPage> {
 }
 
 class EditDoctorInfoPage extends StatefulWidget {
+  final int? doctorId;
   final String doctorName;
 
-  const EditDoctorInfoPage({super.key, required this.doctorName});
+  const EditDoctorInfoPage({
+    super.key,
+    this.doctorId,
+    required this.doctorName,
+  });
 
   @override
   State<EditDoctorInfoPage> createState() => _EditDoctorInfoPageState();
@@ -2235,11 +2355,179 @@ class EditDoctorInfoPage extends StatefulWidget {
 
 class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
   String rating = 'A+';
-  bool supportive = true;
-  bool socialMediaInterested = true;
+  bool supportive = false;
+  bool socialMediaInterested = false;
+
+  final phoneController = TextEditingController();
+  final reasonController = TextEditingController();
+
+  bool isLoading = true;
+  String? loadError;
+  bool isSaving = false;
+  String? saveError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDoctor();
+  }
+
+  Future<void> _loadDoctor() async {
+    if (widget.doctorId == null) {
+      setState(() {
+        isLoading = false;
+        loadError = 'Doctor ID is missing.';
+      });
+      return;
+    }
+
+    try {
+      final response = await apiClient.get(
+        '/doctors/${widget.doctorId}/',
+      );
+
+      if (!mounted) return;
+
+      if (response.statusCode != 200) {
+        setState(() {
+          isLoading = false;
+          loadError =
+              'Failed to load doctor: ${response.statusCode}';
+        });
+        return;
+      }
+
+      final decoded = jsonDecode(response.body);
+      final doctor = Map<String, dynamic>.from(
+        decoded as Map,
+      );
+
+      final backendRating =
+          doctor['rating']?.toString();
+
+      setState(() {
+        if (backendRating == 'A+' ||
+            backendRating == 'A' ||
+            backendRating == 'B' ||
+            backendRating == 'C') {
+          rating = backendRating!;
+        }
+
+        supportive =
+            doctor['is_supportive'] == true;
+
+        socialMediaInterested =
+            doctor['interested_in_social_media'] == true;
+
+        phoneController.text =
+            doctor['phone']?.toString() ?? '';
+
+        reasonController.text =
+            doctor['not_supportive_reason']?.toString() ?? '';
+
+        isLoading = false;
+        loadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        isLoading = false;
+        loadError = 'Could not load doctor data.';
+      });
+    }
+  }
+
+  Future<void> _saveDoctor() async {
+    if (widget.doctorId == null) {
+      return;
+    }
+
+    final reason = reasonController.text.trim();
+
+    if (!supportive && reason.isEmpty) {
+      setState(() {
+        saveError =
+            'Reason is required when the doctor is not supportive.';
+      });
+      return;
+    }
+
+    setState(() {
+      isSaving = true;
+      saveError = null;
+    });
+
+    try {
+      final response = await apiClient.patch(
+        '/doctors/${widget.doctorId}/',
+        body: {
+          'phone': phoneController.text.trim(),
+          'rating': rating,
+          'is_supportive': supportive,
+          'interested_in_social_media':
+              socialMediaInterested,
+          'not_supportive_reason':
+              supportive ? null : reason,
+        },
+      );
+
+      if (!mounted) return;
+
+      if (response.statusCode != 200) {
+        setState(() {
+          saveError =
+              'Failed to save doctor: ${response.statusCode}';
+        });
+        return;
+      }
+
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        saveError = 'Could not save doctor information.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          isSaving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    phoneController.dispose();
+    reasonController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+        if (isLoading) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Edit Doctor Info'),
+        ),
+        body: const Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
+    if (loadError != null) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Edit Doctor Info'),
+        ),
+        body: Center(
+          child: Text(loadError!),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Edit Doctor Info')),
       body: Padding(
@@ -2248,9 +2536,24 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
           children: [
             Text(
               widget.doctorName,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+              ),
             ),
+
+          const SizedBox(height: 16),
+
+            TextField(
+              controller: phoneController,
+              decoration: const InputDecoration(
+                labelText: 'Phone',
+                border: OutlineInputBorder(),
+              ),
+            ),
+
             const SizedBox(height: 16),
+
             DropdownButtonFormField<String>(
               value: rating,
               decoration: const InputDecoration(
@@ -2289,20 +2592,33 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
               title: const Text('Social media interested'),
             ),
             const SizedBox(height: 16),
-            const TextField(
-              maxLines: 4,
-              decoration: InputDecoration(
-                labelText: 'Reason if not supportive',
-                border: OutlineInputBorder(),
+             TextField(
+                controller: reasonController,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Reason if not supportive',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            const SizedBox(height: 24),
+            if (saveError != null) ...[
+            Text(
+              saveError!,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Save Doctor Info'),
+            const SizedBox(height: 12),
+          ],
+
+          FilledButton(
+            onPressed: isSaving ? null : _saveDoctor,
+            child: Text(
+              isSaving
+                  ? 'Saving...'
+                  : 'Save Doctor Info',
             ),
+          ),
           ],
         ),
       ),
