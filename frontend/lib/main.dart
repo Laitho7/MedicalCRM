@@ -4,8 +4,6 @@ import 'core/api_client.dart';
 
 import 'package:flutter/material.dart';
 
-const String apiBaseUrl = 'http://127.0.0.1:8000/api';
-
 class AppSession {
   static String? token;
   static Map<String, dynamic>? user;
