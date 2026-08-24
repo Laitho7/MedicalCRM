@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'core/api_client.dart';
+import 'core/auth_storage.dart';
 
 import 'package:flutter/material.dart';
 
@@ -11,6 +12,156 @@ class AppSession {
   static void clear() {
     token = null;
     user = null;
+  }
+}
+
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  bool isLoading = true;
+  String? errorMessage;
+  Widget? destination;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreSession();
+  }
+
+  Future<void> _restoreSession() async {
+    try {
+      final token = await AuthStorage.readToken();
+
+      if (token == null || token.isEmpty) {
+        if (!mounted) return;
+
+        setState(() {
+          destination = const LoginPage();
+          isLoading = false;
+        });
+
+        return;
+      }
+
+      apiClient.token = token;
+
+      final response = await apiClient.get('/auth/me/');
+
+      if (response.statusCode != 200) {
+        await AuthStorage.deleteToken();
+        apiClient.clearToken();
+        AppSession.clear();
+
+        if (!mounted) return;
+
+        setState(() {
+          destination = const LoginPage();
+          isLoading = false;
+        });
+
+        return;
+      }
+
+      final data =
+          jsonDecode(response.body) as Map<String, dynamic>;
+
+      final user = Map<String, dynamic>.from(
+        data['user'] as Map,
+      );
+
+      AppSession.token = token;
+      AppSession.user = user;
+
+      final role =
+          user['role']?.toString() ?? 'unknown';
+
+      final name =
+          user['full_name']?.toString().trim().isNotEmpty == true
+              ? user['full_name'].toString()
+              : user['username'].toString();
+
+      Widget nextPage;
+
+      if (role == 'representative') {
+        nextPage = DoctorListPage(
+          representativeName: name,
+        );
+      } else if (
+          role == 'manager' ||
+          role == 'general_manager') {
+        nextPage = AdminDashboardPage(
+          role: role,
+          signedInName: name,
+        );
+      } else {
+        await AuthStorage.deleteToken();
+        apiClient.clearToken();
+        AppSession.clear();
+
+        nextPage = const LoginPage();
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        destination = nextPage;
+        isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        errorMessage =
+            'Could not restore the login session.';
+        isLoading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading) {
+      return const Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
+    if (errorMessage != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(errorMessage!),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      isLoading = true;
+                      errorMessage = null;
+                    });
+
+                    _restoreSession();
+                  },
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return destination ?? const LoginPage();
   }
 }
 
@@ -25,27 +176,51 @@ Future<void> confirmLogout(BuildContext context) async {
     context: context,
     builder: (dialogContext) => AlertDialog(
       title: const Text('Sign out?'),
-      content: const Text('Are you sure you want to sign out of this account?'),
+      content: const Text(
+        'Are you sure you want to sign out of this account?',
+      ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(dialogContext, false),
+          onPressed: () =>
+              Navigator.pop(dialogContext, false),
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(dialogContext, true),
+          onPressed: () =>
+              Navigator.pop(dialogContext, true),
           child: const Text('Sign Out'),
         ),
       ],
     ),
   );
 
-  if (shouldLogout == true && context.mounted) {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const LoginPage()),
-      (route) => false,
-    );
+  if (shouldLogout != true) {
+    return;
   }
+
+  try {
+    await apiClient.post('/auth/logout/');
+  } catch (_) {
+    // Continue with local logout even if the backend
+    // cannot be reached.
+  }
+
+  try {
+    await AuthStorage.deleteToken();
+  } catch (_) {}
+
+  apiClient.clearToken();
+  AppSession.clear();
+
+  if (!context.mounted) return;
+
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(
+      builder: (_) => const LoginPage(),
+    ),
+    (route) => false,
+  );
 }
 
 final Map<String, Map<String, bool>> notificationPreferences = {};
@@ -95,7 +270,7 @@ class MedicalCrmApp extends StatelessWidget {
       title: 'Medical CRM',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
-      home: const LoginPage(),
+      home: const AuthGate(),
     );
   }
 }
@@ -161,8 +336,10 @@ class _LoginPageState extends State<LoginPage> {
         return;
       }
 
-      final String token = data['token'].toString();
+     final String token = data['token'].toString();
+
       apiClient.token = token;
+      await AuthStorage.saveToken(token);
       final Map<String, dynamic> user = data['user'] as Map<String, dynamic>;
 
       AppSession.token = token;
