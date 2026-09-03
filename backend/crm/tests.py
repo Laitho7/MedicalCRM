@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -22,6 +23,7 @@ from .models import (
 )
 from .services import generate_due_notifications
 from .serializers import GiftSerializer
+from .permissions import NotificationAccessPermission
 
 
 class CRMAPITestCase(APITestCase):
@@ -870,6 +872,137 @@ class NotificationTests(CRMAPITestCase):
             title="Other",
             message="Other notification",
         )
+        self.manager_notification = Notification.objects.create(
+            manager=self.manager,
+            notification_type=Notification.TYPE_OTHER,
+            title="Manager",
+            message="Manager notification",
+        )
+        self.other_manager_notification = Notification.objects.create(
+            manager=self.other_manager,
+            notification_type=Notification.TYPE_OTHER,
+            title="Other manager",
+            message="Other manager notification",
+        )
+        self.general_notification = Notification.objects.create(
+            manager=self.general_manager,
+            notification_type=Notification.TYPE_OTHER,
+            title="General manager",
+            message="General manager notification",
+        )
+        self.profileless_superuser = User.objects.create_superuser(
+            "profileless-superuser",
+            password=self.password,
+        )
+
+    def test_general_manager_list_is_scoped_to_explicit_recipient(self):
+        self.authenticate(self.general_user)
+        response = self.client.get(reverse("notification-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {notification["id"] for notification in response.data},
+            {self.general_notification.id},
+        )
+
+    def test_general_manager_unread_count_and_mark_all_are_scoped(self):
+        self.authenticate(self.general_user)
+        count = self.client.get(reverse("notification-unread-count"))
+        marked = self.client.patch(reverse("notification-mark-all-read"))
+        self.general_notification.refresh_from_db()
+        self.own.refresh_from_db()
+        self.manager_notification.refresh_from_db()
+        self.other_manager_notification.refresh_from_db()
+        self.assertEqual(count.data["unread_count"], 1)
+        self.assertEqual(marked.data["updated_count"], 1)
+        self.assertTrue(self.general_notification.is_read)
+        self.assertFalse(self.own.is_read)
+        self.assertFalse(self.manager_notification.is_read)
+        self.assertFalse(self.other_manager_notification.is_read)
+
+    def test_general_manager_mark_one_and_detail_are_scoped(self):
+        self.authenticate(self.general_user)
+        own_detail = self.client.get(
+            reverse("notification-detail", args=[self.general_notification.id])
+        )
+        unrelated_detail = self.client.get(
+            reverse("notification-detail", args=[self.manager_notification.id])
+        )
+        own_read = self.client.patch(
+            reverse("notification-mark-read", args=[self.general_notification.id])
+        )
+        unrelated_read = self.client.patch(
+            reverse("notification-mark-read", args=[self.other.id])
+        )
+        self.assertEqual(own_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(unrelated_detail.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(own_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(unrelated_read.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_profileless_superuser_has_no_notification_access(self):
+        self.authenticate(self.profileless_superuser)
+        listed = self.client.get(reverse("notification-list"))
+        count = self.client.get(reverse("notification-unread-count"))
+        marked_all = self.client.patch(reverse("notification-mark-all-read"))
+        detail = self.client.get(
+            reverse("notification-detail", args=[self.general_notification.id])
+        )
+        marked_one = self.client.patch(
+            reverse("notification-mark-read", args=[self.general_notification.id])
+        )
+        self.assertEqual(listed.status_code, status.HTTP_200_OK)
+        self.assertEqual(listed.data, [])
+        self.assertEqual(count.data["unread_count"], 0)
+        self.assertEqual(marked_all.data["updated_count"], 0)
+        self.assertEqual(detail.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(marked_one.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_notification_object_permission_is_recipient_scoped(self):
+        permission = NotificationAccessPermission()
+        gm_request = SimpleNamespace(user=self.general_user)
+        superuser_request = SimpleNamespace(user=self.profileless_superuser)
+        self.assertTrue(
+            permission.has_object_permission(
+                gm_request, None, self.general_notification
+            )
+        )
+        self.assertFalse(
+            permission.has_object_permission(
+                gm_request, None, self.manager_notification
+            )
+        )
+        self.assertFalse(
+            permission.has_object_permission(
+                superuser_request, None, self.general_notification
+            )
+        )
+
+    def test_manager_list_remains_scoped_to_own_notifications(self):
+        self.authenticate(self.manager_user)
+        response = self.client.get(reverse("notification-list"))
+        self.assertEqual(
+            {notification["id"] for notification in response.data},
+            {self.manager_notification.id},
+        )
+
+    def test_leave_creation_creates_visible_general_manager_notification(self):
+        self.authenticate(self.rep_user)
+        created = self.client.post(
+            reverse("representative-leave-list-create"),
+            {
+                "start_date": "2026-09-10",
+                "end_date": "2026-09-11",
+                "reason": "Leave recipient test",
+            },
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.authenticate(self.general_user)
+        response = self.client.get(
+            reverse("notification-list"),
+            {"type": Notification.TYPE_LEAVE},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["manager"], self.general_manager.id)
 
     def test_representative_read_unread_operations_are_scoped(self):
         self.authenticate(self.rep_user)
