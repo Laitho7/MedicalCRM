@@ -4273,49 +4273,355 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
   }
 }
 
-class RepresentativeLeavePage extends StatelessWidget {
+class RepresentativeLeavePage extends StatefulWidget {
   const RepresentativeLeavePage({super.key});
+
+  @override
+  State<RepresentativeLeavePage> createState() =>
+      _RepresentativeLeavePageState();
+}
+
+class _RepresentativeLeavePageState extends State<RepresentativeLeavePage> {
+  late Future<List<Map<String, dynamic>>> _leaves;
+  final Set<int> _deletingIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _leaves = _loadLeaves();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadLeaves() async {
+    final response = await apiClient.get('/leaves/');
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load leave records: ${response.statusCode}');
+    }
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  void _refresh() => setState(() => _leaves = _loadLeaves());
+
+  Future<void> _openForm({Map<String, dynamic>? leave}) async {
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => LeaveFormPage(existingLeave: leave)),
+    );
+    if (saved != true || !mounted) return;
+    _refresh();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(leave == null ? 'Leave added' : 'Leave updated')),
+    );
+  }
+
+  Future<void> _deleteLeave(Map<String, dynamic> leave) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Leave?'),
+        content: const Text('Delete this leave record?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final id = leave['id'] as int?;
+    if (id == null) return;
+    setState(() => _deletingIds.add(id));
+    try {
+      final response = await apiClient.delete('/leaves/$id/');
+      if (response.statusCode != 204) {
+        throw Exception('Delete failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      _refresh();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Leave deleted')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete the leave record.')),
+      );
+    } finally {
+      if (mounted) setState(() => _deletingIds.remove(id));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Representative Leave')),
-      body: Padding(
+      appBar: AppBar(
+        title: const Text('Leave Records'),
+        actions: [
+          IconButton(
+            tooltip: 'Add Leave',
+            onPressed: _openForm,
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _leaves,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Could not load leave records.'),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: _refresh, child: const Text('Retry')),
+                ],
+              ),
+            );
+          }
+          final leaves = snapshot.data ?? [];
+          if (leaves.isEmpty) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('No leave records'),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _openForm,
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add Leave'),
+                  ),
+                ],
+              ),
+            );
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: leaves.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final leave = leaves[index];
+              final id = leave['id'] as int?;
+              final reason = leave['reason']?.toString().trim() ?? '';
+              return Card(
+                child: ListTile(
+                  leading: const CircleAvatar(
+                    child: Icon(Icons.beach_access_outlined),
+                  ),
+                  title: Text(
+                    '${leave['start_date'] ?? '-'} to ${leave['end_date'] ?? '-'}',
+                  ),
+                  subtitle: reason.isEmpty ? null : Text(reason),
+                  trailing: id != null && _deletingIds.contains(id)
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : PopupMenuButton<String>(
+                          onSelected: (value) {
+                            if (value == 'edit') _openForm(leave: leave);
+                            if (value == 'delete') _deleteLeave(leave);
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Edit Leave'),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text('Delete Leave'),
+                            ),
+                          ],
+                        ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _openForm,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Leave'),
+      ),
+    );
+  }
+}
+
+class LeaveFormPage extends StatefulWidget {
+  final Map<String, dynamic>? existingLeave;
+
+  const LeaveFormPage({super.key, this.existingLeave});
+
+  @override
+  State<LeaveFormPage> createState() => _LeaveFormPageState();
+}
+
+class _LeaveFormPageState extends State<LeaveFormPage> {
+  late final TextEditingController startDateController;
+  late final TextEditingController endDateController;
+  late final TextEditingController reasonController;
+  bool isSaving = false;
+  String? errorMessage;
+
+  bool get isEditing => widget.existingLeave != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final today = _formatDate(DateTime.now());
+    startDateController = TextEditingController(
+      text: widget.existingLeave?['start_date']?.toString() ?? today,
+    );
+    endDateController = TextEditingController(
+      text: widget.existingLeave?['end_date']?.toString() ?? today,
+    );
+    reasonController = TextEditingController(
+      text: widget.existingLeave?['reason']?.toString() ?? '',
+    );
+  }
+
+  String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  Future<void> _pickDate(TextEditingController controller) async {
+    final initial = DateTime.tryParse(controller.text) ?? DateTime.now();
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100),
+    );
+    if (selected != null) controller.text = _formatDate(selected);
+  }
+
+  Future<void> _saveLeave() async {
+    if (isSaving) return;
+    final startDate = DateTime.tryParse(startDateController.text.trim());
+    final endDate = DateTime.tryParse(endDateController.text.trim());
+    if (startDate == null || endDate == null) {
+      setState(() {
+        errorMessage = startDate == null
+            ? 'Start date is required.'
+            : 'End date is required.';
+      });
+      return;
+    }
+    if (endDate.isBefore(startDate)) {
+      setState(() {
+        errorMessage = 'End date must be on or after the start date.';
+      });
+      return;
+    }
+    setState(() {
+      isSaving = true;
+      errorMessage = null;
+    });
+    final body = <String, dynamic>{
+      'start_date': _formatDate(startDate),
+      'end_date': _formatDate(endDate),
+      'reason': reasonController.text.trim(),
+    };
+    try {
+      final id = widget.existingLeave?['id'] as int?;
+      final response = id == null
+          ? await apiClient.post('/leaves/', body: body)
+          : await apiClient.patch('/leaves/$id/', body: body);
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception('Save failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isSaving = false;
+        errorMessage = 'Could not save the leave record. Please try again.';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    startDateController.dispose();
+    endDateController.dispose();
+    reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(isEditing ? 'Edit Leave' : 'Add Leave')),
+      body: ListView(
         padding: const EdgeInsets.all(16),
-        child: ListView(
-          children: [
-            const TextField(
-              decoration: InputDecoration(
-                labelText: 'Start date',
-                hintText: '2026-06-27',
-                border: OutlineInputBorder(),
-              ),
+        children: [
+          TextField(
+            controller: startDateController,
+            readOnly: true,
+            onTap: () => _pickDate(startDateController),
+            decoration: const InputDecoration(
+              labelText: 'Start date',
+              prefixIcon: Icon(Icons.calendar_today_outlined),
+              border: OutlineInputBorder(),
             ),
-            const SizedBox(height: 16),
-            const TextField(
-              decoration: InputDecoration(
-                labelText: 'End date',
-                hintText: '2026-06-30',
-                border: OutlineInputBorder(),
-              ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: endDateController,
+            readOnly: true,
+            onTap: () => _pickDate(endDateController),
+            decoration: const InputDecoration(
+              labelText: 'End date',
+              prefixIcon: Icon(Icons.event_outlined),
+              border: OutlineInputBorder(),
             ),
-            const SizedBox(height: 16),
-            const TextField(
-              maxLines: 4,
-              decoration: InputDecoration(
-                labelText: 'Leave reason / notes',
-                border: OutlineInputBorder(),
-              ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: reasonController,
+            minLines: 4,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              labelText: 'Reason (optional)',
+              alignLabelWithHint: true,
+              prefixIcon: Icon(Icons.notes_outlined),
+              border: OutlineInputBorder(),
             ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Save Leave'),
+          ),
+          const SizedBox(height: 16),
+          if (errorMessage != null) ...[
+            Text(
+              errorMessage!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
+            const SizedBox(height: 12),
           ],
-        ),
+          FilledButton.icon(
+            onPressed: isSaving ? null : _saveLeave,
+            icon: isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save_outlined),
+            label: Text(isSaving ? 'Saving...' : 'Save Leave'),
+          ),
+        ],
       ),
     );
   }
