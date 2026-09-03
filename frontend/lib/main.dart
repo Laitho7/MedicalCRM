@@ -214,29 +214,6 @@ Map<String, bool> notificationSettingsFor(String accountName, String role) {
   });
 }
 
-final List<Map<String, String>> customerEvents = [
-  {
-    'customer': 'د. أحمد محمد',
-    'customerType': 'Doctor',
-    'type': 'Birthday',
-    'title': 'Doctor birthday',
-    'date': '2026-08-12',
-    'repeatYearly': 'Yes',
-    'notifyManager': 'Yes',
-    'notes': 'Send a birthday greeting one day before.',
-  },
-  {
-    'customer': 'صيدلية الحياة',
-    'customerType': 'Pharmacy',
-    'type': 'Private Event',
-    'title': 'Pharmacy anniversary',
-    'date': '2026-09-05',
-    'repeatYearly': 'Yes',
-    'notifyManager': 'Yes',
-    'notes': 'Prepare a small appreciation gift.',
-  },
-];
-
 class MedicalCrmApp extends StatelessWidget {
   const MedicalCrmApp({super.key});
 
@@ -1201,6 +1178,30 @@ class _DoctorListPageState extends State<DoctorListPage> {
                     ),
                   );
                   break;
+                case 'today_events':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const EventSchedulePage(
+                        title: 'Today Events',
+                        endpoint: '/events/today/',
+                        emptyMessage: 'No events today',
+                      ),
+                    ),
+                  );
+                  break;
+                case 'upcoming_events':
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const EventSchedulePage(
+                        title: 'Upcoming Events',
+                        endpoint: '/events/upcoming/',
+                        emptyMessage: 'No events in the next 30 days',
+                      ),
+                    ),
+                  );
+                  break;
                 case 'logout':
                   confirmLogout(context);
                   break;
@@ -1244,6 +1245,22 @@ class _DoctorListPageState extends State<DoctorListPage> {
                 child: ListTile(
                   leading: Icon(Icons.card_giftcard_outlined),
                   title: Text('Gift Reminders'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'today_events',
+                child: ListTile(
+                  leading: Icon(Icons.today_outlined),
+                  title: Text('Today Events'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'upcoming_events',
+                child: ListTile(
+                  leading: Icon(Icons.upcoming_outlined),
+                  title: Text('Upcoming Events'),
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
@@ -1538,6 +1555,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                 context,
                 MaterialPageRoute(
                   builder: (_) => CustomerEventsPage(
+                    pharmacyId: widget.pharmacyId,
                     customerName: widget.pharmacistName,
                     customerType: 'Pharmacy',
                   ),
@@ -1770,6 +1788,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                 context,
                 MaterialPageRoute(
                   builder: (_) => CustomerEventsPage(
+                    doctorId: widget.doctorId,
                     customerName: widget.doctorName,
                     customerType: 'Doctor',
                   ),
@@ -1843,47 +1862,70 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
 }
 
 class CustomerEventsPage extends StatefulWidget {
+  final int? doctorId;
+  final int? pharmacyId;
   final String customerName;
   final String customerType;
 
   const CustomerEventsPage({
     super.key,
+    this.doctorId,
+    this.pharmacyId,
     required this.customerName,
     required this.customerType,
-  });
+  }) : assert((doctorId == null) != (pharmacyId == null));
 
   @override
   State<CustomerEventsPage> createState() => _CustomerEventsPageState();
 }
 
 class _CustomerEventsPageState extends State<CustomerEventsPage> {
-  List<Map<String, String>> get events => customerEvents
-      .where((event) => event['customer'] == widget.customerName)
-      .toList();
+  late Future<List<Map<String, dynamic>>> _events;
+
+  @override
+  void initState() {
+    super.initState();
+    _events = _loadEvents();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadEvents() async {
+    final path = widget.doctorId != null
+        ? '/events/?doctor_id=${widget.doctorId}'
+        : '/events/?pharmacy_id=${widget.pharmacyId}';
+    final response = await apiClient.get(path);
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load events: ${response.statusCode}');
+    }
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  void _refresh() => setState(() => _events = _loadEvents());
 
   Future<void> _addEvent() async {
-    final result = await Navigator.push<Map<String, String>>(
+    final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => CustomerEventFormPage(
+          doctorId: widget.doctorId,
+          pharmacyId: widget.pharmacyId,
           customerName: widget.customerName,
           customerType: widget.customerType,
         ),
       ),
     );
 
-    if (result == null || !mounted) return;
-    setState(() => customerEvents.add(result));
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Customer event saved')));
+    if (saved == true && mounted) _refresh();
   }
 
-  Future<void> _editEvent(Map<String, String> event) async {
-    final result = await Navigator.push<Map<String, String>>(
+  Future<void> _editEvent(Map<String, dynamic> event) async {
+    final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => CustomerEventFormPage(
+          doctorId: widget.doctorId,
+          pharmacyId: widget.pharmacyId,
           customerName: widget.customerName,
           customerType: widget.customerType,
           existingEvent: event,
@@ -1891,14 +1933,10 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
       ),
     );
 
-    if (result == null || !mounted) return;
-    final index = customerEvents.indexOf(event);
-    if (index != -1) {
-      setState(() => customerEvents[index] = result);
-    }
+    if (saved == true && mounted) _refresh();
   }
 
-  Future<void> _deleteEvent(Map<String, String> event) async {
+  Future<void> _deleteEvent(Map<String, dynamic> event) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1917,15 +1955,29 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
       ),
     );
 
-    if (confirmed == true && mounted) {
-      setState(() => customerEvents.remove(event));
+    if (confirmed != true || !mounted) return;
+    final id = event['id'] as int?;
+    if (id == null) return;
+    try {
+      final response = await apiClient.delete('/events/$id/');
+      if (response.statusCode != 204) {
+        throw Exception('Delete failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      _refresh();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Event deleted')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete the event.')),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final customerEventsList = events;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Birthdays & Private Events'),
@@ -1937,8 +1989,18 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
           ),
         ],
       ),
-      body: customerEventsList.isEmpty
-          ? Center(
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _events,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return _EventLoadError(onRetry: _refresh);
+          }
+          final events = snapshot.data ?? [];
+          if (events.isEmpty) {
+            return Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Column(
@@ -1949,7 +2011,6 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
                     Text(
                       'No events added for ${widget.customerName}',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 18),
                     ),
                     const SizedBox(height: 16),
                     FilledButton.icon(
@@ -1960,74 +2021,47 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
                   ],
                 ),
               ),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(16),
-              itemCount: customerEventsList.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final event = customerEventsList[index];
-                return Card(
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      child: Icon(
-                        event['type'] == 'Birthday'
-                            ? Icons.cake_outlined
-                            : Icons.event_outlined,
-                      ),
-                    ),
-                    title: Text(event['title'] ?? 'Customer Event'),
-                    subtitle: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('${event['type']} • ${event['date']}'),
-                          Text(
-                            'Repeats yearly: ${event['repeatYearly']} • Manager notified: ${event['notifyManager']}',
-                          ),
-                          if ((event['notes'] ?? '').isNotEmpty)
-                            Text(event['notes']!),
-                        ],
-                      ),
-                    ),
-                    isThreeLine: true,
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (value) {
-                        if (value == 'edit') _editEvent(event);
-                        if (value == 'delete') _deleteEvent(event);
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'edit', child: Text('Edit')),
-                        PopupMenuItem(value: 'delete', child: Text('Delete')),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-      floatingActionButton: customerEventsList.isEmpty
-          ? null
-          : FloatingActionButton.extended(
-              onPressed: _addEvent,
-              icon: const Icon(Icons.add),
-              label: const Text('Add Event'),
-            ),
+            );
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: events.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, index) {
+              final event = events[index];
+              return _CustomerEventCard(
+                event: event,
+                onEdit: () => _editEvent(event),
+                onDelete: () => _deleteEvent(event),
+              );
+            },
+          );
+        },
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addEvent,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Event'),
+      ),
     );
   }
 }
 
 class CustomerEventFormPage extends StatefulWidget {
+  final int? doctorId;
+  final int? pharmacyId;
   final String customerName;
   final String customerType;
-  final Map<String, String>? existingEvent;
+  final Map<String, dynamic>? existingEvent;
 
   const CustomerEventFormPage({
     super.key,
+    this.doctorId,
+    this.pharmacyId,
     required this.customerName,
     required this.customerType,
     this.existingEvent,
-  });
+  }) : assert((doctorId == null) != (pharmacyId == null));
 
   @override
   State<CustomerEventFormPage> createState() => _CustomerEventFormPageState();
@@ -2040,7 +2074,8 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
   late String eventType;
   late DateTime selectedDate;
   late bool repeatYearly;
-  late bool notifyManager;
+  bool isSaving = false;
+  String? errorMessage;
 
   @override
   void initState() {
@@ -2048,10 +2083,11 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
     final event = widget.existingEvent;
     titleController = TextEditingController(text: event?['title'] ?? '');
     notesController = TextEditingController(text: event?['notes'] ?? '');
-    eventType = event?['type'] ?? 'Birthday';
-    selectedDate = DateTime.tryParse(event?['date'] ?? '') ?? DateTime.now();
-    repeatYearly = event?['repeatYearly'] != 'No';
-    notifyManager = event?['notifyManager'] != 'No';
+    eventType = event?['event_type']?.toString() ?? 'birthday';
+    selectedDate =
+        DateTime.tryParse(event?['event_date']?.toString() ?? '') ??
+        DateTime.now();
+    repeatYearly = event?['repeats_annually'] as bool? ?? true;
   }
 
   @override
@@ -2071,24 +2107,45 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
     final date = await showDatePicker(
       context: context,
       initialDate: selectedDate,
-      firstDate: DateTime(1950),
+      firstDate: DateTime(1900),
       lastDate: DateTime(2100),
     );
     if (date != null) setState(() => selectedDate = date);
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (!formKey.currentState!.validate()) return;
-    Navigator.pop(context, <String, String>{
-      'customer': widget.customerName,
-      'customerType': widget.customerType,
-      'type': eventType,
-      'title': titleController.text.trim(),
-      'date': _formatDate(selectedDate),
-      'repeatYearly': repeatYearly ? 'Yes' : 'No',
-      'notifyManager': notifyManager ? 'Yes' : 'No',
-      'notes': notesController.text.trim(),
+    setState(() {
+      isSaving = true;
+      errorMessage = null;
     });
+    final body = <String, dynamic>{
+      if (widget.doctorId != null) 'doctor': widget.doctorId,
+      if (widget.pharmacyId != null) 'pharmacy': widget.pharmacyId,
+      'event_type': eventType,
+      'title': titleController.text.trim(),
+      'event_date': _formatDate(selectedDate),
+      'repeats_annually': repeatYearly,
+      'notify_manager': true,
+      'notes': notesController.text.trim(),
+    };
+    try {
+      final id = widget.existingEvent?['id'] as int?;
+      final response = id == null
+          ? await apiClient.post('/events/', body: body)
+          : await apiClient.patch('/events/$id/', body: body);
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception('Save failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isSaving = false;
+        errorMessage = 'Could not save the event. Please try again.';
+      });
+    }
   }
 
   @override
@@ -2116,12 +2173,11 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
                 border: OutlineInputBorder(),
               ),
               items: const [
-                DropdownMenuItem(value: 'Birthday', child: Text('Birthday')),
+                DropdownMenuItem(value: 'birthday', child: Text('Birthday')),
                 DropdownMenuItem(
-                  value: 'Private Event',
+                  value: 'private_event',
                   child: Text('Private Event'),
                 ),
-                DropdownMenuItem(value: 'Other', child: Text('Other')),
               ],
               onChanged: (value) => setState(() => eventType = value!),
             ),
@@ -2157,15 +2213,6 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
               value: repeatYearly,
               onChanged: (value) => setState(() => repeatYearly = value),
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Notify the representative’s manager'),
-              subtitle: const Text(
-                'The manager receives the same important reminder',
-              ),
-              value: notifyManager,
-              onChanged: (value) => setState(() => notifyManager = value),
-            ),
             const SizedBox(height: 8),
             TextFormField(
               controller: notesController,
@@ -2177,13 +2224,223 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
               ),
             ),
             const SizedBox(height: 24),
+            if (errorMessage != null) ...[
+              Text(
+                errorMessage!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              const SizedBox(height: 12),
+            ],
             FilledButton.icon(
-              onPressed: _save,
-              icon: const Icon(Icons.save_outlined),
-              label: Text(editing ? 'Save Changes' : 'Save Event'),
+              onPressed: isSaving ? null : _save,
+              icon: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(
+                isSaving
+                    ? 'Saving...'
+                    : editing
+                    ? 'Save Changes'
+                    : 'Save Event',
+              ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CustomerEventCard extends StatelessWidget {
+  final Map<String, dynamic> event;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  const _CustomerEventCard({
+    required this.event,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final notes = event['notes']?.toString().trim() ?? '';
+    final repeats = event['repeats_annually'] == true;
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(
+          child: Icon(
+            event['event_type'] == 'birthday'
+                ? Icons.cake_outlined
+                : Icons.event_outlined,
+          ),
+        ),
+        title: Text(event['title']?.toString() ?? 'Customer Event'),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${event['event_type_display'] ?? '-'} • ${event['event_date'] ?? '-'}',
+              ),
+              Text(repeats ? 'Repeats yearly' : 'Does not repeat'),
+              if (notes.isNotEmpty) Text(notes),
+            ],
+          ),
+        ),
+        trailing: PopupMenuButton<String>(
+          onSelected: (value) {
+            if (value == 'edit') onEdit();
+            if (value == 'delete') onDelete();
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'edit', child: Text('Edit')),
+            PopupMenuItem(value: 'delete', child: Text('Delete')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EventLoadError extends StatelessWidget {
+  final VoidCallback onRetry;
+
+  const _EventLoadError({required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('Could not load events.'),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
+    );
+  }
+}
+
+class EventSchedulePage extends StatefulWidget {
+  final String title;
+  final String endpoint;
+  final String emptyMessage;
+
+  const EventSchedulePage({
+    super.key,
+    required this.title,
+    required this.endpoint,
+    required this.emptyMessage,
+  });
+
+  @override
+  State<EventSchedulePage> createState() => _EventSchedulePageState();
+}
+
+class _EventSchedulePageState extends State<EventSchedulePage> {
+  late Future<List<Map<String, dynamic>>> _events;
+
+  @override
+  void initState() {
+    super.initState();
+    _events = _loadEvents();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadEvents() async {
+    final response = await apiClient.get(widget.endpoint);
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load events: ${response.statusCode}');
+    }
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  void _refresh() => setState(() => _events = _loadEvents());
+
+  String _annualDate(dynamic value) {
+    final date = DateTime.tryParse(value?.toString() ?? '');
+    if (date == null) return 'Annual';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return 'Annual • ${months[date.month - 1]} ${date.day}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _events,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return _EventLoadError(onRetry: _refresh);
+          final events = snapshot.data ?? [];
+          if (events.isEmpty) return Center(child: Text(widget.emptyMessage));
+          return RefreshIndicator(
+            onRefresh: () async => _refresh(),
+            child: ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: events.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final event = events[index];
+                final repeats = event['repeats_annually'] == true;
+                final notes = event['notes']?.toString().trim() ?? '';
+                final customerType = event['customer_type']?.toString() ?? '';
+                final customerTypeLabel = customerType.isEmpty
+                    ? 'Customer'
+                    : '${customerType[0].toUpperCase()}${customerType.substring(1)}';
+                return Card(
+                  child: ListTile(
+                    leading: Icon(
+                      event['event_type'] == 'birthday'
+                          ? Icons.cake_outlined
+                          : Icons.event_outlined,
+                    ),
+                    title: Text(event['title']?.toString() ?? '-'),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${event['customer_name'] ?? '-'} • $customerTypeLabel',
+                        ),
+                        Text(event['event_type_display']?.toString() ?? '-'),
+                        Text(
+                          repeats
+                              ? _annualDate(event['event_date'])
+                              : event['event_date']?.toString() ?? '-',
+                        ),
+                        if (notes.isNotEmpty) Text(notes),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        },
       ),
     );
   }
