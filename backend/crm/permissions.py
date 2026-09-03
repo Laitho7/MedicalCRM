@@ -16,6 +16,20 @@ def get_user_role(user):
     return None
 
 
+def scope_notification_queryset(queryset, user):
+    role = get_user_role(user)
+
+    if role in ["general_manager", "manager"]:
+        if not hasattr(user, "manager_profile"):
+            return queryset.none()
+        return queryset.filter(manager=user.manager_profile)
+
+    if role == "representative":
+        return queryset.filter(representative__user=user)
+
+    return queryset.none()
+
+
 class IsGeneralManager(BasePermission):
     message = "Only the general manager can perform this action."
 
@@ -317,11 +331,11 @@ class NotificationAccessPermission(BasePermission):
     def has_object_permission(self, request, view, obj):
         role = get_user_role(request.user)
 
-        if role == "general_manager":
-            return True
-
-        if role == "manager":
-            return obj.manager_id == request.user.manager_profile.id
+        if role in ["general_manager", "manager"]:
+            return (
+                hasattr(request.user, "manager_profile")
+                and obj.manager_id == request.user.manager_profile.id
+            )
 
         if role == "representative":
             return (

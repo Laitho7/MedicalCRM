@@ -35,6 +35,7 @@ from .permissions import (
     RepresentativeLeaveAccessPermission,
     VisitReportAccessPermission,
     get_user_role,
+    scope_notification_queryset,
 )
 from .serializers import (
     AreaSerializer,
@@ -1140,7 +1141,6 @@ class NotificationListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        role = get_user_role(user)
 
         queryset = Notification.objects.select_related(
             "representative",
@@ -1168,20 +1168,7 @@ class NotificationListView(generics.ListAPIView):
                 notification_type=notification_type,
             )
 
-        if role == "general_manager":
-            return queryset
-
-        if role == "manager":
-            return queryset.filter(
-                manager=user.manager_profile,
-            )
-
-        if role == "representative":
-            return queryset.filter(
-                representative__user=user,
-            )
-
-        return queryset.none()
+        return scope_notification_queryset(queryset, user)
 
 class NotificationDetailView(
     generics.RetrieveUpdateAPIView
@@ -1198,7 +1185,6 @@ class NotificationDetailView(
 
     def get_queryset(self):
         user = self.request.user
-        role = get_user_role(user)
 
         queryset = Notification.objects.select_related(
             "representative",
@@ -1207,20 +1193,7 @@ class NotificationDetailView(
             "manager__user",
         )
 
-        if role == "general_manager":
-            return queryset
-
-        if role == "manager":
-            return queryset.filter(
-                manager=user.manager_profile,
-            )
-
-        if role == "representative":
-            return queryset.filter(
-                representative__user=user,
-            )
-
-        return queryset.none()
+        return scope_notification_queryset(queryset, user)
 
 class NotificationMarkReadView(APIView):
     permission_classes = [NotificationAccessPermission]
@@ -1235,33 +1208,18 @@ class NotificationMarkReadView(APIView):
             "manager__user",
         )
 
-        if role == "general_manager":
-            notification = get_object_or_404(
-                queryset,
-                pk=pk,
-            )
-
-        elif role == "manager":
-            notification = get_object_or_404(
-                queryset,
-                pk=pk,
-                manager=request.user.manager_profile,
-            )
-
-        elif role == "representative":
-            notification = get_object_or_404(
-                queryset,
-                pk=pk,
-                representative__user=request.user,
-            )
-
-        else:
+        if role not in ["general_manager", "manager", "representative"]:
             return Response(
                 {
                     "detail": "Permission denied.",
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        notification = get_object_or_404(
+            scope_notification_queryset(queryset, request.user),
+            pk=pk,
+        )
 
         self.check_object_permissions(
             request,
@@ -1294,26 +1252,15 @@ class NotificationMarkAllReadView(APIView):
             is_read=False,
         )
 
-        if role == "general_manager":
-            pass
-
-        elif role == "manager":
-            queryset = queryset.filter(
-                manager=request.user.manager_profile,
-            )
-
-        elif role == "representative":
-            queryset = queryset.filter(
-                representative__user=request.user,
-            )
-
-        else:
+        if role not in ["general_manager", "manager", "representative"]:
             return Response(
                 {
                     "detail": "Permission denied.",
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        queryset = scope_notification_queryset(queryset, request.user)
 
         updated_count = queryset.update(
             is_read=True,
@@ -1337,25 +1284,14 @@ class NotificationUnreadCountView(APIView):
             is_read=False,
         )
 
-        if role == "general_manager":
-            pass
-
-        elif role == "manager":
-            queryset = queryset.filter(
-                manager=request.user.manager_profile,
-            )
-
-        elif role == "representative":
-            queryset = queryset.filter(
-                representative__user=request.user,
-            )
-
-        else:
+        if role not in ["general_manager", "manager", "representative"]:
             return Response(
                 {
                     "unread_count": 0,
                 }
             )
+
+        queryset = scope_notification_queryset(queryset, request.user)
 
         return Response(
             {

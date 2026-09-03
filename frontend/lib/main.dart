@@ -199,21 +199,6 @@ Future<void> confirmLogout(BuildContext context) async {
   );
 }
 
-final Map<String, Map<String, bool>> notificationPreferences = {};
-
-Map<String, bool> notificationSettingsFor(String accountName, String role) {
-  return notificationPreferences.putIfAbsent(accountName, () {
-    return {
-      'Gifts': true,
-      'Recurring Gifts': true,
-      'Birthdays': true,
-      'Events': true,
-      'Reports': true,
-      'Leaves': role != 'representative',
-    };
-  });
-}
-
 class MedicalCrmApp extends StatelessWidget {
   const MedicalCrmApp({super.key});
 
@@ -474,116 +459,66 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
-class NotificationSettingsPage extends StatefulWidget {
+class NotificationButton extends StatefulWidget {
   final String role;
   final String signedInName;
 
-  const NotificationSettingsPage({
+  const NotificationButton({
     super.key,
     required this.role,
     required this.signedInName,
   });
 
   @override
-  State<NotificationSettingsPage> createState() =>
-      _NotificationSettingsPageState();
+  State<NotificationButton> createState() => _NotificationButtonState();
 }
 
-class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
-  late Map<String, bool> settings;
-
-  bool get isRepresentative => widget.role == 'representative';
+class _NotificationButtonState extends State<NotificationButton> {
+  int? unreadCount;
 
   @override
   void initState() {
     super.initState();
-    settings = notificationSettingsFor(widget.signedInName, widget.role);
+    _loadUnreadCount();
   }
 
-  String _descriptionFor(String type) {
-    switch (type) {
-      case 'Gifts':
-        return 'One-time gift reminders and overdue gifts.';
-      case 'Recurring Gifts':
-        return 'Weekly, monthly, and every-three-month gift reminders.';
-      case 'Birthdays':
-        return 'Customer birthday reminders.';
-      case 'Events':
-        return 'Private and important customer events.';
-      case 'Reports':
-        return isRepresentative
-            ? 'Important report-related notifications.'
-            : 'Important reports submitted by your representatives.';
-      case 'Leaves':
-        return 'Representative leave notifications.';
-      default:
-        return '';
-    }
-  }
-
-  IconData _iconFor(String type) {
-    switch (type) {
-      case 'Gifts':
-        return Icons.card_giftcard_outlined;
-      case 'Recurring Gifts':
-        return Icons.autorenew;
-      case 'Birthdays':
-        return Icons.cake_outlined;
-      case 'Events':
-        return Icons.event_note_outlined;
-      case 'Reports':
-        return Icons.description_outlined;
-      case 'Leaves':
-        return Icons.beach_access_outlined;
-      default:
-        return Icons.notifications_outlined;
+  Future<void> _loadUnreadCount() async {
+    try {
+      final response = await apiClient.get('/notifications/unread-count/');
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map || decoded['unread_count'] is! num) {
+        throw const FormatException('Invalid unread count');
+      }
+      if (mounted) {
+        setState(() => unreadCount = (decoded['unread_count'] as num).toInt());
+      }
+    } catch (_) {
+      if (mounted) setState(() => unreadCount = null);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final visibleTypes = settings.keys
-        .where((type) => !isRepresentative || type != 'Leaves')
-        .toList();
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Notification Settings')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.tune),
-              title: Text(widget.signedInName),
-              subtitle: Text(
-                isRepresentative
-                    ? 'Choose the reminders you receive.'
-                    : 'Choose the team notifications you receive.',
-              ),
+    final count = unreadCount;
+    final icon = const Icon(Icons.notifications_outlined);
+    return IconButton(
+      tooltip: 'Notifications',
+      onPressed: () async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => NotificationCenterPage(
+              role: widget.role,
+              signedInName: widget.signedInName,
             ),
           ),
-          const SizedBox(height: 10),
-          ...visibleTypes.map(
-            (type) => SwitchListTile(
-              secondary: Icon(_iconFor(type)),
-              title: Text(type),
-              subtitle: Text(_descriptionFor(type)),
-              value: settings[type] ?? true,
-              onChanged: (value) {
-                setState(() {
-                  settings[type] = value;
-                });
-              },
-            ),
-          ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.check),
-            label: const Text('Done'),
-          ),
-        ],
-      ),
+        );
+        if (mounted) _loadUnreadCount();
+      },
+      icon: count != null && count > 0
+          ? Badge(label: Text(count > 99 ? '99+' : '$count'), child: icon)
+          : icon,
     );
   }
 }
@@ -604,184 +539,214 @@ class NotificationCenterPage extends StatefulWidget {
 
 class _NotificationCenterPageState extends State<NotificationCenterPage> {
   String selectedFilter = 'All';
+  late Future<List<Map<String, dynamic>>> _notifications;
+  int? unreadCount;
+  bool isMarkingAllRead = false;
 
-  final List<Map<String, dynamic>> notifications = [
-    {
-      'title': 'Birthday Tomorrow',
-      'message': "Dr. Ahmad's birthday is tomorrow.",
-      'type': 'Birthdays',
-      'representative': 'Ahmad Ali',
-      'time': '10 minutes ago',
-      'read': false,
-      'important': true,
-    },
-    {
-      'title': 'Recurring Gift Due',
-      'message': 'The monthly gift for Al Noor Pharmacy is due today.',
-      'type': 'Recurring Gifts',
-      'representative': 'Ahmad Ali',
-      'time': '35 minutes ago',
-      'read': false,
-      'important': true,
-    },
-    {
-      'title': 'Private Customer Event',
-      'message': 'Dr. Hiba has a private customer event in two days.',
-      'type': 'Events',
-      'representative': 'Omar Hassan',
-      'time': '1 hour ago',
-      'read': false,
-      'important': true,
-    },
-    {
-      'title': 'Gift Overdue',
-      'message': 'A recurring gift assigned to Khaled Mahmoud is overdue.',
-      'type': 'Gifts',
-      'representative': 'Khaled Mahmoud',
-      'time': 'Yesterday',
-      'read': false,
-      'important': true,
-    },
-    {
-      'title': 'Visit Report Submitted',
-      'message': 'Khaled Mahmoud submitted a report for Dr. Rana.',
-      'type': 'Reports',
-      'representative': 'Khaled Mahmoud',
-      'time': 'Yesterday',
-      'read': true,
-      'important': false,
-    },
-    {
-      'title': 'Representative Leave',
-      'message': 'Omar Hassan added leave from 14 Aug to 16 Aug.',
-      'type': 'Leaves',
-      'representative': 'Omar Hassan',
-      'time': 'Yesterday',
-      'read': false,
-      'important': true,
-    },
-  ];
+  static const Map<String, String?> _filterValues = {
+    'All': null,
+    'Unread': 'unread',
+    'Gifts': 'gift',
+    'Recurring Gifts': 'recurring_gift',
+    'Birthdays': 'birthday',
+    'Private Events': 'private_event',
+    'Reports': 'report',
+    'Leaves': 'leave',
+    'Other': 'other',
+  };
 
-  bool get isGeneralManager => widget.role == 'general_manager';
-  bool get isManager => widget.role == 'manager';
-
-  Map<String, bool> get settings =>
-      notificationSettingsFor(widget.signedInName, widget.role);
-
-  bool _isTypeEnabled(String type) {
-    if (widget.role == 'representative' && type == 'Leaves') {
-      return false;
-    }
-    return settings[type] ?? true;
+  @override
+  void initState() {
+    super.initState();
+    _notifications = _loadNotifications();
+    _loadUnreadCount();
   }
 
-  List<String> get visibleRepresentatives {
-    if (widget.role == 'representative') {
-      return [widget.signedInName];
+  Future<List<Map<String, dynamic>>> _loadNotifications() async {
+    final filter = _filterValues[selectedFilter];
+    final path = filter == null
+        ? '/notifications/'
+        : filter == 'unread'
+        ? '/notifications/?is_read=false'
+        : '/notifications/?type=$filter';
+    final response = await apiClient.get(path);
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load notifications: ${response.statusCode}');
     }
-    if (isGeneralManager) {
-      return const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
-    }
-    if (widget.signedInName == 'Manager Lina') {
-      return const ['Khaled Mahmoud'];
-    }
-    return const ['Ahmad Ali', 'Omar Hassan'];
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) throw const FormatException('Expected a list');
+    return decoded
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
   }
 
-  List<Map<String, dynamic>> get visibleNotifications {
-    return notifications.where((notification) {
-      final belongsToVisibleTeam = visibleRepresentatives.contains(
-        notification['representative'],
-      );
-      final type = notification['type'] as String;
-      final matchesFilter =
-          selectedFilter == 'All' ||
-          (selectedFilter == 'Unread' && notification['read'] == false) ||
-          type == selectedFilter;
-      return belongsToVisibleTeam && _isTypeEnabled(type) && matchesFilter;
-    }).toList();
+  Future<void> _loadUnreadCount() async {
+    try {
+      final response = await apiClient.get('/notifications/unread-count/');
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map || decoded['unread_count'] is! num) {
+        throw const FormatException('Invalid unread count');
+      }
+      if (mounted) {
+        setState(() => unreadCount = (decoded['unread_count'] as num).toInt());
+      }
+    } catch (_) {
+      if (mounted) setState(() => unreadCount = null);
+    }
   }
 
-  int get unreadCount => notifications.where((notification) {
-    return visibleRepresentatives.contains(notification['representative']) &&
-        _isTypeEnabled(notification['type'] as String) &&
-        notification['read'] == false;
-  }).length;
+  Future<void> _refresh() async {
+    final future = _loadNotifications();
+    setState(() => _notifications = future);
+    await Future.wait<void>([future.then<void>((_) {}), _loadUnreadCount()]);
+  }
 
   IconData _iconForType(String type) {
     switch (type) {
-      case 'Gifts':
+      case 'gift':
         return Icons.card_giftcard_outlined;
-      case 'Recurring Gifts':
+      case 'recurring_gift':
         return Icons.autorenew;
-      case 'Birthdays':
+      case 'birthday':
         return Icons.cake_outlined;
-      case 'Events':
+      case 'private_event':
         return Icons.event_note_outlined;
-      case 'Reports':
+      case 'report':
         return Icons.description_outlined;
-      case 'Leaves':
+      case 'leave':
         return Icons.beach_access_outlined;
       default:
         return Icons.notifications_outlined;
     }
   }
 
-  void _markAllAsRead() {
-    setState(() {
-      for (final notification in notifications) {
-        if (visibleRepresentatives.contains(notification['representative'])) {
-          notification['read'] = true;
-        }
+  String _formatCreatedAt(dynamic value) {
+    final raw = value?.toString() ?? '';
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    final local = parsed.toLocal();
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '${local.year}-$month-$day $hour:$minute';
+  }
+
+  Future<void> _markAllAsRead() async {
+    if (isMarkingAllRead || unreadCount == 0) return;
+    setState(() => isMarkingAllRead = true);
+    try {
+      final response = await apiClient.patch('/notifications/mark-all-read/');
+      if (response.statusCode != 200) throw Exception();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not mark notifications as read.')),
+      );
+      setState(() => isMarkingAllRead = false);
+      return;
+    }
+
+    if (!mounted) return;
+    try {
+      await _refresh();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Notifications were marked as read, but could not be refreshed.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => isMarkingAllRead = false);
+    }
+  }
+
+  Future<void> _openNotification(Map<String, dynamic> notification) async {
+    if (notification['is_read'] != true) {
+      final id = notification['id'];
+      if (id is! int) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This notification cannot be opened.')),
+        );
+        return;
       }
-    });
+      late String responseBody;
+      try {
+        final response = await apiClient.patch('/notifications/$id/read/');
+        if (response.statusCode != 200) throw Exception();
+        responseBody = response.body;
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not mark notification as read.')),
+        );
+        return;
+      }
+
+      try {
+        final decoded = jsonDecode(responseBody);
+        notification = Map<String, dynamic>.from(decoded as Map);
+      } catch (_) {
+        notification = {...notification, 'is_read': true};
+      }
+      if (!mounted) return;
+      try {
+        await _refresh();
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Notification was marked as read, but could not be refreshed.',
+            ),
+          ),
+        );
+      }
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(notification['title']?.toString() ?? 'Notification'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(notification['message']?.toString() ?? ''),
+            const SizedBox(height: 12),
+            Text(
+              'Type: ${notification['notification_type_display'] ?? 'Other'}',
+            ),
+            if (notification['event_date'] != null)
+              Text('Event date: ${notification['event_date']}'),
+            Text('Created: ${_formatCreatedAt(notification['created_at'])}'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = visibleNotifications;
-    final filters = <String>[
-      'All',
-      'Unread',
-      'Gifts',
-      'Recurring Gifts',
-      'Birthdays',
-      'Events',
-      'Reports',
-      if (widget.role != 'representative') 'Leaves',
-    ];
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Notifications'),
         actions: [
-          IconButton(
-            tooltip: 'Notification settings',
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => NotificationSettingsPage(
-                    role: widget.role,
-                    signedInName: widget.signedInName,
-                  ),
-                ),
-              );
-              if (mounted) {
-                setState(() {
-                  if (selectedFilter != 'All' &&
-                      selectedFilter != 'Unread' &&
-                      !_isTypeEnabled(selectedFilter)) {
-                    selectedFilter = 'All';
-                  }
-                });
-              }
-            },
-            icon: const Icon(Icons.settings_outlined),
-          ),
           TextButton(
-            onPressed: unreadCount == 0 ? null : _markAllAsRead,
-            child: const Text('Mark all read'),
+            onPressed: unreadCount == null || unreadCount == 0
+                ? null
+                : _markAllAsRead,
+            child: Text(isMarkingAllRead ? 'Marking...' : 'Mark all read'),
           ),
         ],
       ),
@@ -793,15 +758,11 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
               child: ListTile(
                 leading: const Icon(Icons.notifications_active_outlined),
                 title: Text(
-                  '$unreadCount unread notification${unreadCount == 1 ? '' : 's'}',
+                  unreadCount == null
+                      ? 'Unread count unavailable'
+                      : '$unreadCount unread notification${unreadCount == 1 ? '' : 's'}',
                 ),
-                subtitle: Text(
-                  widget.role == 'representative'
-                      ? 'Only reminders related to your customers'
-                      : isGeneralManager
-                      ? 'Notifications from all representatives'
-                      : 'Notifications from your representatives only',
-                ),
+                subtitle: const Text('Notifications addressed to your account'),
               ),
             ),
           ),
@@ -810,16 +771,17 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
             child: ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               scrollDirection: Axis.horizontal,
-              itemCount: filters.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemCount: _filterValues.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final filter = filters[index];
+                final filter = _filterValues.keys.elementAt(index);
                 return ChoiceChip(
                   label: Text(filter),
                   selected: selectedFilter == filter,
                   onSelected: (_) {
                     setState(() {
                       selectedFilter = filter;
+                      _notifications = _loadNotifications();
                     });
                   },
                 );
@@ -827,8 +789,30 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
             ),
           ),
           Expanded(
-            child: items.isEmpty
-                ? const Center(
+            child: FutureBuilder<List<Map<String, dynamic>>>(
+              future: _notifications,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Could not load notifications.'),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: _refresh,
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                final items = snapshot.data ?? [];
+                if (items.isEmpty) {
+                  return const Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -837,14 +821,24 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
                         Text('No notifications in this category'),
                       ],
                     ),
-                  )
-                : ListView.separated(
+                  );
+                }
+                return RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView.separated(
                     padding: const EdgeInsets.all(16),
                     itemCount: items.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final notification = items[index];
-                      final isRead = notification['read'] == true;
+                      final isRead = notification['is_read'] == true;
+                      final representativeName =
+                          notification['representative_name']?.toString() ?? '';
+                      final managerName =
+                          notification['manager_name']?.toString() ?? '';
+                      final contextName = representativeName.isNotEmpty
+                          ? representativeName
+                          : managerName;
                       return Card(
                         color: isRead
                             ? null
@@ -853,14 +847,18 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
                         child: ListTile(
                           leading: CircleAvatar(
                             child: Icon(
-                              _iconForType(notification['type'] as String),
+                              _iconForType(
+                                notification['notification_type']?.toString() ??
+                                    'other',
+                              ),
                             ),
                           ),
                           title: Row(
                             children: [
                               Expanded(
                                 child: Text(
-                                  notification['title'] as String,
+                                  notification['title']?.toString() ??
+                                      'Notification',
                                   style: TextStyle(
                                     fontWeight: isRead
                                         ? FontWeight.normal
@@ -886,7 +884,7 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(notification['message'] as String),
+                                Text(notification['message']?.toString() ?? ''),
                                 const SizedBox(height: 7),
                                 Wrap(
                                   spacing: 8,
@@ -895,55 +893,42 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
                                     Chip(
                                       visualDensity: VisualDensity.compact,
                                       label: Text(
-                                        notification['type'] as String,
+                                        notification['notification_type_display']
+                                                ?.toString() ??
+                                            'Other',
                                       ),
                                     ),
-                                    if (widget.role != 'representative')
+                                    if (widget.role != 'representative' &&
+                                        contextName.isNotEmpty)
                                       Chip(
                                         visualDensity: VisualDensity.compact,
                                         avatar: const Icon(
                                           Icons.badge_outlined,
                                           size: 17,
                                         ),
-                                        label: Text(
-                                          notification['representative']
-                                              as String,
-                                        ),
+                                        label: Text(contextName),
                                       ),
                                   ],
                                 ),
-                                const SizedBox(height: 4),
+                                if (notification['event_date'] != null)
+                                  Text(
+                                    'Event date: ${notification['event_date']}',
+                                  ),
                                 Text(
-                                  notification['time'] as String,
+                                  _formatCreatedAt(notification['created_at']),
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
                             ),
                           ),
-                          onTap: () {
-                            setState(() {
-                              notification['read'] = true;
-                            });
-                            showDialog<void>(
-                              context: context,
-                              builder: (context) => AlertDialog(
-                                title: Text(notification['title'] as String),
-                                content: Text(
-                                  notification['message'] as String,
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(context),
-                                    child: const Text('Close'),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                          onTap: () => _openNotification(notification),
                         ),
                       );
                     },
                   ),
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -1120,23 +1105,9 @@ class _DoctorListPageState extends State<DoctorListPage> {
       appBar: AppBar(
         title: Text('Medical CRM • ${widget.representativeName}'),
         actions: [
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => NotificationCenterPage(
-                    role: 'representative',
-                    signedInName: widget.representativeName,
-                  ),
-                ),
-              );
-            },
-            icon: const Badge(
-              label: Text('2'),
-              child: Icon(Icons.notifications_outlined),
-            ),
+          NotificationButton(
+            role: 'representative',
+            signedInName: widget.representativeName,
           ),
           PopupMenuButton<String>(
             tooltip: 'More options',
@@ -4664,30 +4635,7 @@ class AdminDashboardPage extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Admin Dashboard'),
         actions: [
-          IconButton(
-            tooltip: 'Notifications',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => NotificationCenterPage(
-                    role: role,
-                    signedInName: signedInName,
-                  ),
-                ),
-              );
-            },
-            icon: Badge(
-              label: Text(
-                isGeneralManager
-                    ? '4'
-                    : signedInName == 'Manager Lina'
-                    ? '1'
-                    : '3',
-              ),
-              child: const Icon(Icons.notifications_outlined),
-            ),
-          ),
+          NotificationButton(role: role, signedInName: signedInName),
           IconButton(
             tooltip: 'Logout',
             onPressed: () => confirmLogout(context),
