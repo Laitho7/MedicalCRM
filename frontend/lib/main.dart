@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'core/api_client.dart';
@@ -151,8 +152,6 @@ class _AuthGateState extends State<AuthGate> {
 void main() {
   runApp(const MedicalCrmApp());
 }
-
-final List<Map<String, String>> visitDrafts = [];
 
 Future<void> confirmLogout(BuildContext context) async {
   final shouldLogout = await showDialog<bool>(
@@ -995,12 +994,35 @@ class _DoctorListPageState extends State<DoctorListPage> {
   List<Map<String, dynamic>> apiPharmacies = [];
   bool isLoadingPharmacies = true;
   String? pharmaciesError;
+  int? todayReportsCount;
+  bool isLoadingTodayReports = true;
 
   @override
   void initState() {
     super.initState();
     _loadDoctors();
     _loadPharmacies();
+    _loadTodayReportsCount();
+  }
+
+  Future<void> _loadTodayReportsCount() async {
+    if (mounted) setState(() => isLoadingTodayReports = true);
+    try {
+      final response = await apiClient.get('/dashboard/today-reports/');
+      if (response.statusCode != 200) throw Exception();
+      final data = jsonDecode(response.body) as List<dynamic>;
+      if (!mounted) return;
+      setState(() {
+        todayReportsCount = data.length;
+        isLoadingTodayReports = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        todayReportsCount = null;
+        isLoadingTodayReports = false;
+      });
+    }
   }
 
   Future<void> _loadDoctors() async {
@@ -1276,15 +1298,25 @@ class _DoctorListPageState extends State<DoctorListPage> {
                 leading: const Icon(Icons.today),
                 title: const Text('Today Reports'),
                 subtitle: const Text('Completed reports today'),
-                trailing: const Text(
-                  '5',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                ),
-                onTap: () {
-                  Navigator.push(
+                trailing: isLoadingTodayReports
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        todayReportsCount?.toString() ?? '—',
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                onTap: () async {
+                  await Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const TodayReportsPage()),
                   );
+                  _loadTodayReportsCount();
                 },
               ),
             ),
@@ -1316,8 +1348,8 @@ class _DoctorListPageState extends State<DoctorListPage> {
                   return ListTile(
                     title: Text(name),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () {
-                      Navigator.push(
+                    onTap: () async {
+                      await Navigator.push(
                         context,
                         MaterialPageRoute(
                           builder: (_) => selectedTab == 0
@@ -1331,6 +1363,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
                                 ),
                         ),
                       );
+                      _loadTodayReportsCount();
                     },
                   );
                 },
@@ -1359,11 +1392,13 @@ class PharmacistDetailsPage extends StatefulWidget {
 
 class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   late Future<Map<String, dynamic>> _pharmacyDetails;
+  late Future<List<Map<String, dynamic>>> _reports;
 
   @override
   void initState() {
     super.initState();
     _pharmacyDetails = _loadPharmacyDetails();
+    _reports = _loadReports(pharmacyId: widget.pharmacyId);
   }
 
   Future<Map<String, dynamic>> _loadPharmacyDetails() async {
@@ -1511,19 +1546,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
             label: const Text('Birthdays & Private Events'),
           ),
           const SizedBox(height: 16),
-          _InfoCard(
-            title: 'Reports',
-            children: const [
-              _ReportItem(
-                date: '2026-06-25',
-                text: 'تمت زيارة الصيدلية ومتابعة توفر المنتج.',
-              ),
-              _ReportItem(
-                date: '2026-06-18',
-                text: 'تم تسليم مواد تعريفية للصيدلية.',
-              ),
-            ],
-          ),
+          _ReportsCard(title: 'Reports', reports: _reports),
           const SizedBox(height: 16),
           _InfoCard(
             title: 'Gifts',
@@ -1534,15 +1557,24 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      AddVisitReportPage(doctorName: widget.pharmacistName),
-                ),
-              );
-            },
+            onPressed: widget.pharmacyId == null
+                ? null
+                : () async {
+                    final submitted = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AddVisitReportPage(
+                          pharmacyId: widget.pharmacyId,
+                          customerName: widget.pharmacistName,
+                        ),
+                      ),
+                    );
+                    if (submitted == true && mounted) {
+                      setState(() {
+                        _reports = _loadReports(pharmacyId: widget.pharmacyId);
+                      });
+                    }
+                  },
             icon: const Icon(Icons.add),
             label: const Text('Add Report'),
           ),
@@ -1566,18 +1598,33 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   }
 }
 
-class DoctorDetailsPage extends StatelessWidget {
+class DoctorDetailsPage extends StatefulWidget {
   final int? doctorId;
   final String doctorName;
 
   const DoctorDetailsPage({super.key, this.doctorId, required this.doctorName});
 
+  @override
+  State<DoctorDetailsPage> createState() => _DoctorDetailsPageState();
+}
+
+class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
+  late Future<Map<String, dynamic>> _doctorDetails;
+  late Future<List<Map<String, dynamic>>> _reports;
+
+  @override
+  void initState() {
+    super.initState();
+    _doctorDetails = _loadDoctorDetails();
+    _reports = _loadReports(doctorId: widget.doctorId);
+  }
+
   Future<Map<String, dynamic>> _loadDoctorDetails() async {
-    if (doctorId == null) {
+    if (widget.doctorId == null) {
       throw Exception('Doctor ID is missing.');
     }
 
-    final response = await apiClient.get('/doctors/$doctorId/');
+    final response = await apiClient.get('/doctors/${widget.doctorId}/');
 
     if (response.statusCode != 200) {
       throw Exception('Failed to load doctor: ${response.statusCode}');
@@ -1591,12 +1638,12 @@ class DoctorDetailsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(doctorName)),
+      appBar: AppBar(title: Text(widget.doctorName)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           FutureBuilder<Map<String, dynamic>>(
-            future: _loadDoctorDetails(),
+            future: _doctorDetails,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Card(
@@ -1681,8 +1728,8 @@ class DoctorDetailsPage extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => EditDoctorInfoPage(
-                    doctorId: doctorId,
-                    doctorName: doctorName,
+                    doctorId: widget.doctorId,
+                    doctorName: widget.doctorName,
                   ),
                 ),
               );
@@ -1692,8 +1739,8 @@ class DoctorDetailsPage extends StatelessWidget {
                   context,
                   MaterialPageRoute(
                     builder: (_) => DoctorDetailsPage(
-                      doctorId: doctorId,
-                      doctorName: doctorName,
+                      doctorId: widget.doctorId,
+                      doctorName: widget.doctorName,
                     ),
                   ),
                 );
@@ -1709,7 +1756,7 @@ class DoctorDetailsPage extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => CustomerEventsPage(
-                    customerName: doctorName,
+                    customerName: widget.doctorName,
                     customerType: 'Doctor',
                   ),
                 ),
@@ -1719,16 +1766,7 @@ class DoctorDetailsPage extends StatelessWidget {
             label: const Text('Birthdays & Private Events'),
           ),
           const SizedBox(height: 16),
-          _InfoCard(
-            title: 'Visit Reports',
-            children: const [
-              _ReportItem(
-                date: '2026-06-25',
-                text: 'زيارة ممتازة، الطبيب مهتم بالمنتج.',
-              ),
-              _ReportItem(date: '2026-06-18', text: 'تمت المتابعة وطلب عينات.'),
-            ],
-          ),
+          _ReportsCard(title: 'Visit Reports', reports: _reports),
           const SizedBox(height: 16),
           _InfoCard(
             title: 'Gifts',
@@ -1739,14 +1777,24 @@ class DoctorDetailsPage extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AddVisitReportPage(doctorName: doctorName),
-                ),
-              );
-            },
+            onPressed: widget.doctorId == null
+                ? null
+                : () async {
+                    final submitted = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AddVisitReportPage(
+                          doctorId: widget.doctorId,
+                          customerName: widget.doctorName,
+                        ),
+                      ),
+                    );
+                    if (submitted == true && mounted) {
+                      setState(() {
+                        _reports = _loadReports(doctorId: widget.doctorId);
+                      });
+                    }
+                  },
             icon: const Icon(Icons.add),
             label: const Text('Add Visit Report'),
           ),
@@ -1756,7 +1804,7 @@ class DoctorDetailsPage extends StatelessWidget {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => AddGiftPage(doctorName: doctorName),
+                  builder: (_) => AddGiftPage(doctorName: widget.doctorName),
                 ),
               );
             },
@@ -2165,11 +2213,81 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
+Future<List<Map<String, dynamic>>> _loadReports({
+  int? doctorId,
+  int? pharmacyId,
+}) async {
+  if (doctorId == null && pharmacyId == null) return [];
+  final path = doctorId != null
+      ? '/reports/?doctor_id=$doctorId'
+      : '/reports/?pharmacy_id=$pharmacyId';
+  final response = await apiClient.get(path);
+  if (response.statusCode != 200) {
+    throw Exception('Failed to load reports: ${response.statusCode}');
+  }
+  final decoded = jsonDecode(response.body) as List<dynamic>;
+  return decoded
+      .map((item) => Map<String, dynamic>.from(item as Map))
+      .where((report) => report['is_draft'] == false)
+      .toList();
+}
+
+class _ReportsCard extends StatelessWidget {
+  final String title;
+  final Future<List<Map<String, dynamic>>> reports;
+
+  const _ReportsCard({required this.title, required this.reports});
+
+  @override
+  Widget build(BuildContext context) {
+    return _InfoCard(
+      title: title,
+      children: [
+        FutureBuilder<List<Map<String, dynamic>>>(
+          future: reports,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snapshot.hasError) {
+              return Text(
+                'Could not load reports.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              );
+            }
+            final items = snapshot.data ?? [];
+            if (items.isEmpty) return const Text('No completed reports yet.');
+            return Column(
+              children: items
+                  .map(
+                    (report) => _ReportItem(
+                      customerName: report['customer_name']?.toString(),
+                      date: report['visit_date']?.toString() ?? '-',
+                      text: report['report']?.toString() ?? '',
+                    ),
+                  )
+                  .toList(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
 class _ReportItem extends StatelessWidget {
+  final String? customerName;
   final String date;
   final String text;
 
-  const _ReportItem({required this.date, required this.text});
+  const _ReportItem({
+    this.customerName,
+    required this.date,
+    required this.text,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2185,7 +2303,11 @@ class _ReportItem extends StatelessWidget {
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => ReportDetailsPage(date: date, reportText: text),
+            builder: (_) => ReportDetailsPage(
+              customerName: customerName,
+              date: date,
+              reportText: text,
+            ),
           ),
         );
       },
@@ -2194,11 +2316,13 @@ class _ReportItem extends StatelessWidget {
 }
 
 class ReportDetailsPage extends StatelessWidget {
+  final String? customerName;
   final String date;
   final String reportText;
 
   const ReportDetailsPage({
     super.key,
+    this.customerName,
     required this.date,
     required this.reportText,
   });
@@ -2214,6 +2338,16 @@ class ReportDetailsPage extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             child: ListView(
               children: [
+                if (customerName?.trim().isNotEmpty == true) ...[
+                  Text(
+                    customerName!,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Text(
                   date,
                   style: const TextStyle(
@@ -2233,59 +2367,102 @@ class ReportDetailsPage extends StatelessWidget {
 }
 
 class AddVisitReportPage extends StatefulWidget {
-  final String doctorName;
+  final int? doctorId;
+  final int? pharmacyId;
+  final String customerName;
+  final Map<String, dynamic>? existingDraft;
 
-  const AddVisitReportPage({super.key, required this.doctorName});
+  const AddVisitReportPage({
+    super.key,
+    this.doctorId,
+    this.pharmacyId,
+    required this.customerName,
+    this.existingDraft,
+  }) : assert((doctorId == null) != (pharmacyId == null));
 
   @override
   State<AddVisitReportPage> createState() => _AddVisitReportPageState();
 }
 
 class _AddVisitReportPageState extends State<AddVisitReportPage> {
-  final TextEditingController dateController = TextEditingController();
-
-  final TextEditingController reportController = TextEditingController();
-
-  bool hasChanges = false;
+  late final TextEditingController dateController;
+  late final TextEditingController reportController;
+  Timer? _autosaveTimer;
+  int? draftId;
+  bool _hasSessionEdits = false;
+  bool _hasUnsavedChanges = false;
+  int _editRevision = 0;
   bool isSubmitting = false;
+  bool isSavingDraft = false;
+  bool _saveQueued = false;
+  bool _submitted = false;
+  bool _isFinalizing = false;
+  String? errorMessage;
 
   @override
   void initState() {
     super.initState();
 
-    dateController.text = '2026-07-25';
-
-    dateController.addListener(_markAsChanged);
-    reportController.addListener(_markAsChanged);
+    final draft = widget.existingDraft;
+    draftId = draft?['id'] as int?;
+    dateController = TextEditingController(
+      text: draft?['visit_date']?.toString() ?? _formatDate(DateTime.now()),
+    );
+    reportController = TextEditingController(
+      text: draft?['report']?.toString() ?? '',
+    );
+    dateController.addListener(_handleChanged);
+    reportController.addListener(_handleChanged);
   }
 
-  void _markAsChanged() {
-    if (!hasChanges) {
+  String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  void _handleChanged() {
+    if (_submitted) return;
+    if (mounted) {
       setState(() {
-        hasChanges = true;
+        _hasSessionEdits = true;
+        _hasUnsavedChanges = true;
+        _editRevision++;
       });
+    }
+    _autosaveTimer?.cancel();
+    if (reportController.text.trim().isNotEmpty) {
+      _autosaveTimer = Timer(
+        const Duration(seconds: 2),
+        () => _saveDraft(showMessage: false),
+      );
     }
   }
 
   @override
   void dispose() {
-    dateController.removeListener(_markAsChanged);
-    reportController.removeListener(_markAsChanged);
-
+    _autosaveTimer?.cancel();
+    dateController.removeListener(_handleChanged);
+    reportController.removeListener(_handleChanged);
     dateController.dispose();
     reportController.dispose();
 
     super.dispose();
   }
 
-  bool get hasDraftContent {
-    return reportController.text.trim().isNotEmpty ||
-        dateController.text.trim().isNotEmpty;
+  Map<String, dynamic> _payload({required bool isDraft}) {
+    return {
+      if (widget.doctorId != null) 'doctor': widget.doctorId,
+      if (widget.pharmacyId != null) 'pharmacy': widget.pharmacyId,
+      'visit_date': dateController.text.trim(),
+      'report': reportController.text.trim(),
+      'is_draft': isDraft,
+    };
   }
 
-  void _saveDraft({bool showMessage = true}) {
+  Future<bool> _saveDraft({bool showMessage = true}) async {
     final reportText = reportController.text.trim();
     final visitDate = dateController.text.trim();
+    final savingRevision = _editRevision;
 
     if (reportText.isEmpty) {
       if (showMessage) {
@@ -2296,34 +2473,55 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
         );
       }
 
-      return;
+      return false;
+    }
+    if (visitDate.isEmpty || _submitted || _isFinalizing) return false;
+    if (isSavingDraft) {
+      _saveQueued = true;
+      return false;
     }
 
-    final existingDraftIndex = visitDrafts.indexWhere(
-      (draft) => draft['name'] == widget.doctorName,
-    );
-
-    final draftData = {
-      'name': widget.doctorName,
-      'date': visitDate,
-      'report': reportText,
-      'lastEdited': DateTime.now().toString(),
-    };
-
-    if (existingDraftIndex == -1) {
-      visitDrafts.add(draftData);
-    } else {
-      visitDrafts[existingDraftIndex] = draftData;
-    }
-
+    _autosaveTimer?.cancel();
     setState(() {
-      hasChanges = false;
+      isSavingDraft = true;
+      errorMessage = null;
     });
-
-    if (showMessage) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Draft saved successfully')));
+    try {
+      final response = draftId == null
+          ? await apiClient.post('/reports/', body: _payload(isDraft: true))
+          : await apiClient.patch(
+              '/reports/$draftId/',
+              body: _payload(isDraft: true),
+            );
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception('Save failed: ${response.statusCode}');
+      }
+      final saved = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      draftId = saved['id'] as int?;
+      if (!mounted) return true;
+      setState(() {
+        _hasUnsavedChanges = savingRevision != _editRevision;
+        isSavingDraft = false;
+      });
+      if (showMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Draft saved successfully')),
+        );
+      }
+      return true;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          isSavingDraft = false;
+          errorMessage = 'Could not save the draft. Please try again.';
+        });
+      }
+      return false;
+    } finally {
+      if (_saveQueued && !_submitted && !_isFinalizing) {
+        _saveQueued = false;
+        Future.microtask(() => _saveDraft(showMessage: false));
+      }
     }
   }
 
@@ -2349,28 +2547,46 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
 
     setState(() {
       isSubmitting = true;
+      errorMessage = null;
     });
-
-    await Future.delayed(const Duration(milliseconds: 600));
-
-    visitDrafts.removeWhere((draft) => draft['name'] == widget.doctorName);
-
-    if (!mounted) return;
-
-    setState(() {
-      isSubmitting = false;
-      hasChanges = false;
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Report submitted successfully')),
-    );
-
-    Navigator.pop(context);
+    _isFinalizing = true;
+    _autosaveTimer?.cancel();
+    while (isSavingDraft) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    try {
+      final response = draftId == null
+          ? await apiClient.post('/reports/', body: _payload(isDraft: false))
+          : await apiClient.patch(
+              '/reports/$draftId/',
+              body: _payload(isDraft: false),
+            );
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception('Submit failed: ${response.statusCode}');
+      }
+      _submitted = true;
+      if (!mounted) return;
+      setState(() {
+        isSubmitting = false;
+        _hasSessionEdits = false;
+        _hasUnsavedChanges = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Report submitted successfully')),
+      );
+      Navigator.pop(context, true);
+    } catch (_) {
+      _isFinalizing = false;
+      if (!mounted) return;
+      setState(() {
+        isSubmitting = false;
+        errorMessage = 'Could not submit the report. Please try again.';
+      });
+    }
   }
 
   Future<bool> _handleExit() async {
-    if (!hasChanges || !hasDraftContent) {
+    if (!_hasSessionEdits || _submitted) {
       return true;
     }
 
@@ -2407,12 +2623,67 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
     );
 
     if (result == 'save') {
-      _saveDraft(showMessage: false);
-      return true;
+      _autosaveTimer?.cancel();
+      _saveQueued = false;
+      while (isSavingDraft) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (!mounted) return false;
+
+      final saved = await _saveDraft(showMessage: false);
+      if (saved) {
+        _isFinalizing = true;
+        _saveQueued = false;
+        if (mounted) {
+          setState(() {
+            _hasSessionEdits = false;
+            _hasUnsavedChanges = false;
+          });
+        }
+      }
+      return saved;
     }
 
     if (result == 'discard') {
-      return true;
+      _autosaveTimer?.cancel();
+      _saveQueued = false;
+      _isFinalizing = true;
+      while (isSavingDraft) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+
+      final id = draftId;
+      if (id == null) {
+        if (mounted) {
+          setState(() {
+            _hasSessionEdits = false;
+            _hasUnsavedChanges = false;
+          });
+        }
+        return true;
+      }
+      try {
+        final response = await apiClient.delete('/reports/$id/');
+        if (response.statusCode != 200 && response.statusCode != 204) {
+          throw Exception('Delete failed: ${response.statusCode}');
+        }
+        draftId = null;
+        if (mounted) {
+          setState(() {
+            _hasSessionEdits = false;
+            _hasUnsavedChanges = false;
+          });
+        }
+        return true;
+      } catch (_) {
+        _isFinalizing = false;
+        if (mounted) {
+          setState(() {
+            errorMessage = 'Could not discard the draft. Please try again.';
+          });
+        }
+        return false;
+      }
     }
 
     return false;
@@ -2421,14 +2692,14 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !hasChanges,
+      canPop: !_hasSessionEdits,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
 
         final canLeave = await _handleExit();
 
         if (canLeave && context.mounted) {
-          Navigator.pop(context);
+          Navigator.pop(context, false);
         }
       },
       child: Scaffold(
@@ -2447,7 +2718,7 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
           child: ListView(
             children: [
               Text(
-                widget.doctorName,
+                widget.customerName,
                 style: const TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
@@ -2458,9 +2729,23 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
 
               TextField(
                 controller: dateController,
+                readOnly: true,
+                onTap: () async {
+                  final initial =
+                      DateTime.tryParse(dateController.text) ?? DateTime.now();
+                  final selected = await showDatePicker(
+                    context: context,
+                    initialDate: initial,
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime(2100),
+                  );
+                  if (selected != null) {
+                    dateController.text = _formatDate(selected);
+                  }
+                },
                 decoration: const InputDecoration(
                   labelText: 'Visit date',
-                  hintText: '2026-07-25',
+                  hintText: 'YYYY-MM-DD',
                   prefixIcon: Icon(Icons.calendar_today_outlined),
                   border: OutlineInputBorder(),
                 ),
@@ -2483,23 +2768,38 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
 
               const SizedBox(height: 12),
 
+              if (errorMessage != null) ...[
+                Text(
+                  errorMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                const SizedBox(height: 12),
+              ],
               Row(
                 children: [
                   Icon(
-                    hasChanges
+                    isSavingDraft
+                        ? Icons.cloud_upload_outlined
+                        : _hasUnsavedChanges
                         ? Icons.sync_outlined
                         : Icons.cloud_done_outlined,
                     size: 18,
                   ),
                   const SizedBox(width: 8),
-                  Text(hasChanges ? 'Unsaved changes' : 'Changes saved'),
+                  Text(
+                    isSavingDraft
+                        ? 'Saving draft...'
+                        : _hasUnsavedChanges
+                        ? 'Unsaved changes'
+                        : 'Changes saved',
+                  ),
                 ],
               ),
 
               const SizedBox(height: 24),
 
               OutlinedButton.icon(
-                onPressed: _saveDraft,
+                onPressed: isSavingDraft || isSubmitting ? null : _saveDraft,
                 icon: const Icon(Icons.drafts_outlined),
                 label: const Text('Save as Draft'),
               ),
@@ -2985,43 +3285,88 @@ class AreaVisitsPage extends StatelessWidget {
   }
 }
 
-class TodayReportsPage extends StatelessWidget {
+class TodayReportsPage extends StatefulWidget {
   const TodayReportsPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final reports = const [
-      {
-        'doctor': 'د. أحمد محمد',
-        'time': '10:30 AM',
-        'summary': 'زيارة ممتازة، الطبيب مهتم بالمنتج.',
-      },
-      {
-        'doctor': 'د. سامر علي',
-        'time': '12:15 PM',
-        'summary': 'تمت المتابعة وطلب عينات.',
-      },
-      {
-        'doctor': 'د. هبة أحمد',
-        'time': '02:00 PM',
-        'summary': 'الطبيب طلب معلومات إضافية.',
-      },
-    ];
+  State<TodayReportsPage> createState() => _TodayReportsPageState();
+}
 
+class _TodayReportsPageState extends State<TodayReportsPage> {
+  late Future<List<Map<String, dynamic>>> _reports;
+
+  @override
+  void initState() {
+    super.initState();
+    _reports = _load();
+  }
+
+  Future<List<Map<String, dynamic>>> _load() async {
+    final response = await apiClient.get('/dashboard/today-reports/');
+    if (response.statusCode != 200) throw Exception();
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Today Reports')),
-      body: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: reports.length,
-        separatorBuilder: (_, __) => const Divider(),
-        itemBuilder: (context, index) {
-          final report = reports[index];
-
-          return ListTile(
-            leading: const Icon(Icons.description),
-            title: Text(report['doctor']!),
-            subtitle: Text('${report['time']} • ${report['summary']}'),
-            trailing: const Icon(Icons.chevron_right),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _reports,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Could not load today reports.'),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () => setState(() => _reports = _load()),
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            );
+          }
+          final reports = snapshot.data ?? [];
+          if (reports.isEmpty) {
+            return const Center(child: Text('No completed reports today.'));
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: reports.length,
+            separatorBuilder: (_, __) => const Divider(),
+            itemBuilder: (context, index) {
+              final report = reports[index];
+              final type = report['customer_type']?.toString() ?? '';
+              return ListTile(
+                leading: const Icon(Icons.description),
+                title: Text(report['customer_name']?.toString() ?? '-'),
+                subtitle: Text(
+                  '${type.isEmpty ? '' : '${type[0].toUpperCase()}${type.substring(1)} • '}'
+                  '${report['visit_date'] ?? '-'}\n${report['report'] ?? ''}',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ReportDetailsPage(
+                      customerName: report['customer_name']?.toString(),
+                      date: report['visit_date']?.toString() ?? '-',
+                      reportText: report['report']?.toString() ?? '',
+                    ),
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
@@ -8723,345 +9068,165 @@ class _AdminEntityGiftsPageState extends State<AdminEntityGiftsPage> {
 
 class DraftReportsPage extends StatefulWidget {
   const DraftReportsPage({super.key});
-
   @override
   State<DraftReportsPage> createState() => _DraftReportsPageState();
 }
 
 class _DraftReportsPageState extends State<DraftReportsPage> {
   String searchText = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final query = searchText.trim().toLowerCase();
-
-    final filteredDrafts = visitDrafts.where((draft) {
-      return draft['name']!.toLowerCase().contains(query) ||
-          draft['report']!.toLowerCase().contains(query);
-    }).toList();
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Draft Reports')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search drafts',
-              hintText: 'Doctor or pharmacy name',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (value) {
-              setState(() {
-                searchText = value;
-              });
-            },
-          ),
-
-          const SizedBox(height: 20),
-
-          Text(
-            '${filteredDrafts.length} Draft Reports',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
-
-          const SizedBox(height: 12),
-
-          if (filteredDrafts.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(28),
-                child: Column(
-                  children: [
-                    Icon(Icons.drafts_outlined, size: 48),
-                    SizedBox(height: 12),
-                    Text(
-                      'No draft reports',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    SizedBox(height: 6),
-                    Text(
-                      'Unfinished visit reports will appear here.',
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-          ...filteredDrafts.map(
-            (draft) => Card(
-              margin: const EdgeInsets.only(bottom: 12),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const CircleAvatar(
-                          child: Icon(Icons.description_outlined),
-                        ),
-
-                        const SizedBox(width: 12),
-
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                draft['name']!,
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text('Visit date: ${draft['date']}'),
-                            ],
-                          ),
-                        ),
-
-                        IconButton(
-                          tooltip: 'Delete Draft',
-                          onPressed: () {
-                            _deleteDraft(draft);
-                          },
-                          icon: const Icon(Icons.delete_outline),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    Text(
-                      draft['report']!,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => EditDraftReportPage(draft: draft),
-                            ),
-                          );
-
-                          if (!mounted) return;
-
-                          setState(() {});
-                        },
-                        icon: const Icon(Icons.edit_outlined),
-                        label: const Text('Continue Report'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _deleteDraft(Map<String, String> draft) async {
-    final shouldDelete = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Delete draft?'),
-          content: Text('Delete the unfinished report for ${draft['name']}?'),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext, false);
-              },
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(dialogContext, true);
-              },
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (shouldDelete != true) return;
-
-    setState(() {
-      visitDrafts.remove(draft);
-    });
-
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Draft deleted')));
-  }
-}
-
-class EditDraftReportPage extends StatefulWidget {
-  final Map<String, String> draft;
-
-  const EditDraftReportPage({super.key, required this.draft});
-
-  @override
-  State<EditDraftReportPage> createState() => _EditDraftReportPageState();
-}
-
-class _EditDraftReportPageState extends State<EditDraftReportPage> {
-  late final TextEditingController dateController;
-  late final TextEditingController reportController;
-
-  bool isSubmitting = false;
+  late Future<List<Map<String, dynamic>>> _drafts;
 
   @override
   void initState() {
     super.initState();
-
-    dateController = TextEditingController(text: widget.draft['date']);
-
-    reportController = TextEditingController(text: widget.draft['report']);
+    _drafts = _loadDrafts();
   }
 
-  @override
-  void dispose() {
-    dateController.dispose();
-    reportController.dispose();
-    super.dispose();
+  Future<List<Map<String, dynamic>>> _loadDrafts() async {
+    final response = await apiClient.get('/reports/drafts/');
+    if (response.statusCode != 200) throw Exception();
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
   }
 
-  void _updateDraft() {
-    if (reportController.text.trim().isEmpty) {
+  void _refresh() => setState(() => _drafts = _loadDrafts());
+
+  Future<void> _deleteDraft(Map<String, dynamic> draft) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete draft?'),
+        content: Text(
+          'Delete the unfinished report for ${draft['customer_name'] ?? 'this customer'}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true) return;
+    final response = await apiClient.delete('/reports/${draft['id']}/');
+    if (!mounted) return;
+    if (response.statusCode == 204) {
+      _refresh();
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('Report text is required')));
-
-      return;
-    }
-
-    setState(() {
-      widget.draft['date'] = dateController.text.trim();
-
-      widget.draft['report'] = reportController.text.trim();
-
-      widget.draft['lastEdited'] = DateTime.now().toString();
-    });
-
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Draft updated')));
-  }
-
-  Future<void> _submitReport() async {
-    if (dateController.text.trim().isEmpty ||
-        reportController.text.trim().isEmpty) {
+      ).showSnackBar(const SnackBar(content: Text('Draft deleted')));
+    } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Visit date and report are required')),
+        const SnackBar(content: Text('Could not delete the draft')),
       );
-
-      return;
     }
-
-    setState(() {
-      isSubmitting = true;
-    });
-
-    await Future.delayed(const Duration(milliseconds: 600));
-
-    visitDrafts.remove(widget.draft);
-
-    if (!mounted) return;
-
-    setState(() {
-      isSubmitting = false;
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Report submitted successfully')),
-    );
-
-    Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Continue Draft'),
-        actions: [
-          IconButton(
-            tooltip: 'Save Draft',
-            onPressed: _updateDraft,
-            icon: const Icon(Icons.save_outlined),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            widget.draft['name']!,
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-          ),
-
-          const SizedBox(height: 16),
-
-          TextField(
-            controller: dateController,
-            decoration: const InputDecoration(
-              labelText: 'Visit date',
-              border: OutlineInputBorder(),
-              prefixIcon: Icon(Icons.calendar_today_outlined),
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          TextField(
-            controller: reportController,
-            minLines: 8,
-            maxLines: null,
-            decoration: const InputDecoration(
-              labelText: 'Report',
-              alignLabelWithHint: true,
-              border: OutlineInputBorder(),
-            ),
-          ),
-
-          const SizedBox(height: 24),
-
-          OutlinedButton.icon(
-            onPressed: _updateDraft,
-            icon: const Icon(Icons.save_outlined),
-            label: const Text('Update Draft'),
-          ),
-
-          const SizedBox(height: 12),
-
-          FilledButton.icon(
-            onPressed: isSubmitting ? null : _submitReport,
-            icon: isSubmitting
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.check_circle_outline),
-            label: Text(isSubmitting ? 'Submitting...' : 'Submit Report'),
-          ),
-        ],
+      appBar: AppBar(title: const Text('Draft Reports')),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _drafts,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Could not load draft reports.'),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: _refresh, child: const Text('Retry')),
+                ],
+              ),
+            );
+          }
+          final query = searchText.trim().toLowerCase();
+          final drafts = (snapshot.data ?? []).where((draft) {
+            return (draft['customer_name']?.toString() ?? '')
+                    .toLowerCase()
+                    .contains(query) ||
+                (draft['report']?.toString() ?? '').toLowerCase().contains(
+                  query,
+                );
+          }).toList();
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Search drafts',
+                  hintText: 'Doctor or pharmacy name',
+                  prefixIcon: Icon(Icons.search),
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (value) => setState(() => searchText = value),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                '${drafts.length} Draft Reports',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (drafts.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(28),
+                    child: Center(child: Text('No draft reports')),
+                  ),
+                ),
+              ...drafts.map(
+                (draft) => Card(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.all(16),
+                    title: Text(draft['customer_name']?.toString() ?? '-'),
+                    subtitle: Text(
+                      '${draft['customer_type'] ?? ''} • ${draft['visit_date'] ?? '-'}\n'
+                      '${draft['report'] ?? ''}\nUpdated: ${draft['updated_at'] ?? '-'}',
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Delete Draft',
+                      onPressed: () => _deleteDraft(draft),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                    onTap: () async {
+                      final doctorId = draft['doctor'] as int?;
+                      final pharmacyId = draft['pharmacy'] as int?;
+                      if ((doctorId == null) == (pharmacyId == null)) return;
+                      await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AddVisitReportPage(
+                            doctorId: doctorId,
+                            pharmacyId: pharmacyId,
+                            customerName:
+                                draft['customer_name']?.toString() ?? '-',
+                            existingDraft: draft,
+                          ),
+                        ),
+                      );
+                      if (mounted) _refresh();
+                    },
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
