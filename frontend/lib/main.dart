@@ -1393,12 +1393,14 @@ class PharmacistDetailsPage extends StatefulWidget {
 class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   late Future<Map<String, dynamic>> _pharmacyDetails;
   late Future<List<Map<String, dynamic>>> _reports;
+  late Future<List<Map<String, dynamic>>> _gifts;
 
   @override
   void initState() {
     super.initState();
     _pharmacyDetails = _loadPharmacyDetails();
     _reports = _loadReports(pharmacyId: widget.pharmacyId);
+    _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
   }
 
   Future<Map<String, dynamic>> _loadPharmacyDetails() async {
@@ -1548,12 +1550,13 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
           const SizedBox(height: 16),
           _ReportsCard(title: 'Reports', reports: _reports),
           const SizedBox(height: 16),
-          _InfoCard(
-            title: 'Gifts',
-            children: const [
-              _InfoRow(label: 'Last gift', value: 'Samples box'),
-              _InfoRow(label: 'Next reminder', value: '2026-07-25'),
-            ],
+          _GiftsCard(
+            gifts: _gifts,
+            onChanged: () {
+              setState(() {
+                _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
+              });
+            },
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
@@ -1580,15 +1583,24 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      AddGiftPage(doctorName: widget.pharmacistName),
-                ),
-              );
-            },
+            onPressed: widget.pharmacyId == null
+                ? null
+                : () async {
+                    final added = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AddGiftPage(
+                          pharmacyId: widget.pharmacyId,
+                          customerName: widget.pharmacistName,
+                        ),
+                      ),
+                    );
+                    if (added == true && mounted) {
+                      setState(() {
+                        _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
+                      });
+                    }
+                  },
             icon: const Icon(Icons.card_giftcard),
             label: const Text('Add Gift'),
           ),
@@ -1611,12 +1623,14 @@ class DoctorDetailsPage extends StatefulWidget {
 class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
   late Future<Map<String, dynamic>> _doctorDetails;
   late Future<List<Map<String, dynamic>>> _reports;
+  late Future<List<Map<String, dynamic>>> _gifts;
 
   @override
   void initState() {
     super.initState();
     _doctorDetails = _loadDoctorDetails();
     _reports = _loadReports(doctorId: widget.doctorId);
+    _gifts = _loadGifts(doctorId: widget.doctorId);
   }
 
   Future<Map<String, dynamic>> _loadDoctorDetails() async {
@@ -1768,12 +1782,13 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
           const SizedBox(height: 16),
           _ReportsCard(title: 'Visit Reports', reports: _reports),
           const SizedBox(height: 16),
-          _InfoCard(
-            title: 'Gifts',
-            children: const [
-              _InfoRow(label: 'Last gift', value: 'Notebook'),
-              _InfoRow(label: 'Next reminder', value: '2026-07-25'),
-            ],
+          _GiftsCard(
+            gifts: _gifts,
+            onChanged: () {
+              setState(() {
+                _gifts = _loadGifts(doctorId: widget.doctorId);
+              });
+            },
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
@@ -1800,14 +1815,24 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AddGiftPage(doctorName: widget.doctorName),
-                ),
-              );
-            },
+            onPressed: widget.doctorId == null
+                ? null
+                : () async {
+                    final added = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AddGiftPage(
+                          doctorId: widget.doctorId,
+                          customerName: widget.doctorName,
+                        ),
+                      ),
+                    );
+                    if (added == true && mounted) {
+                      setState(() {
+                        _gifts = _loadGifts(doctorId: widget.doctorId);
+                      });
+                    }
+                  },
             icon: const Icon(Icons.card_giftcard),
             label: const Text('Add Gift'),
           ),
@@ -2270,6 +2295,163 @@ class _ReportsCard extends StatelessWidget {
                     ),
                   )
                   .toList(),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+Future<List<Map<String, dynamic>>> _loadGifts({
+  int? doctorId,
+  int? pharmacyId,
+}) async {
+  if (doctorId == null && pharmacyId == null) return [];
+  final path = doctorId != null
+      ? '/gifts/?doctor_id=$doctorId'
+      : '/gifts/?pharmacy_id=$pharmacyId';
+  final response = await apiClient.get(path);
+  if (response.statusCode != 200) {
+    throw Exception('Failed to load gifts: ${response.statusCode}');
+  }
+  return (jsonDecode(response.body) as List<dynamic>)
+      .map((item) => Map<String, dynamic>.from(item as Map))
+      .toList();
+}
+
+class _GiftsCard extends StatefulWidget {
+  final Future<List<Map<String, dynamic>>> gifts;
+  final VoidCallback onChanged;
+
+  const _GiftsCard({required this.gifts, required this.onChanged});
+
+  @override
+  State<_GiftsCard> createState() => _GiftsCardState();
+}
+
+class _GiftsCardState extends State<_GiftsCard> {
+  final Set<int> _deliveringIds = {};
+
+  Future<void> _markDelivered(int id) async {
+    setState(() => _deliveringIds.add(id));
+    try {
+      final response = await apiClient.patch(
+        '/gifts/$id/',
+        body: {'delivered': true},
+      );
+      if (response.statusCode != 200) {
+        throw Exception('Delivery update failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      widget.onChanged();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not mark the gift delivered.')),
+      );
+    } finally {
+      if (mounted) setState(() => _deliveringIds.remove(id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _InfoCard(
+      title: 'Gifts',
+      children: [
+        FutureBuilder<List<Map<String, dynamic>>>(
+          future: widget.gifts,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (snapshot.hasError) {
+              return Text(
+                'Could not load gifts.',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              );
+            }
+            final gifts = snapshot.data ?? [];
+            if (gifts.isEmpty) return const Text('No gifts yet.');
+            return Column(
+              children: gifts.map((gift) {
+                final id = gift['id'] as int?;
+                final delivered = gift['delivered'] == true;
+                final periodic = gift['is_periodic'] == true;
+                final status =
+                    gift['status']?.toString() ??
+                    (delivered ? 'completed' : 'upcoming');
+                final notes = gift['notes']?.toString().trim() ?? '';
+                final statusColor = status == 'completed'
+                    ? Colors.green
+                    : status == 'overdue'
+                    ? Theme.of(context).colorScheme.error
+                    : Colors.orange;
+                final statusLabel = status.isEmpty
+                    ? '-'
+                    : '${status[0].toUpperCase()}${status.substring(1)}';
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              gift['gift_type']?.toString() ?? '-',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            statusLabel,
+                            style: TextStyle(
+                              color: statusColor,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text('Gift date: ${gift['gift_date'] ?? '-'}'),
+                      if (periodic)
+                        Text(
+                          'Recurrence: ${gift['recurrence_display'] ?? gift['recurrence_frequency'] ?? '-'}',
+                        ),
+                      if (notes.isNotEmpty) Text('Notes: $notes'),
+                      if (!delivered && id != null) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _deliveringIds.contains(id)
+                              ? null
+                              : () => _markDelivered(id),
+                          icon: _deliveringIds.contains(id)
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline),
+                          label: Text(
+                            _deliveringIds.contains(id)
+                                ? 'Marking...'
+                                : 'Mark Delivered',
+                          ),
+                        ),
+                      ],
+                      const Divider(),
+                    ],
+                  ),
+                );
+              }).toList(),
             );
           },
         ),
@@ -2826,80 +3008,195 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
 }
 
 class AddGiftPage extends StatefulWidget {
-  final String doctorName;
+  final int? doctorId;
+  final int? pharmacyId;
+  final String customerName;
 
-  const AddGiftPage({super.key, required this.doctorName});
+  const AddGiftPage({
+    super.key,
+    this.doctorId,
+    this.pharmacyId,
+    required this.customerName,
+  }) : assert((doctorId == null) != (pharmacyId == null));
 
   @override
   State<AddGiftPage> createState() => _AddGiftPageState();
 }
 
 class _AddGiftPageState extends State<AddGiftPage> {
-  String recurrence = 'Monthly';
+  late final TextEditingController giftTypeController;
+  late final TextEditingController giftDateController;
+  late final TextEditingController notesController;
+  String recurrenceFrequency = 'none';
+  bool isSaving = false;
+  String? errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    giftTypeController = TextEditingController();
+    giftDateController = TextEditingController(
+      text: _formatDate(DateTime.now()),
+    );
+    notesController = TextEditingController();
+  }
+
+  String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
+  Future<void> _pickDate() async {
+    final initial =
+        DateTime.tryParse(giftDateController.text) ?? DateTime.now();
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (selected != null) giftDateController.text = _formatDate(selected);
+  }
+
+  Future<void> _saveGift() async {
+    final giftType = giftTypeController.text.trim();
+    final giftDate = giftDateController.text.trim();
+    if (giftType.isEmpty || giftDate.isEmpty) {
+      setState(() {
+        errorMessage = giftType.isEmpty
+            ? 'Gift type is required.'
+            : 'Gift date is required.';
+      });
+      return;
+    }
+    if (DateTime.tryParse(giftDate) == null) {
+      setState(() => errorMessage = 'Choose a valid gift date.');
+      return;
+    }
+
+    setState(() {
+      isSaving = true;
+      errorMessage = null;
+    });
+    try {
+      final response = await apiClient.post(
+        '/gifts/',
+        body: {
+          if (widget.doctorId != null) 'doctor': widget.doctorId,
+          if (widget.pharmacyId != null) 'pharmacy': widget.pharmacyId,
+          'gift_type': giftType,
+          'gift_date': giftDate,
+          'is_periodic': recurrenceFrequency != 'none',
+          'recurrence_frequency': recurrenceFrequency,
+          'delivered': false,
+          'notes': notesController.text.trim(),
+        },
+      );
+      if (response.statusCode != 201) {
+        throw Exception('Gift save failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isSaving = false;
+        errorMessage = 'Could not save the gift. Please try again.';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    giftTypeController.dispose();
+    giftDateController.dispose();
+    notesController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Add Gift'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () {
-            Navigator.pop(context);
-          },
-        ),
-      ),
+      appBar: AppBar(title: const Text('Add Gift')),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: ListView(
           children: [
             Text(
-              widget.doctorName,
+              widget.customerName,
               style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 16),
-            const TextField(
-              decoration: InputDecoration(
+            TextField(
+              controller: giftTypeController,
+              decoration: const InputDecoration(
                 labelText: 'Gift type',
                 border: OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 16),
-            const TextField(
-              decoration: InputDecoration(
+            TextField(
+              controller: giftDateController,
+              readOnly: true,
+              onTap: _pickDate,
+              decoration: const InputDecoration(
                 labelText: 'Gift date',
-                hintText: '2026-06-27',
+                hintText: 'YYYY-MM-DD',
+                prefixIcon: Icon(Icons.calendar_today_outlined),
                 border: OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
-              value: recurrence,
+              initialValue: recurrenceFrequency,
               decoration: const InputDecoration(
                 labelText: 'Gift recurrence',
                 border: OutlineInputBorder(),
               ),
               items: const [
-                DropdownMenuItem(value: 'None', child: Text('One time only')),
-                DropdownMenuItem(value: 'Weekly', child: Text('Weekly')),
-                DropdownMenuItem(value: 'Monthly', child: Text('Monthly')),
+                DropdownMenuItem(value: 'none', child: Text('One time only')),
+                DropdownMenuItem(value: 'weekly', child: Text('Weekly')),
+                DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
                 DropdownMenuItem(
-                  value: 'Every 3 months',
+                  value: 'every_three_months',
                   child: Text('Every 3 months'),
                 ),
               ],
               onChanged: (value) {
                 setState(() {
-                  recurrence = value!;
+                  recurrenceFrequency = value!;
                 });
               },
             ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Save Gift'),
+            const SizedBox(height: 16),
+            TextField(
+              controller: notesController,
+              minLines: 3,
+              maxLines: 5,
+              decoration: const InputDecoration(
+                labelText: 'Notes (optional)',
+                alignLabelWithHint: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (errorMessage != null) ...[
+              Text(
+                errorMessage!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              const SizedBox(height: 12),
+            ],
+            FilledButton.icon(
+              onPressed: isSaving ? null : _saveGift,
+              icon: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save_outlined),
+              label: Text(isSaving ? 'Saving...' : 'Save Gift'),
             ),
           ],
         ),
@@ -3165,40 +3462,146 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
   }
 }
 
-class GiftRemindersPage extends StatelessWidget {
+class GiftRemindersPage extends StatefulWidget {
   const GiftRemindersPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final reminders = const [
-      {
-        'doctor': 'د. أحمد محمد',
-        'gift': 'Notebook',
-        'date': '2026-07-25',
-        'recurrence': 'Monthly',
-      },
-      {
-        'doctor': 'د. سامر علي',
-        'gift': 'Samples box',
-        'date': '2026-07-02',
-        'recurrence': 'Weekly',
-      },
-    ];
+  State<GiftRemindersPage> createState() => _GiftRemindersPageState();
+}
 
+class _GiftRemindersPageState extends State<GiftRemindersPage> {
+  late Future<List<Map<String, dynamic>>> _reminders;
+  final Set<int> _deliveringIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _reminders = _loadReminders();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadReminders() async {
+    final response = await apiClient.get('/gifts/reminders/due/');
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load gift reminders: ${response.statusCode}');
+    }
+    return (jsonDecode(response.body) as List<dynamic>)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  void _refresh() => setState(() => _reminders = _loadReminders());
+
+  Future<void> _markDelivered(int id) async {
+    setState(() => _deliveringIds.add(id));
+    try {
+      final response = await apiClient.patch(
+        '/gifts/$id/',
+        body: {'delivered': true},
+      );
+      if (response.statusCode != 200) {
+        throw Exception('Delivery update failed: ${response.statusCode}');
+      }
+      if (!mounted) return;
+      _refresh();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not mark the gift delivered.')),
+      );
+    } finally {
+      if (mounted) setState(() => _deliveringIds.remove(id));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Gift Reminders')),
-      body: ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: reminders.length,
-        separatorBuilder: (_, __) => const Divider(),
-        itemBuilder: (context, index) {
-          final item = reminders[index];
-
-          return ListTile(
-            leading: const Icon(Icons.card_giftcard),
-            title: Text(item['doctor']!),
-            subtitle: Text('${item['gift']} • ${item['recurrence']}'),
-            trailing: Text(item['date']!),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _reminders,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Could not load gift reminders.'),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: _refresh, child: const Text('Retry')),
+                ],
+              ),
+            );
+          }
+          final reminders = snapshot.data ?? [];
+          if (reminders.isEmpty) {
+            return const Center(child: Text('No gift reminders due'));
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: reminders.length,
+            separatorBuilder: (_, _) => const Divider(),
+            itemBuilder: (context, index) {
+              final gift = reminders[index];
+              final id = gift['id'] as int?;
+              final periodic = gift['is_periodic'] == true;
+              final notes = gift['notes']?.toString().trim() ?? '';
+              final customerType = gift['customer_type']?.toString() ?? '';
+              final typeLabel = customerType.isEmpty
+                  ? 'Customer'
+                  : '${customerType[0].toUpperCase()}${customerType.substring(1)}';
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        gift['customer_name']?.toString() ?? '-',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(typeLabel),
+                      const SizedBox(height: 8),
+                      Text('Gift: ${gift['gift_type'] ?? '-'}'),
+                      Text('Due date: ${gift['gift_date'] ?? '-'}'),
+                      Text('Status: ${gift['status'] ?? 'overdue'}'),
+                      if (periodic)
+                        Text(
+                          'Recurrence: ${gift['recurrence_display'] ?? gift['recurrence_frequency'] ?? '-'}',
+                        ),
+                      if (notes.isNotEmpty) Text('Notes: $notes'),
+                      if (id != null) ...[
+                        const SizedBox(height: 10),
+                        FilledButton.icon(
+                          onPressed: _deliveringIds.contains(id)
+                              ? null
+                              : () => _markDelivered(id),
+                          icon: _deliveringIds.contains(id)
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline),
+                          label: Text(
+                            _deliveringIds.contains(id)
+                                ? 'Marking...'
+                                : 'Mark Delivered',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
