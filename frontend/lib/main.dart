@@ -4883,11 +4883,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminRepresentativesPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                            canManageRepresentatives: isGeneralManager,
-                          ),
+                          builder: (_) => AdminRepresentativesPage(role: role),
                         ),
                       );
                     },
@@ -5853,15 +5849,52 @@ class AdminDashboardTile extends StatelessWidget {
   }
 }
 
-class AdminRepresentativesPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  final bool canManageRepresentatives;
+List<Map<String, dynamic>> _decodeApiList(dynamic decoded) {
+  final data = decoded is Map ? decoded['results'] : decoded;
+  if (data is! List) throw const FormatException('Expected a list response');
+  return data.map((item) => Map<String, dynamic>.from(item as Map)).toList();
+}
 
-  const AdminRepresentativesPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-    required this.canManageRepresentatives,
-  });
+int? _asInt(dynamic value) {
+  if (value is int) return value;
+  return int.tryParse(value?.toString() ?? '');
+}
+
+String _displayRepresentativeValue(dynamic value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? 'Not provided' : text;
+}
+
+String _apiErrorMessage(String responseBody, String fallback) {
+  try {
+    final decoded = jsonDecode(responseBody);
+    if (decoded is Map) {
+      final messages = <String>[];
+      decoded.forEach((key, value) {
+        final label = key == 'non_field_errors' || key == 'detail'
+            ? ''
+            : '$key: ';
+        if (value is List) {
+          messages.add('$label${value.join(' ')}');
+        } else {
+          messages.add('$label$value');
+        }
+      });
+      if (messages.isNotEmpty) return messages.join('\n');
+    }
+  } catch (_) {}
+  return fallback;
+}
+
+String _exceptionMessage(Object error, String fallback) {
+  final text = error.toString().replaceFirst('Exception: ', '').trim();
+  return text.isEmpty ? fallback : text;
+}
+
+class AdminRepresentativesPage extends StatefulWidget {
+  final String role;
+
+  const AdminRepresentativesPage({super.key, required this.role});
 
   @override
   State<AdminRepresentativesPage> createState() =>
@@ -5869,51 +5902,67 @@ class AdminRepresentativesPage extends StatefulWidget {
 }
 
 class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
-  final List<Map<String, dynamic>> representatives = [
-    {
-      'name': 'Ahmad Ali',
-      'doctorVisits': 42,
-      'pharmacyVisits': 21,
-      'reports': 63,
-      'gifts': 12,
-      'leaveDays': 1,
-    },
-    {
-      'name': 'Omar Hassan',
-      'doctorVisits': 38,
-      'pharmacyVisits': 19,
-      'reports': 57,
-      'gifts': 9,
-      'leaveDays': 0,
-    },
-    {
-      'name': 'Khaled Mahmoud',
-      'doctorVisits': 31,
-      'pharmacyVisits': 16,
-      'reports': 47,
-      'gifts': 8,
-      'leaveDays': 2,
-    },
-  ];
-
+  List<Map<String, dynamic>> representatives = [];
   String searchText = '';
+  bool isLoading = true;
+  String? errorMessage;
+
+  bool get canManageRepresentatives => widget.role == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRepresentatives();
+  }
+
+  Future<void> _loadRepresentatives() async {
+    if (mounted) {
+      setState(() {
+        isLoading = true;
+        errorMessage = null;
+      });
+    }
+
+    try {
+      final response = await apiClient.get('/representatives/');
+      if (response.statusCode != 200) {
+        throw Exception();
+      }
+      final items = _decodeApiList(jsonDecode(response.body));
+      if (!mounted) return;
+      setState(() {
+        representatives = items;
+        isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'Could not load representatives.';
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final query = searchText.trim().toLowerCase();
 
     final filteredRepresentatives = representatives.where((representative) {
-      final name = representative['name'].toString();
-      return (widget.canManageRepresentatives ||
-              widget.visibleRepresentativeNames.contains(name)) &&
-          name.toLowerCase().contains(query);
+      final searchable = [
+        representative['full_name'],
+        representative['username'],
+        representative['area_name'],
+        representative['manager_name'],
+        representative['phone'],
+      ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
+      return searchable.contains(query);
     }).toList();
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Representatives'),
         actions: [
-          if (widget.canManageRepresentatives)
+          if (canManageRepresentatives)
             IconButton(
               tooltip: 'Add Representative',
               onPressed: _addRepresentative,
@@ -5921,270 +5970,130 @@ class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
             ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search Representative',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (value) {
-              setState(() {
-                searchText = value;
-              });
-            },
-          ),
+      body: isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : errorMessage != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(errorMessage!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadRepresentatives,
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadRepresentatives,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search Representative',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) {
+                      setState(() {
+                        searchText = value;
+                      });
+                    },
+                  ),
 
-          const SizedBox(height: 20),
+                  const SizedBox(height: 20),
 
-          Text(
-            '${filteredRepresentatives.length} Representatives',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
+                  Text(
+                    '${filteredRepresentatives.length} Representatives',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
 
-          const SizedBox(height: 12),
+                  const SizedBox(height: 12),
 
-          if (filteredRepresentatives.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('No representatives found')),
+                  if (filteredRepresentatives.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No representatives found')),
+                      ),
+                    ),
+
+                  ...filteredRepresentatives.map(
+                    (representative) => RepresentativePerformanceCard(
+                      representative: representative,
+                      onTap: () => _openRepresentativeDetails(representative),
+                    ),
+                  ),
+                ],
               ),
             ),
-
-          ...filteredRepresentatives.map((representative) {
-            return RepresentativePerformanceCard(
-              name: representative['name'] as String,
-              doctorVisits: representative['doctorVisits'] as int,
-              pharmacyVisits: representative['pharmacyVisits'] as int,
-              reports: representative['reports'] as int,
-              gifts: representative['gifts'] as int,
-              leaveDays: representative['leaveDays'] as int,
-              onTap: () {
-                _openRepresentativeDetails(representative);
-              },
-            );
-          }),
-        ],
-      ),
     );
   }
 
   Future<void> _openRepresentativeDetails(
     Map<String, dynamic> representative,
   ) async {
-    final result = await Navigator.push<Map<String, dynamic>>(
+    final result = await Navigator.push<String>(
       context,
       MaterialPageRoute(
         builder: (_) => AdminRepresentativeDetailsPage(
-          representative: Map<String, dynamic>.from(representative),
-          canEdit: widget.canManageRepresentatives,
+          representativeId: representative['id'] as int,
+          canEdit: canManageRepresentatives,
         ),
       ),
     );
 
-    if (result == null || !mounted) {
-      return;
-    }
-
-    final originalIndex = representatives.indexOf(representative);
-
-    if (originalIndex == -1) {
-      return;
-    }
-
-    final wasDeleted = result['_deleted'] == true;
-
-    setState(() {
-      if (wasDeleted) {
-        representatives.removeAt(originalIndex);
-      } else {
-        representatives[originalIndex] = result;
-      }
-    });
-
+    if (!mounted) return;
+    await _loadRepresentatives();
+    if (!mounted) return;
+    if (result == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          wasDeleted
-              ? '${representative['name']} deleted successfully'
-              : '${result['name']} updated successfully',
+          result == 'deleted'
+              ? 'Representative deleted successfully'
+              : 'Representative updated successfully',
         ),
       ),
     );
   }
 
   Future<void> _addRepresentative() async {
-    final newRepresentative = await Navigator.push<Map<String, dynamic>>(
+    final wasCreated = await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const AddAdminRepresentativePage()),
     );
 
-    if (newRepresentative == null || !mounted) {
-      return;
-    }
-
-    setState(() {
-      representatives.add(newRepresentative);
-    });
-
+    if (wasCreated != true || !mounted) return;
+    await _loadRepresentatives();
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${newRepresentative['name']} added successfully'),
-      ),
+      const SnackBar(content: Text('Representative added successfully')),
     );
   }
 }
 
-class AddAdminRepresentativePage extends StatefulWidget {
+class AddAdminRepresentativePage extends StatelessWidget {
   const AddAdminRepresentativePage({super.key});
 
   @override
-  State<AddAdminRepresentativePage> createState() =>
-      _AddAdminRepresentativePageState();
-}
-
-class _AddAdminRepresentativePageState
-    extends State<AddAdminRepresentativePage> {
-  final formKey = GlobalKey<FormState>();
-
-  final nameController = TextEditingController();
-  final usernameController = TextEditingController();
-  final phoneController = TextEditingController();
-  final areaController = TextEditingController();
-
-  @override
-  void dispose() {
-    nameController.dispose();
-    usernameController.dispose();
-    phoneController.dispose();
-    areaController.dispose();
-
-    super.dispose();
-  }
-
-  void _saveRepresentative() {
-    if (!formKey.currentState!.validate()) {
-      return;
-    }
-
-    Navigator.pop<Map<String, dynamic>>(context, {
-      'name': nameController.text.trim(),
-      'username': usernameController.text.trim(),
-      'phone': phoneController.text.trim(),
-      'area': areaController.text.trim(),
-      'doctorVisits': 0,
-      'pharmacyVisits': 0,
-      'reports': 0,
-      'gifts': 0,
-      'leaveDays': 0,
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Add Representative')),
-      body: Form(
-        key: formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            TextFormField(
-              controller: nameController,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'Full name',
-                prefixIcon: Icon(Icons.person_outline),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Representative name is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: usernameController,
-              decoration: const InputDecoration(
-                labelText: 'Username',
-                prefixIcon: Icon(Icons.account_circle_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Username is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: phoneController,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Phone number',
-                prefixIcon: Icon(Icons.phone_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Phone number is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: areaController,
-              decoration: const InputDecoration(
-                labelText: 'Assigned area',
-                prefixIcon: Icon(Icons.location_on_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Assigned area is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 24),
-
-            FilledButton.icon(
-              onPressed: _saveRepresentative,
-              icon: const Icon(Icons.save_outlined),
-              label: const Text('Save Representative'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const _AdminRepresentativeFormPage();
 }
 
 class AdminRepresentativeDetailsPage extends StatefulWidget {
-  final Map<String, dynamic> representative;
+  final int representativeId;
   final bool canEdit;
 
   const AdminRepresentativeDetailsPage({
     super.key,
-    required this.representative,
+    required this.representativeId,
     this.canEdit = true,
   });
 
@@ -6195,42 +6104,66 @@ class AdminRepresentativeDetailsPage extends StatefulWidget {
 
 class _AdminRepresentativeDetailsPageState
     extends State<AdminRepresentativeDetailsPage> {
-  late Map<String, dynamic> representative;
+  Map<String, dynamic>? representative;
+  bool isLoading = true;
+  bool isDeleting = false;
+  String? errorMessage;
   bool wasUpdated = false;
 
   @override
   void initState() {
     super.initState();
 
-    representative = Map<String, dynamic>.from(widget.representative);
+    _loadRepresentative();
+  }
+
+  Future<void> _loadRepresentative() async {
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+    try {
+      final response = await apiClient.get(
+        '/representatives/${widget.representativeId}/',
+      );
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) throw const FormatException();
+      if (!mounted) return;
+      setState(() {
+        representative = Map<String, dynamic>.from(decoded);
+        isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'Could not load representative details.';
+      });
+    }
   }
 
   void _closePage() {
     if (wasUpdated) {
-      Navigator.pop<Map<String, dynamic>>(context, representative);
+      Navigator.pop(context, 'updated');
     } else {
       Navigator.pop(context);
     }
   }
 
   Future<void> _editRepresentative() async {
-    final updatedRepresentative = await Navigator.push<Map<String, dynamic>>(
+    final wasSaved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => EditAdminRepresentativePage(
-          representative: Map<String, dynamic>.from(representative),
+          representative: Map<String, dynamic>.from(representative!),
         ),
       ),
     );
 
-    if (updatedRepresentative == null || !mounted) {
-      return;
-    }
-
-    setState(() {
-      representative = updatedRepresentative;
-      wasUpdated = true;
-    });
+    if (wasSaved != true || !mounted) return;
+    wasUpdated = true;
+    await _loadRepresentative();
   }
 
   Future<void> _deleteRepresentative() async {
@@ -6241,7 +6174,7 @@ class _AdminRepresentativeDetailsPageState
           title: const Text('Delete Representative?'),
           content: Text(
             'Are you sure you want to delete '
-            '"${representative['name']}"? '
+            '"${representative!['full_name']}"? '
             'This action cannot be undone.',
           ),
           actions: [
@@ -6267,16 +6200,30 @@ class _AdminRepresentativeDetailsPageState
       return;
     }
 
-    Navigator.pop<Map<String, dynamic>>(context, {
-      '_deleted': true,
-      ...representative,
-    });
+    setState(() => isDeleting = true);
+    try {
+      final response = await apiClient.delete(
+        '/representatives/${widget.representativeId}/',
+      );
+      if (response.statusCode != 204 && response.statusCode != 200) {
+        throw Exception(_apiErrorMessage(response.body, 'Delete failed.'));
+      }
+      if (!mounted) return;
+      wasUpdated = false;
+      Navigator.pop(context, 'deleted');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => isDeleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_exceptionMessage(error, 'Delete failed.'))),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !wasUpdated,
+      canPop: true,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
           return;
@@ -6292,201 +6239,119 @@ class _AdminRepresentativeDetailsPageState
             icon: const Icon(Icons.arrow_back),
           ),
           actions: [
-            if (widget.canEdit)
+            if (widget.canEdit && representative != null)
               IconButton(
                 tooltip: 'Edit Representative',
-                onPressed: _editRepresentative,
+                onPressed: isDeleting ? null : _editRepresentative,
                 icon: const Icon(Icons.edit_outlined),
               ),
-            if (widget.canEdit)
+            if (widget.canEdit && representative != null)
               IconButton(
                 tooltip: 'Delete Representative',
-                onPressed: _deleteRepresentative,
+                onPressed: isDeleting ? null : _deleteRepresentative,
                 icon: const Icon(Icons.delete_outline),
               ),
           ],
         ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            CircleAvatar(
-              radius: 42,
-              child: Text(
-                _initials(representative['name']?.toString() ?? ''),
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            Text(
-              representative['name']?.toString() ?? '',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
-
-            const SizedBox(height: 24),
-
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
+        body: isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : errorMessage != null
+            ? Center(
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    _RepresentativeInfoRow(
-                      label: 'Username',
-                      value:
-                          representative['username']?.toString().isNotEmpty ==
-                              true
-                          ? representative['username'].toString()
-                          : 'Not provided',
-                    ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Phone',
-                      value:
-                          representative['phone']?.toString().isNotEmpty == true
-                          ? representative['phone'].toString()
-                          : 'Not provided',
-                    ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Assigned area',
-                      value:
-                          representative['area']?.toString().isNotEmpty == true
-                          ? representative['area'].toString()
-                          : 'Not provided',
+                    Text(errorMessage!),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: _loadRepresentative,
+                      child: const Text('Retry'),
                     ),
                   ],
                 ),
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            const Text(
-              'Performance',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-
-            const SizedBox(height: 12),
-
-            Card(
-              child: Padding(
+              )
+            : ListView(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    _RepresentativeInfoRow(
-                      label: 'Doctor visits',
-                      value: '${representative['doctorVisits'] ?? 0}',
+                children: [
+                  CircleAvatar(
+                    radius: 42,
+                    child: Text(
+                      _initials(representative!['full_name']?.toString() ?? ''),
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Pharmacy visits',
-                      value: '${representative['pharmacyVisits'] ?? 0}',
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  Text(
+                    representative!['full_name']?.toString() ?? '',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
                     ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Reports',
-                      value: '${representative['reports'] ?? 0}',
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          _RepresentativeInfoRow(
+                            label: 'Username',
+                            value:
+                                representative!['username']
+                                        ?.toString()
+                                        .isNotEmpty ==
+                                    true
+                                ? representative!['username'].toString()
+                                : 'Not provided',
+                          ),
+                          const Divider(),
+                          _RepresentativeInfoRow(
+                            label: 'Email',
+                            value: _displayRepresentativeValue(
+                              representative!['email'],
+                            ),
+                          ),
+                          const Divider(),
+                          _RepresentativeInfoRow(
+                            label: 'Phone',
+                            value: _displayRepresentativeValue(
+                              representative!['phone'],
+                            ),
+                          ),
+                          const Divider(),
+                          _RepresentativeInfoRow(
+                            label: 'Assigned area',
+                            value: _displayRepresentativeValue(
+                              representative!['area_name'],
+                            ),
+                          ),
+                          const Divider(),
+                          _RepresentativeInfoRow(
+                            label: 'Manager',
+                            value: _displayRepresentativeValue(
+                              representative!['manager_name'],
+                            ),
+                          ),
+                          const Divider(),
+                          _RepresentativeInfoRow(
+                            label: 'Status',
+                            value: representative!['is_active'] == true
+                                ? 'Active'
+                                : 'Disabled',
+                          ),
+                        ],
+                      ),
                     ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Gifts',
-                      value: '${representative['gifts'] ?? 0}',
-                    ),
-                    const Divider(),
-                    _RepresentativeInfoRow(
-                      label: 'Leave days',
-                      value: '${representative['leaveDays'] ?? 0}',
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ),
-
-            const SizedBox(height: 20),
-
-            const Text(
-              'Representative Management',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-
-            const SizedBox(height: 12),
-
-            AdminDashboardTile(
-              title: 'View Reports',
-              subtitle: 'Open all reports added by this representative',
-              icon: Icons.assignment_outlined,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AdminRepresentativeReportsPage(
-                      representativeName:
-                          representative['name']?.toString() ?? '',
-                    ),
-                  ),
-                );
-              },
-            ),
-
-            AdminDashboardTile(
-              title: 'View Doctors',
-              subtitle: 'Doctors assigned to this representative',
-              icon: Icons.medical_services_outlined,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AdminRepresentativeEntitiesPage(
-                      representativeName:
-                          representative['name']?.toString() ?? '',
-                      entityType: 'Doctors',
-                    ),
-                  ),
-                );
-              },
-            ),
-
-            AdminDashboardTile(
-              title: 'View Pharmacies',
-              subtitle: 'Pharmacies assigned to this representative',
-              icon: Icons.local_pharmacy_outlined,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AdminRepresentativeEntitiesPage(
-                      representativeName:
-                          representative['name']?.toString() ?? '',
-                      entityType: 'Pharmacies',
-                    ),
-                  ),
-                );
-              },
-            ),
-
-            AdminDashboardTile(
-              title: 'View Gifts',
-              subtitle: 'Gifts distributed by this representative',
-              icon: Icons.card_giftcard_outlined,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AdminRepresentativeGiftsPage(
-                      representativeName:
-                          representative['name']?.toString() ?? '',
-                    ),
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -6535,182 +6400,390 @@ class _RepresentativeInfoRow extends StatelessWidget {
   }
 }
 
-class EditAdminRepresentativePage extends StatefulWidget {
+class EditAdminRepresentativePage extends StatelessWidget {
   final Map<String, dynamic> representative;
 
   const EditAdminRepresentativePage({super.key, required this.representative});
 
   @override
-  State<EditAdminRepresentativePage> createState() =>
-      _EditAdminRepresentativePageState();
+  Widget build(BuildContext context) =>
+      _AdminRepresentativeFormPage(representative: representative);
 }
 
-class _EditAdminRepresentativePageState
-    extends State<EditAdminRepresentativePage> {
-  final formKey = GlobalKey<FormState>();
+class _AdminRepresentativeFormPage extends StatefulWidget {
+  final Map<String, dynamic>? representative;
 
-  late final TextEditingController nameController;
+  const _AdminRepresentativeFormPage({this.representative});
+
+  @override
+  State<_AdminRepresentativeFormPage> createState() =>
+      _AdminRepresentativeFormPageState();
+}
+
+class _AdminRepresentativeFormPageState
+    extends State<_AdminRepresentativeFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController firstNameController;
+  late final TextEditingController lastNameController;
   late final TextEditingController usernameController;
+  late final TextEditingController passwordController;
+  late final TextEditingController emailController;
   late final TextEditingController phoneController;
-  late final TextEditingController areaController;
+  List<Map<String, dynamic>> managers = [];
+  List<Map<String, dynamic>> areas = [];
+  int? selectedManagerId;
+  int? selectedAreaId;
+  bool isActive = true;
+  bool isLoadingOptions = true;
+  bool isSaving = false;
+  String? optionsError;
+  String? saveError;
+
+  bool get isEditing => widget.representative != null;
 
   @override
   void initState() {
     super.initState();
 
-    nameController = TextEditingController(
-      text: widget.representative['name']?.toString() ?? '',
+    final representative = widget.representative;
+    firstNameController = TextEditingController(
+      text: representative?['first_name']?.toString() ?? '',
     );
-
+    lastNameController = TextEditingController(
+      text: representative?['last_name']?.toString() ?? '',
+    );
     usernameController = TextEditingController(
-      text: widget.representative['username']?.toString() ?? '',
+      text: representative?['username']?.toString() ?? '',
     );
-
+    passwordController = TextEditingController();
+    emailController = TextEditingController(
+      text: representative?['email']?.toString() ?? '',
+    );
     phoneController = TextEditingController(
-      text: widget.representative['phone']?.toString() ?? '',
+      text: representative?['phone']?.toString() ?? '',
     );
-
-    areaController = TextEditingController(
-      text: widget.representative['area']?.toString() ?? '',
-    );
+    selectedManagerId = _asInt(representative?['manager']);
+    selectedAreaId = _asInt(representative?['area']);
+    isActive = representative?['is_active'] != false;
+    _loadOptions();
   }
 
   @override
   void dispose() {
-    nameController.dispose();
+    firstNameController.dispose();
+    lastNameController.dispose();
     usernameController.dispose();
+    passwordController.dispose();
+    emailController.dispose();
     phoneController.dispose();
-    areaController.dispose();
-
     super.dispose();
   }
 
-  void _saveChanges() {
-    if (!formKey.currentState!.validate()) {
-      return;
+  Future<void> _loadOptions() async {
+    setState(() {
+      isLoadingOptions = true;
+      optionsError = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/managers/'),
+        apiClient.get('/areas/'),
+      ]);
+      if (responses.any((response) => response.statusCode != 200)) {
+        throw Exception();
+      }
+      final managerItems = _decodeApiList(
+        jsonDecode(responses[0].body),
+      ).where((manager) => manager['role'] == 'manager').toList();
+      final areaItems = _decodeApiList(jsonDecode(responses[1].body));
+      if (!mounted) return;
+      setState(() {
+        managers = managerItems;
+        areas = areaItems;
+        isLoadingOptions = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoadingOptions = false;
+        optionsError = 'Could not load managers and areas.';
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    if (!formKey.currentState!.validate() || isSaving) return;
+    setState(() {
+      isSaving = true;
+      saveError = null;
+    });
+    final body = <String, dynamic>{
+      'first_name': firstNameController.text.trim(),
+      'last_name': lastNameController.text.trim(),
+      'username': usernameController.text.trim(),
+      'email': emailController.text.trim(),
+      'phone': phoneController.text.trim(),
+      'manager': selectedManagerId,
+      'area': selectedAreaId,
+      'is_active': isActive,
+    };
+    if (passwordController.text.isNotEmpty) {
+      body['password'] = passwordController.text;
     }
 
-    Navigator.pop<Map<String, dynamic>>(context, {
-      ...widget.representative,
-      'name': nameController.text.trim(),
-      'username': usernameController.text.trim(),
-      'phone': phoneController.text.trim(),
-      'area': areaController.text.trim(),
-    });
+    try {
+      final response = isEditing
+          ? await apiClient.patch(
+              '/representatives/${widget.representative!['id']}/',
+              body: body,
+            )
+          : await apiClient.post('/representatives/', body: body);
+      final expectedStatus = isEditing ? 200 : 201;
+      if (response.statusCode != expectedStatus) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not save representative.'),
+        );
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        isSaving = false;
+        saveError = _exceptionMessage(error, 'Could not save representative.');
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Edit Representative')),
-      body: Form(
-        key: formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            TextFormField(
-              controller: nameController,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'Full name',
-                prefixIcon: Icon(Icons.person_outline),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Representative name is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: usernameController,
-              decoration: const InputDecoration(
-                labelText: 'Username',
-                prefixIcon: Icon(Icons.account_circle_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Username is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: phoneController,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Phone number',
-                prefixIcon: Icon(Icons.phone_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Phone number is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            TextFormField(
-              controller: areaController,
-              decoration: const InputDecoration(
-                labelText: 'Assigned area',
-                prefixIcon: Icon(Icons.location_on_outlined),
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Assigned area is required';
-                }
-
-                return null;
-              },
-            ),
-
-            const SizedBox(height: 24),
-
-            FilledButton.icon(
-              onPressed: _saveChanges,
-              icon: const Icon(Icons.save_outlined),
-              label: const Text('Save Changes'),
-            ),
-          ],
-        ),
+      appBar: AppBar(
+        title: Text(isEditing ? 'Edit Representative' : 'Add Representative'),
       ),
+      body: isLoadingOptions
+          ? const Center(child: CircularProgressIndicator())
+          : optionsError != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(optionsError!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadOptions,
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            )
+          : Form(
+              key: formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextFormField(
+                    controller: firstNameController,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'First name',
+                      prefixIcon: Icon(Icons.person_outline),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'First name is required';
+                      }
+
+                      return null;
+                    },
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  TextFormField(
+                    controller: lastNameController,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Last name',
+                      prefixIcon: Icon(Icons.person_outline),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Last name is required'
+                        : null,
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  TextFormField(
+                    controller: usernameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Username',
+                      prefixIcon: Icon(Icons.account_circle_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Username is required';
+                      }
+
+                      return null;
+                    },
+                  ),
+
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: passwordController,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: isEditing
+                          ? 'New password (optional)'
+                          : 'Password',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      if (!isEditing && (value == null || value.isEmpty)) {
+                        return 'Password is required';
+                      }
+                      if (value != null &&
+                          value.isNotEmpty &&
+                          value.length < 6) {
+                        return 'Password must be at least 6 characters';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: emailController,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Email (optional)',
+                      prefixIcon: Icon(Icons.email_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: phoneController,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Phone number',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Phone number is required'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    initialValue:
+                        managers.any(
+                          (manager) =>
+                              _asInt(manager['id']) == selectedManagerId,
+                        )
+                        ? selectedManagerId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Manager',
+                      prefixIcon: Icon(Icons.supervisor_account_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    items: managers
+                        .map(
+                          (manager) => DropdownMenuItem<int>(
+                            value: _asInt(manager['id']),
+                            child: Text(
+                              manager['full_name']
+                                          ?.toString()
+                                          .trim()
+                                          .isNotEmpty ==
+                                      true
+                                  ? manager['full_name'].toString()
+                                  : manager['username']?.toString() ?? '',
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => selectedManagerId = value,
+                    validator: (value) =>
+                        value == null ? 'Manager is required' : null,
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    initialValue:
+                        areas.any(
+                          (area) => _asInt(area['id']) == selectedAreaId,
+                        )
+                        ? selectedAreaId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Assigned area',
+                      prefixIcon: Icon(Icons.location_on_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    items: areas
+                        .map(
+                          (area) => DropdownMenuItem<int>(
+                            value: _asInt(area['id']),
+                            child: Text(area['name']?.toString() ?? ''),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) => selectedAreaId = value,
+                    validator: (value) =>
+                        value == null ? 'Area is required' : null,
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Active account'),
+                    subtitle: const Text(
+                      'Disabled representatives cannot sign in',
+                    ),
+                    value: isActive,
+                    onChanged: isSaving
+                        ? null
+                        : (value) => setState(() => isActive = value),
+                  ),
+                  if (saveError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      saveError!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: isSaving ? null : _save,
+                    icon: isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(isSaving ? 'Saving...' : 'Save Representative'),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }
 
 class RepresentativePerformanceCard extends StatelessWidget {
-  final String name;
-  final int doctorVisits;
-  final int pharmacyVisits;
-  final int reports;
-  final int gifts;
-  final int leaveDays;
+  final Map<String, dynamic> representative;
   final VoidCallback? onTap;
 
   const RepresentativePerformanceCard({
     super.key,
-    required this.name,
-    required this.doctorVisits,
-    required this.pharmacyVisits,
-    required this.reports,
-    required this.gifts,
-    required this.leaveDays,
+    required this.representative,
     this.onTap,
   });
 
@@ -6732,16 +6805,35 @@ class RepresentativePerformanceCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      name,
+                      representative['full_name']?.toString() ?? '',
                       style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Text('$reports reports this month'),
+                    Text('@${representative['username'] ?? ''}'),
                     const SizedBox(height: 4),
-                    Text('${doctorVisits + pharmacyVisits} total visits'),
+                    Text(
+                      [
+                            representative['area_name'],
+                            representative['manager_name'],
+                          ]
+                          .where(
+                            (value) =>
+                                value != null && value.toString().isNotEmpty,
+                          )
+                          .join(' • '),
+                    ),
+                    const SizedBox(height: 6),
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        representative['is_active'] == true
+                            ? 'Active'
+                            : 'Disabled',
+                      ),
+                    ),
                   ],
                 ),
               ),
