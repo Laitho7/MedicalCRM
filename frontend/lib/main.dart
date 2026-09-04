@@ -4598,7 +4598,7 @@ class _LeaveFormPageState extends State<LeaveFormPage> {
   }
 }
 
-class AdminDashboardPage extends StatelessWidget {
+class AdminDashboardPage extends StatefulWidget {
   final String role;
   final String signedInName;
 
@@ -4608,8 +4608,22 @@ class AdminDashboardPage extends StatelessWidget {
     required this.signedInName,
   });
 
+  @override
+  State<AdminDashboardPage> createState() => _AdminDashboardPageState();
+}
+
+class _AdminDashboardPageState extends State<AdminDashboardPage> {
+  Map<String, dynamic>? dashboardSummary;
+  bool isLoadingDashboard = true;
+  String? dashboardError;
+
+  String get role => widget.role;
+  String get signedInName => widget.signedInName;
+
   bool get isGeneralManager => role == 'general_manager';
 
+  // Temporary compatibility data for the still-mock-driven management pages.
+  // Dashboard metrics do not depend on this list.
   List<String> get visibleRepresentativeNames {
     if (isGeneralManager) {
       return const ['Ahmad Ali', 'Omar Hassan', 'Khaled Mahmoud'];
@@ -4623,14 +4637,73 @@ class AdminDashboardPage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final representativeCount = visibleRepresentativeNames.length;
-    final doctorCount = isGeneralManager ? 430 : representativeCount * 74;
-    final pharmacyCount = isGeneralManager ? 185 : representativeCount * 31;
-    final reportCount = isGeneralManager ? 1240 : representativeCount * 60;
-    final giftCount = isGeneralManager ? 210 : representativeCount * 11;
-    final leaveCount = isGeneralManager ? 2 : (representativeCount > 1 ? 1 : 0);
+  void initState() {
+    super.initState();
+    _loadDashboard();
+  }
 
+  Future<void> _loadDashboard() async {
+    if (mounted) {
+      setState(() {
+        isLoadingDashboard = true;
+        dashboardError = null;
+      });
+    }
+
+    try {
+      final response = await apiClient.get('/dashboard/');
+      if (response.statusCode != 200) {
+        throw Exception('Dashboard request failed: ${response.statusCode}');
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) {
+        throw const FormatException('Invalid dashboard data');
+      }
+
+      final summary = Map<String, dynamic>.from(decoded);
+      const requiredFields = [
+        'role',
+        'representatives_count',
+        'doctors_count',
+        'pharmacies_count',
+        'monthly_reports_count',
+        'due_recurring_gifts_count',
+        'active_or_upcoming_leaves_count',
+        'today_reports_count',
+        'draft_reports_count',
+        'upcoming_events_count',
+        'supportive_doctors_count',
+        'non_supportive_doctors_count',
+        'supportive_pharmacies_count',
+        'non_supportive_pharmacies_count',
+      ];
+      if (requiredFields.any((field) => !summary.containsKey(field))) {
+        throw const FormatException('Incomplete dashboard data');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        dashboardSummary = summary;
+        isLoadingDashboard = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoadingDashboard = false;
+        dashboardError = 'Could not load dashboard summary.';
+      });
+    }
+  }
+
+  int _count(String field) {
+    final value = dashboardSummary![field];
+    if (value is int) return value;
+    return int.tryParse('$value') ?? 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Admin Dashboard'),
@@ -4643,215 +4716,292 @@ class AdminDashboardPage extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                child: Icon(
-                  isGeneralManager
-                      ? Icons.admin_panel_settings_outlined
-                      : Icons.supervisor_account_outlined,
-                ),
+      body: isLoadingDashboard
+          ? const Center(child: CircularProgressIndicator())
+          : dashboardError != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(dashboardError!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadDashboard,
+                    child: const Text('Retry'),
+                  ),
+                ],
               ),
-              title: Text(
-                signedInName,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                isGeneralManager
-                    ? 'General Manager • Full company access'
-                    : 'Manager • Showing only your representatives',
-              ),
-              trailing: Chip(
-                label: Text(isGeneralManager ? 'Full View' : 'Team View'),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadDashboard,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Card(
+                    child: ListTile(
+                      leading: CircleAvatar(
+                        child: Icon(
+                          isGeneralManager
+                              ? Icons.admin_panel_settings_outlined
+                              : Icons.supervisor_account_outlined,
+                        ),
+                      ),
+                      title: Text(
+                        signedInName,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: Text(
+                        isGeneralManager
+                            ? 'General Manager • Full company access'
+                            : 'Manager • Showing only your representatives',
+                      ),
+                      trailing: Chip(
+                        label: Text(
+                          isGeneralManager ? 'Full View' : 'Team View',
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        isGeneralManager
+                            ? 'Full access: view and manage all company data and accounts.'
+                            : 'Team access: view-only data for your assigned representatives.',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Overview',
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 16),
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    childAspectRatio: 1.35,
+                    children: [
+                      AdminStatisticCard(
+                        title: 'Representatives',
+                        value: '${_count('representatives_count')}',
+                        icon: Icons.badge_outlined,
+                      ),
+                      AdminStatisticCard(
+                        title: 'Doctors',
+                        value: '${_count('doctors_count')}',
+                        icon: Icons.medical_services_outlined,
+                      ),
+                      AdminStatisticCard(
+                        title: 'Pharmacies',
+                        value: '${_count('pharmacies_count')}',
+                        icon: Icons.local_pharmacy_outlined,
+                      ),
+                      AdminStatisticCard(
+                        title: 'Reports This Month',
+                        value: '${_count('monthly_reports_count')}',
+                        icon: Icons.description_outlined,
+                      ),
+                      AdminStatisticCard(
+                        title: 'Due Recurring Gifts',
+                        value: '${_count('due_recurring_gifts_count')}',
+                        icon: Icons.card_giftcard,
+                      ),
+                      AdminStatisticCard(
+                        title: 'Active / Upcoming Leaves',
+                        value: '${_count('active_or_upcoming_leaves_count')}',
+                        icon: Icons.beach_access_outlined,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Current Activity',
+                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        children: [
+                          _AdminMetricRow(
+                            label: 'Reports Today',
+                            value: _count('today_reports_count'),
+                            icon: Icons.today_outlined,
+                          ),
+                          _AdminMetricRow(
+                            label: 'Draft Reports',
+                            value: _count('draft_reports_count'),
+                            icon: Icons.edit_note_outlined,
+                          ),
+                          _AdminMetricRow(
+                            label: 'Upcoming Events',
+                            value: _count('upcoming_events_count'),
+                            icon: Icons.event_outlined,
+                          ),
+                          const Divider(height: 1),
+                          _AdminMetricRow(
+                            label: 'Supportive / Non-supportive Doctors',
+                            value: _count('supportive_doctors_count'),
+                            secondaryValue: _count(
+                              'non_supportive_doctors_count',
+                            ),
+                            icon: Icons.medical_services_outlined,
+                          ),
+                          _AdminMetricRow(
+                            label: 'Supportive / Non-supportive Pharmacies',
+                            value: _count('supportive_pharmacies_count'),
+                            secondaryValue: _count(
+                              'non_supportive_pharmacies_count',
+                            ),
+                            icon: Icons.local_pharmacy_outlined,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Management',
+                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  AdminDashboardTile(
+                    title: 'Representatives',
+                    subtitle: isGeneralManager
+                        ? 'View and manage all representatives'
+                        : 'View representatives assigned to you',
+                    icon: Icons.groups_outlined,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminRepresentativesPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                            canManageRepresentatives: isGeneralManager,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  if (isGeneralManager)
+                    AdminDashboardTile(
+                      title: 'Managers & Accounts',
+                      subtitle: 'Manage manager accounts and team assignments',
+                      icon: Icons.manage_accounts_outlined,
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AdminManagersPage(),
+                          ),
+                        );
+                      },
+                    ),
+                  AdminDashboardTile(
+                    title: 'Monthly Summary',
+                    subtitle: isGeneralManager
+                        ? 'View the company monthly summary'
+                        : 'View your team monthly summary',
+                    icon: Icons.calendar_month_outlined,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminMonthlySummaryPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  AdminDashboardTile(
+                    title: 'Doctors & Pharmacies',
+                    subtitle: isGeneralManager
+                        ? 'View all registered doctors and pharmacies'
+                        : 'View customers belonging to your team',
+                    icon: Icons.local_hospital_outlined,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminEntitiesPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                            canManage: isGeneralManager,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  AdminDashboardTile(
+                    title: 'Recent Reports',
+                    subtitle: isGeneralManager
+                        ? 'Open the latest company reports'
+                        : 'Open the latest reports from your team',
+                    icon: Icons.assignment_outlined,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminRecentReportsPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  AdminDashboardTile(
+                    title: 'All Gifts & Reminders',
+                    subtitle: isGeneralManager
+                        ? 'View all gifts and reminders'
+                        : 'View gifts and reminders for your team',
+                    icon: Icons.card_giftcard_outlined,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminAllGiftsPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                            canManage: isGeneralManager,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  AdminDashboardTile(
+                    title: 'Representative Leaves',
+                    subtitle: isGeneralManager
+                        ? 'View all current, upcoming and previous leaves'
+                        : 'View leave records for your team',
+                    icon: Icons.beach_access,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdminLeavesPage(
+                            visibleRepresentativeNames:
+                                visibleRepresentativeNames,
+                            canManage: isGeneralManager,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                isGeneralManager
-                    ? 'Full access: view and manage all company data and accounts.'
-                    : 'Team access: view-only data for your assigned representatives.',
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'Overview',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 16),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            childAspectRatio: 1.35,
-            children: [
-              AdminStatisticCard(
-                title: 'Representatives',
-                value: '$representativeCount',
-                icon: Icons.badge_outlined,
-              ),
-              AdminStatisticCard(
-                title: 'Doctors',
-                value: '$doctorCount',
-                icon: Icons.medical_services_outlined,
-              ),
-              AdminStatisticCard(
-                title: 'Pharmacies',
-                value: '$pharmacyCount',
-                icon: Icons.local_pharmacy_outlined,
-              ),
-              AdminStatisticCard(
-                title: 'Reports This Month',
-                value: '$reportCount',
-                icon: Icons.description_outlined,
-              ),
-              AdminStatisticCard(
-                title: 'Gifts This Month',
-                value: '$giftCount',
-                icon: Icons.card_giftcard,
-              ),
-              AdminStatisticCard(
-                title: 'On Leave',
-                value: '$leaveCount',
-                icon: Icons.beach_access_outlined,
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          const Text(
-            'Management',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 12),
-          AdminDashboardTile(
-            title: 'Representatives',
-            subtitle: isGeneralManager
-                ? 'View and manage all representatives'
-                : 'View representatives assigned to you',
-            icon: Icons.groups_outlined,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminRepresentativesPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                    canManageRepresentatives: isGeneralManager,
-                  ),
-                ),
-              );
-            },
-          ),
-          if (isGeneralManager)
-            AdminDashboardTile(
-              title: 'Managers & Accounts',
-              subtitle: 'Manage manager accounts and team assignments',
-              icon: Icons.manage_accounts_outlined,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AdminManagersPage()),
-                );
-              },
-            ),
-          AdminDashboardTile(
-            title: 'Monthly Summary',
-            subtitle: isGeneralManager
-                ? 'View the company monthly summary'
-                : 'View your team monthly summary',
-            icon: Icons.calendar_month_outlined,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminMonthlySummaryPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                  ),
-                ),
-              );
-            },
-          ),
-          AdminDashboardTile(
-            title: 'Doctors & Pharmacies',
-            subtitle: isGeneralManager
-                ? 'View all registered doctors and pharmacies'
-                : 'View customers belonging to your team',
-            icon: Icons.local_hospital_outlined,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminEntitiesPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                    canManage: isGeneralManager,
-                  ),
-                ),
-              );
-            },
-          ),
-          AdminDashboardTile(
-            title: 'Recent Reports',
-            subtitle: isGeneralManager
-                ? 'Open the latest company reports'
-                : 'Open the latest reports from your team',
-            icon: Icons.assignment_outlined,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminRecentReportsPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                  ),
-                ),
-              );
-            },
-          ),
-          AdminDashboardTile(
-            title: 'All Gifts & Reminders',
-            subtitle: isGeneralManager
-                ? 'View all gifts and reminders'
-                : 'View gifts and reminders for your team',
-            icon: Icons.card_giftcard_outlined,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminAllGiftsPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                    canManage: isGeneralManager,
-                  ),
-                ),
-              );
-            },
-          ),
-          AdminDashboardTile(
-            title: 'Representative Leaves',
-            subtitle: isGeneralManager
-                ? 'View all current, upcoming and previous leaves'
-                : 'View leave records for your team',
-            icon: Icons.beach_access,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AdminLeavesPage(
-                    visibleRepresentativeNames: visibleRepresentativeNames,
-                    canManage: isGeneralManager,
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
     );
   }
 }
@@ -5603,6 +5753,33 @@ class _ManagerAccountFormPageState extends State<ManagerAccountFormPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _AdminMetricRow extends StatelessWidget {
+  final String label;
+  final int value;
+  final int? secondaryValue;
+  final IconData icon;
+
+  const _AdminMetricRow({
+    required this.label,
+    required this.value,
+    this.secondaryValue,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      dense: true,
+      leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
+      title: Text(label),
+      trailing: Text(
+        secondaryValue == null ? '$value' : '$value / $secondaryValue',
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
       ),
     );
   }
