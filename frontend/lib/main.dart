@@ -5010,56 +5010,81 @@ class AdminManagersPage extends StatefulWidget {
 }
 
 class _AdminManagersPageState extends State<AdminManagersPage> {
-  final List<String> allRepresentatives = const [
-    'Ahmad Ali',
-    'Omar Hassan',
-    'Khaled Mahmoud',
-  ];
-
-  final List<Map<String, dynamic>> managers = [
-    {
-      'name': 'Manager Samer',
-      'username': 'manager1',
-      'email': 'samer@company.com',
-      'phone': '0930000010',
-      'isActive': true,
-      'representatives': <String>['Ahmad Ali', 'Omar Hassan'],
-    },
-    {
-      'name': 'Manager Lina',
-      'username': 'manager2',
-      'email': 'lina@company.com',
-      'phone': '0930000011',
-      'isActive': true,
-      'representatives': <String>['Khaled Mahmoud'],
-    },
-  ];
-
+  List<Map<String, dynamic>> profiles = [];
+  List<Map<String, dynamic>> representatives = [];
   String searchText = '';
+  bool isLoading = true;
+  String? errorMessage;
+
+  List<Map<String, dynamic>> get managers =>
+      profiles.where((item) => item['role'] == 'manager').toList();
+
+  Map<String, dynamic>? get generalManager {
+    for (final item in profiles) {
+      if (item['role'] == 'general_manager') return item;
+    }
+    return null;
+  }
 
   List<Map<String, dynamic>> get filteredManagers {
     final query = searchText.trim().toLowerCase();
     if (query.isEmpty) return managers;
 
     return managers.where((manager) {
-      return manager['name'].toString().toLowerCase().contains(query) ||
+      return manager['full_name'].toString().toLowerCase().contains(query) ||
           manager['username'].toString().toLowerCase().contains(query) ||
           manager['email'].toString().toLowerCase().contains(query);
     }).toList();
   }
 
-  Set<String> get assignedRepresentatives {
-    return managers
-        .expand<String>(
-          (manager) => List<String>.from(manager['representatives'] as List),
-        )
-        .toSet();
+  List<Map<String, dynamic>> assignedTo(dynamic managerId) {
+    return representatives
+        .where((item) => _asInt(item['manager']) == _asInt(managerId))
+        .toList();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/managers/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses.any((response) => response.statusCode != 200)) {
+        throw Exception();
+      }
+      final loadedProfiles = _decodeApiList(jsonDecode(responses[0].body));
+      final loadedRepresentatives = _decodeApiList(
+        jsonDecode(responses[1].body),
+      );
+      if (!mounted) return;
+      setState(() {
+        profiles = loadedProfiles;
+        representatives = loadedRepresentatives;
+        isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'Could not load manager accounts.';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final unassigned = allRepresentatives
-        .where((name) => !assignedRepresentatives.contains(name))
+    final unassigned = representatives
+        .where((item) => item['manager'] == null)
         .toList();
 
     return Scaffold(
@@ -5073,121 +5098,155 @@ class _AdminManagersPageState extends State<AdminManagersPage> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Card(
-            child: ListTile(
-              leading: CircleAvatar(
-                child: Icon(Icons.admin_panel_settings_outlined),
-              ),
-              title: Text(
-                'General Manager',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text('generalmanager • Full company access'),
-              trailing: Chip(label: Text('Owner')),
-            ),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search Managers',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (value) => setState(() => searchText = value),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _ManagerSummaryCard(
-                  label: 'Managers',
-                  value: '${managers.length}',
-                  icon: Icons.supervisor_account_outlined,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _ManagerSummaryCard(
-                  label: 'Unassigned Reps',
-                  value: '${unassigned.length}',
-                  icon: Icons.person_off_outlined,
-                ),
-              ),
-            ],
-          ),
-          if (unassigned.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Unassigned Representatives',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(unassigned.join(', ')),
-                  ],
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 16),
-          Text(
-            '${filteredManagers.length} Manager Accounts',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 12),
-          if (filteredManagers.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('No managers found')),
-              ),
-            ),
-          ...filteredManagers.map((manager) {
-            final representatives = List<String>.from(
-              manager['representatives'] as List,
-            );
-            final isActive = manager['isActive'] == true;
-
-            return Card(
-              margin: const EdgeInsets.only(bottom: 12),
-              child: ListTile(
-                onTap: () => _openManagerDetails(manager),
-                leading: CircleAvatar(
-                  child: Icon(
-                    isActive
-                        ? Icons.supervisor_account_outlined
-                        : Icons.person_off_outlined,
+      body: isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : errorMessage != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(errorMessage!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadData,
+                    child: const Text('Retry'),
                   ),
-                ),
-                title: Text(
-                  manager['name'].toString(),
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(
-                  '${manager['username']}\n'
-                  '${representatives.length} representative${representatives.length == 1 ? '' : 's'}: '
-                  '${representatives.isEmpty ? 'None assigned' : representatives.join(', ')}',
-                ),
-                isThreeLine: true,
-                trailing: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Chip(label: Text(isActive ? 'Active' : 'Disabled')),
-                  ],
-                ),
+                ],
               ),
-            );
-          }),
-        ],
-      ),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadData,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (generalManager != null)
+                    Card(
+                      child: ListTile(
+                        leading: const CircleAvatar(
+                          child: Icon(Icons.admin_panel_settings_outlined),
+                        ),
+                        title: Text(
+                          _managerDisplayName(generalManager!),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '@${generalManager!['username']} • Full company access',
+                        ),
+                        trailing: const Chip(label: Text('Owner')),
+                      ),
+                    )
+                  else
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(18),
+                        child: Text('General Manager profile not found'),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search Managers',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) => setState(() => searchText = value),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ManagerSummaryCard(
+                          label: 'Managers',
+                          value: '${managers.length}',
+                          icon: Icons.supervisor_account_outlined,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _ManagerSummaryCard(
+                          label: 'Unassigned Reps',
+                          value: '${unassigned.length}',
+                          icon: Icons.person_off_outlined,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (unassigned.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Unassigned Representatives',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              unassigned
+                                  .map(_representativeDisplayName)
+                                  .join(', '),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Text(
+                    '${filteredManagers.length} Manager Accounts',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (filteredManagers.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No managers found')),
+                      ),
+                    ),
+                  ...filteredManagers.map((manager) {
+                    final assigned = assignedTo(manager['id']);
+                    final isActive = manager['is_active'] == true;
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: ListTile(
+                        onTap: () => _openManagerDetails(manager),
+                        leading: CircleAvatar(
+                          child: Icon(
+                            isActive
+                                ? Icons.supervisor_account_outlined
+                                : Icons.person_off_outlined,
+                          ),
+                        ),
+                        title: Text(
+                          _managerDisplayName(manager),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '@${manager['username']}\n'
+                          '${assigned.length} representative${assigned.length == 1 ? '' : 's'}',
+                        ),
+                        isThreeLine: true,
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Chip(label: Text(isActive ? 'Active' : 'Disabled')),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _addManager,
         icon: const Icon(Icons.add),
@@ -5197,64 +5256,39 @@ class _AdminManagersPageState extends State<AdminManagersPage> {
   }
 
   Future<void> _addManager() async {
-    final result = await Navigator.push<Map<String, dynamic>>(
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => ManagerAccountFormPage(
-          title: 'Add Manager',
-          allRepresentatives: allRepresentatives,
-          unavailableRepresentatives: assignedRepresentatives,
-        ),
+        builder: (_) => const ManagerAccountFormPage(title: 'Add Manager'),
       ),
     );
 
-    if (result == null || !mounted) return;
-
-    setState(() => managers.add(result));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${result['name']} added successfully')),
-    );
+    if (result != true || !mounted) return;
+    await _loadData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Manager added successfully')));
   }
 
   Future<void> _openManagerDetails(Map<String, dynamic> manager) async {
-    final otherAssignments = managers
-        .where((item) => !identical(item, manager))
-        .expand<String>(
-          (item) => List<String>.from(item['representatives'] as List),
-        )
-        .toSet();
-
-    final result = await Navigator.push<Map<String, dynamic>>(
+    final result = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => ManagerAccountDetailsPage(
-          manager: Map<String, dynamic>.from(manager),
-          allRepresentatives: allRepresentatives,
-          unavailableRepresentatives: otherAssignments,
-        ),
+        builder: (_) =>
+            ManagerAccountDetailsPage(managerId: _asInt(manager['id'])!),
       ),
     );
 
-    if (result == null || !mounted) return;
-
-    final index = managers.indexOf(manager);
-    if (index == -1) return;
-
-    final wasDeleted = result['_deleted'] == true;
-    setState(() {
-      if (wasDeleted) {
-        managers.removeAt(index);
-      } else {
-        managers[index] = result;
-      }
-    });
-
+    if (!mounted) return;
+    await _loadData();
+    if (!mounted || result == null) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          wasDeleted
-              ? '${manager['name']} deleted successfully'
-              : '${result['name']} updated successfully',
+          result == 'deleted'
+              ? 'Manager deleted successfully'
+              : 'Manager account updated successfully',
         ),
       ),
     );
@@ -5295,16 +5329,8 @@ class _ManagerSummaryCard extends StatelessWidget {
 }
 
 class ManagerAccountDetailsPage extends StatefulWidget {
-  final Map<String, dynamic> manager;
-  final List<String> allRepresentatives;
-  final Set<String> unavailableRepresentatives;
-
-  const ManagerAccountDetailsPage({
-    super.key,
-    required this.manager,
-    required this.allRepresentatives,
-    required this.unavailableRepresentatives,
-  });
+  final int managerId;
+  const ManagerAccountDetailsPage({super.key, required this.managerId});
 
   @override
   State<ManagerAccountDetailsPage> createState() =>
@@ -5312,6 +5338,624 @@ class ManagerAccountDetailsPage extends StatefulWidget {
 }
 
 class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
+  Map<String, dynamic>? manager;
+  List<Map<String, dynamic>> representatives = [];
+  bool loading = true;
+  bool busy = false;
+  String? error;
+  bool changed = false;
+
+  List<Map<String, dynamic>> get assigned => representatives
+      .where((item) => _asInt(item['manager']) == widget.managerId)
+      .toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/managers/${widget.managerId}/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses.any((item) => item.statusCode != 200)) throw Exception();
+      final profile = jsonDecode(responses[0].body);
+      if (profile is! Map) throw const FormatException();
+      if (!mounted) return;
+      setState(() {
+        manager = Map<String, dynamic>.from(profile);
+        representatives = _decodeApiList(jsonDecode(responses[1].body));
+        loading = false;
+        busy = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        busy = false;
+        error = 'Could not load manager account.';
+      });
+    }
+  }
+
+  void _close() => Navigator.pop(context, changed ? 'updated' : null);
+
+  Future<void> _edit() async {
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            ManagerAccountFormPage(title: 'Edit Manager', manager: manager),
+      ),
+    );
+    if (saved == true && mounted) {
+      changed = true;
+      await _load();
+    }
+  }
+
+  Future<void> _toggle() async {
+    final active = manager!['is_active'] == true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(active ? 'Disable Manager?' : 'Enable Manager?'),
+        content: Text(
+          active
+              ? 'This manager will not be able to sign in.'
+              : 'This manager will be able to sign in again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(active ? 'Disable' : 'Enable'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final response = await apiClient.patch(
+        '/managers/${widget.managerId}/',
+        body: {'role': 'manager', 'is_active': !active},
+      );
+      if (response.statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not update manager status.'),
+        );
+      }
+      changed = true;
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(active ? 'Manager disabled' : 'Manager enabled'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _exceptionMessage(e, 'Could not update manager status.'),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _delete() async {
+    if (assigned.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Reassign or unassign this manager’s representatives before deleting the account.',
+          ),
+        ),
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Manager?'),
+        content: Text(
+          'Delete ${_managerDisplayName(manager!)} permanently? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final response = await apiClient.delete('/managers/${widget.managerId}/');
+      if (response.statusCode != 204 && response.statusCode != 200) {
+        throw Exception(_apiErrorMessage(response.body, 'Delete failed.'));
+      }
+      if (mounted) {
+        Navigator.pop(context, 'deleted');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_exceptionMessage(e, 'Delete failed.'))),
+      );
+    }
+  }
+
+  Future<void> _manageTeam() async {
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ManageManagerTeamPage(
+          manager: manager!,
+          representatives: representatives,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
+    if (!mounted || result == null) return;
+    changed = true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result == 'updated'
+              ? 'Team assignments updated'
+              : 'Some assignments failed. Server data was reloaded.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Manager Account'),
+      leading: IconButton(
+        onPressed: _close,
+        icon: const Icon(Icons.arrow_back),
+      ),
+      actions: [
+        if (manager != null)
+          IconButton(
+            onPressed: busy ? null : _edit,
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Edit Manager',
+          ),
+      ],
+    ),
+    body: loading
+        ? const Center(child: CircularProgressIndicator())
+        : error != null
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(error!),
+                const SizedBox(height: 12),
+                FilledButton(onPressed: _load, child: const Text('Retry')),
+              ],
+            ),
+          )
+        : ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Card(
+                child: ListTile(
+                  leading: CircleAvatar(
+                    child: Icon(
+                      manager!['is_active'] == true
+                          ? Icons.supervisor_account_outlined
+                          : Icons.person_off_outlined,
+                    ),
+                  ),
+                  title: Text(
+                    _managerDisplayName(manager!),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text('@${manager!['username']}'),
+                  trailing: Chip(
+                    label: Text(
+                      manager!['is_active'] == true ? 'Active' : 'Disabled',
+                    ),
+                  ),
+                ),
+              ),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      _AdminInfoRow(
+                        label: 'Email',
+                        value: _displayRepresentativeValue(manager!['email']),
+                      ),
+                      _AdminInfoRow(
+                        label: 'Phone',
+                        value: _displayRepresentativeValue(manager!['phone']),
+                      ),
+                      _AdminInfoRow(
+                        label: 'Representatives',
+                        value: '${assigned.length}',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Assigned Representatives',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              if (assigned.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Center(child: Text('No representatives assigned')),
+                  ),
+                )
+              else
+                ...assigned.map(
+                  (rep) => Card(
+                    child: ListTile(
+                      leading: const CircleAvatar(
+                        child: Icon(Icons.badge_outlined),
+                      ),
+                      title: Text(_representativeDisplayName(rep)),
+                      subtitle: Text('@${rep['username']}'),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: busy ? null : _manageTeam,
+                icon: const Icon(Icons.groups_outlined),
+                label: const Text('Manage Team'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: busy ? null : _toggle,
+                icon: Icon(
+                  manager!['is_active'] == true
+                      ? Icons.person_off_outlined
+                      : Icons.person_outline,
+                ),
+                label: Text(
+                  manager!['is_active'] == true
+                      ? 'Disable Account'
+                      : 'Enable Account',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: busy ? null : _delete,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Delete Manager'),
+              ),
+            ],
+          ),
+  );
+}
+
+class ManagerAccountFormPage extends StatefulWidget {
+  final String title;
+  final Map<String, dynamic>? manager;
+  const ManagerAccountFormPage({super.key, required this.title, this.manager});
+  @override
+  State<ManagerAccountFormPage> createState() => _ManagerAccountFormPageState();
+}
+
+class _ManagerAccountFormPageState extends State<ManagerAccountFormPage> {
+  final key = GlobalKey<FormState>();
+  late final TextEditingController firstName,
+      lastName,
+      username,
+      email,
+      phone,
+      password;
+  bool active = true, saving = false;
+  String? error;
+  bool get editing => widget.manager != null;
+  @override
+  void initState() {
+    super.initState();
+    final m = widget.manager;
+    firstName = TextEditingController(text: m?['first_name']?.toString());
+    lastName = TextEditingController(text: m?['last_name']?.toString());
+    username = TextEditingController(text: m?['username']?.toString());
+    email = TextEditingController(text: m?['email']?.toString());
+    phone = TextEditingController(text: m?['phone']?.toString());
+    password = TextEditingController();
+    active = m?['is_active'] != false;
+  }
+
+  @override
+  void dispose() {
+    firstName.dispose();
+    lastName.dispose();
+    username.dispose();
+    email.dispose();
+    phone.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!key.currentState!.validate() || saving) return;
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    final body = <String, dynamic>{
+      'first_name': firstName.text.trim(),
+      'last_name': lastName.text.trim(),
+      'username': username.text.trim(),
+      'email': email.text.trim(),
+      'phone': phone.text.trim(),
+      'role': 'manager',
+      'is_active': active,
+    };
+    if (password.text.isNotEmpty) body['password'] = password.text;
+    try {
+      final response = editing
+          ? await apiClient.patch(
+              '/managers/${widget.manager!['id']}/',
+              body: body,
+            )
+          : await apiClient.post('/managers/', body: body);
+      if (response.statusCode != (editing ? 200 : 201)) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not save manager.'),
+        );
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          saving = false;
+          error = _exceptionMessage(e, 'Could not save manager.');
+        });
+      }
+    }
+  }
+
+  Widget _field(
+    TextEditingController controller,
+    String label, {
+    bool obscure = false,
+    bool optional = false,
+  }) => TextFormField(
+    controller: controller,
+    obscureText: obscure,
+    decoration: InputDecoration(
+      labelText: label,
+      border: const OutlineInputBorder(),
+    ),
+    validator: (value) {
+      if (!optional && (value == null || value.trim().isEmpty)) {
+        return '$label is required';
+      }
+      if (obscure && value != null && value.isNotEmpty && value.length < 6) {
+        return 'Password must contain at least 6 characters';
+      }
+      return null;
+    },
+  );
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.title)),
+    body: Form(
+      key: key,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _field(firstName, 'First name'),
+          const SizedBox(height: 16),
+          _field(lastName, 'Last name'),
+          const SizedBox(height: 16),
+          _field(username, 'Username'),
+          const SizedBox(height: 16),
+          _field(
+            password,
+            editing ? 'New password (optional)' : 'Password',
+            obscure: true,
+            optional: editing,
+          ),
+          const SizedBox(height: 16),
+          _field(email, 'Email (optional)', optional: true),
+          const SizedBox(height: 16),
+          _field(phone, 'Phone'),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Account Active'),
+            subtitle: const Text('Disabled accounts cannot sign in'),
+            value: active,
+            onChanged: saving
+                ? null
+                : (value) => setState(() => active = value),
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: saving ? null : _save,
+            icon: saving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save_outlined),
+            label: Text(saving ? 'Saving...' : widget.title),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _ManageManagerTeamPage extends StatefulWidget {
+  final Map<String, dynamic> manager;
+  final List<Map<String, dynamic>> representatives;
+  const _ManageManagerTeamPage({
+    required this.manager,
+    required this.representatives,
+  });
+  @override
+  State<_ManageManagerTeamPage> createState() => _ManageManagerTeamPageState();
+}
+
+class _ManageManagerTeamPageState extends State<_ManageManagerTeamPage> {
+  late final Map<int, int?> original, current;
+  bool saving = false;
+  int get managerId => _asInt(widget.manager['id'])!;
+  @override
+  void initState() {
+    super.initState();
+    original = {
+      for (final rep in widget.representatives)
+        _asInt(rep['id'])!: _asInt(rep['manager']),
+    };
+    current = Map.of(original);
+  }
+
+  Future<void> _save() async {
+    final changed = current.entries
+        .where((e) => e.value != original[e.key])
+        .toList();
+    if (changed.isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() => saving = true);
+    int failed = 0;
+    for (final e in changed) {
+      try {
+        final response = await apiClient.patch(
+          '/representatives/${e.key}/',
+          body: {'manager': e.value},
+        );
+        if (response.statusCode != 200) failed++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (!mounted) return;
+    Navigator.pop(context, failed == 0 ? 'updated' : 'partial');
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text('Manage ${_managerDisplayName(widget.manager)} Team'),
+    ),
+    body: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text(
+          'Selecting a representative assigned elsewhere will reassign them to this manager.',
+        ),
+        const SizedBox(height: 12),
+        ...widget.representatives.map((rep) {
+          final id = _asInt(rep['id'])!;
+          final assigned = current[id] == managerId;
+          final currentName = rep['manager_name']?.toString();
+          return CheckboxListTile(
+            value: assigned,
+            onChanged: saving
+                ? null
+                : (value) => setState(() {
+                    current[id] = value == true
+                        ? managerId
+                        : original[id] == managerId
+                        ? null
+                        : original[id];
+                  }),
+            title: Text(_representativeDisplayName(rep)),
+            subtitle: Text(
+              currentName == null || currentName.isEmpty
+                  ? 'Currently unassigned'
+                  : 'Currently assigned to $currentName',
+            ),
+          );
+        }),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: saving ? null : _save,
+          icon: saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_outlined),
+          label: Text(saving ? 'Saving...' : 'Save Assignments'),
+        ),
+      ],
+    ),
+  );
+}
+
+String _managerDisplayName(Map<String, dynamic> item) {
+  final name = item['full_name']?.toString().trim() ?? '';
+  return name.isEmpty ? item['username']?.toString() ?? 'Manager' : name;
+}
+
+String _representativeDisplayName(Map<String, dynamic> item) {
+  final name = item['full_name']?.toString().trim() ?? '';
+  return name.isEmpty ? item['username']?.toString() ?? 'Representative' : name;
+}
+
+class _LegacyManagerAccountDetailsPage extends StatefulWidget {
+  final Map<String, dynamic> manager;
+  final List<String> allRepresentatives;
+  final Set<String> unavailableRepresentatives;
+
+  const _LegacyManagerAccountDetailsPage({
+    required this.manager,
+    required this.allRepresentatives,
+    required this.unavailableRepresentatives,
+  });
+
+  @override
+  State<_LegacyManagerAccountDetailsPage> createState() =>
+      _LegacyManagerAccountDetailsPageState();
+}
+
+class _LegacyManagerAccountDetailsPageState
+    extends State<_LegacyManagerAccountDetailsPage> {
   late Map<String, dynamic> manager;
   bool wasUpdated = false;
 
@@ -5332,7 +5976,7 @@ class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
-        builder: (_) => ManagerAccountFormPage(
+        builder: (_) => _LegacyManagerAccountFormPage(
           title: 'Edit Manager',
           manager: manager,
           allRepresentatives: widget.allRepresentatives,
@@ -5548,14 +6192,13 @@ class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
   }
 }
 
-class ManagerAccountFormPage extends StatefulWidget {
+class _LegacyManagerAccountFormPage extends StatefulWidget {
   final String title;
   final Map<String, dynamic>? manager;
   final List<String> allRepresentatives;
   final Set<String> unavailableRepresentatives;
 
-  const ManagerAccountFormPage({
-    super.key,
+  const _LegacyManagerAccountFormPage({
     required this.title,
     this.manager,
     required this.allRepresentatives,
@@ -5563,10 +6206,12 @@ class ManagerAccountFormPage extends StatefulWidget {
   });
 
   @override
-  State<ManagerAccountFormPage> createState() => _ManagerAccountFormPageState();
+  State<_LegacyManagerAccountFormPage> createState() =>
+      _LegacyManagerAccountFormPageState();
 }
 
-class _ManagerAccountFormPageState extends State<ManagerAccountFormPage> {
+class _LegacyManagerAccountFormPageState
+    extends State<_LegacyManagerAccountFormPage> {
   final formKey = GlobalKey<FormState>();
   late final TextEditingController nameController;
   late final TextEditingController usernameController;
