@@ -4942,10 +4942,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminRecentReportsPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                          ),
+                          builder: (_) => const AdminRecentReportsPage(),
                         ),
                       );
                     },
@@ -7843,148 +7840,433 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
 }
 
 class AdminRecentReportsPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  const AdminRecentReportsPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-  });
+  const AdminRecentReportsPage({super.key});
 
   @override
   State<AdminRecentReportsPage> createState() => _AdminRecentReportsPageState();
 }
 
 class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
+  List<Map<String, dynamic>> reports = [];
+  List<Map<String, dynamic>> representatives = [];
+  bool isLoading = true;
+  String? errorMessage;
   String selectedType = 'All';
+  int? selectedRepresentativeId;
   String searchText = '';
 
-  final List<Map<String, String>> reports = [
-    {
-      'representative': 'Ahmad Ali',
-      'type': 'Doctor',
-      'name': 'Dr. Samer Khalil',
-      'area': 'Mezzeh',
-      'date': '2026-07-24',
-      'report':
-          'Discussed the new product and the doctor requested more samples.',
-    },
-    {
-      'representative': 'Omar Hassan',
-      'type': 'Pharmacy',
-      'name': 'Al Shifa Pharmacy',
-      'area': 'Malki',
-      'date': '2026-07-24',
-      'report':
-          'The pharmacist confirmed availability and requested promotional materials.',
-    },
-    {
-      'representative': 'Khaled Mahmoud',
-      'type': 'Doctor',
-      'name': 'Dr. Lina Ahmad',
-      'area': 'Abu Rummaneh',
-      'date': '2026-07-23',
-      'report':
-          'Follow-up visit completed. Doctor is supportive and interested in the product.',
-    },
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadReports();
+  }
+
+  Future<void> _loadReports() async {
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/reports/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses.any((response) => response.statusCode != 200)) {
+        throw Exception();
+      }
+      final loadedReports = _decodeApiList(jsonDecode(responses[0].body)).where(
+        (row) {
+          final id = _asInt(row['id']);
+          final isDraft = row['is_draft'];
+          final customerType = row['customer_type'];
+          if (id == null || isDraft is! bool) throw const FormatException();
+          if (customerType != null &&
+              customerType != 'doctor' &&
+              customerType != 'pharmacy') {
+            throw const FormatException();
+          }
+          return !isDraft;
+        },
+      ).toList();
+      final loadedRepresentatives = _decodeApiList(
+        jsonDecode(responses[1].body),
+      );
+      if (!mounted) return;
+      setState(() {
+        reports = loadedReports;
+        representatives = loadedRepresentatives;
+        if (selectedRepresentativeId != null &&
+            !representatives.any(
+              (row) => _asInt(row['id']) == selectedRepresentativeId,
+            )) {
+          selectedRepresentativeId = null;
+        }
+        isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'Could not load recent reports.';
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get filteredReports {
+    final query = searchText.trim().toLowerCase();
+    return reports.where((report) {
+      final matchesType =
+          selectedType == 'All' ||
+          (selectedType == 'Doctor'
+              ? report['customer_type'] == 'doctor'
+              : report['customer_type'] == 'pharmacy');
+      final matchesRepresentative =
+          selectedRepresentativeId == null ||
+          _asInt(report['representative']) == selectedRepresentativeId;
+      final searchable = [
+        report['customer_name'],
+        report['representative_name'],
+        report['report'],
+        report['visit_date'],
+      ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
+      return matchesType && matchesRepresentative && searchable.contains(query);
+    }).toList();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final filteredReports = reports.where((report) {
-      final matchesType =
-          selectedType == 'All' || report['type'] == selectedType;
-
-      final query = searchText.toLowerCase();
-
-      final matchesSearch =
-          report['representative']!.toLowerCase().contains(query) ||
-          report['name']!.toLowerCase().contains(query) ||
-          report['area']!.toLowerCase().contains(query);
-
-      return widget.visibleRepresentativeNames.contains(
-            report['representative'],
-          ) &&
-          matchesType &&
-          matchesSearch;
-    }).toList();
-
+    final filtered = filteredReports;
     return Scaffold(
       appBar: AppBar(title: const Text('Recent Reports')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search',
-              hintText: 'Representative, doctor, pharmacy or area',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
+      body: isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : errorMessage != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(errorMessage!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadReports,
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _loadReports,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search',
+                      hintText: 'Customer, representative, report or date',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) => setState(() => searchText = value),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'All', label: Text('All')),
+                      ButtonSegment(
+                        value: 'Doctor',
+                        label: Text('Doctors'),
+                        icon: Icon(Icons.medical_services_outlined),
+                      ),
+                      ButtonSegment(
+                        value: 'Pharmacy',
+                        label: Text('Pharmacies'),
+                        icon: Icon(Icons.local_pharmacy_outlined),
+                      ),
+                    ],
+                    selected: {selectedType},
+                    onSelectionChanged: (selection) =>
+                        setState(() => selectedType = selection.first),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: selectedRepresentativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All Representatives'),
+                      ),
+                      ...representatives.map(
+                        (representative) => DropdownMenuItem<int?>(
+                          value: _asInt(representative['id']),
+                          child: Text(
+                            _representativeDisplayName(representative),
+                          ),
+                        ),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => selectedRepresentativeId = value),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    '${filtered.length} Reports',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (filtered.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(
+                          child: Text('No submitted reports found'),
+                        ),
+                      ),
+                    )
+                  else
+                    ...filtered.map(
+                      (report) => _AdminRecentReportCard(
+                        report: report,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => AdminRecentReportDetailsPage(
+                              reportId: _asInt(report['id'])!,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-            onChanged: (value) {
-              setState(() {
-                searchText = value;
-              });
-            },
+    );
+  }
+}
+
+class _AdminRecentReportCard extends StatelessWidget {
+  final Map<String, dynamic> report;
+  final VoidCallback onTap;
+  const _AdminRecentReportCard({required this.report, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final type = _reportType(report['customer_type']);
+    final customer = report['customer_name']?.toString().trim() ?? '';
+    final representative =
+        report['representative_name']?.toString().trim() ?? '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        onTap: onTap,
+        contentPadding: const EdgeInsets.all(16),
+        leading: CircleAvatar(
+          child: Icon(
+            type == 'Doctor'
+                ? Icons.medical_services_outlined
+                : type == 'Pharmacy'
+                ? Icons.local_pharmacy_outlined
+                : Icons.description_outlined,
           ),
-
-          const SizedBox(height: 12),
-
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(
-                value: 'All',
-                label: Text('All'),
-                icon: Icon(Icons.list_alt),
-              ),
-              ButtonSegment(
-                value: 'Doctor',
-                label: Text('Doctors'),
-                icon: Icon(Icons.medical_services_outlined),
-              ),
-              ButtonSegment(
-                value: 'Pharmacy',
-                label: Text('Pharmacies'),
-                icon: Icon(Icons.local_pharmacy_outlined),
-              ),
-            ],
-            selected: {selectedType},
-            onSelectionChanged: (selection) {
-              setState(() {
-                selectedType = selection.first;
-              });
-            },
-          ),
-
-          const SizedBox(height: 20),
-
-          Text(
-            '${filteredReports.length} Reports',
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          ),
-
-          const SizedBox(height: 12),
-
-          if (filteredReports.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('No reports found')),
-              ),
+        ),
+        title: Text(
+          customer.isEmpty ? 'Unknown customer' : customer,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 4),
+            Text(
+              '$type • ${representative.isEmpty ? 'Unassigned' : representative}',
             ),
-
-          ...filteredReports.map(
-            (report) => AdminReportCard(
-              representative: report['representative']!,
-              type: report['type']!,
-              name: report['name']!,
-              area: report['area']!,
-              date: report['date']!,
-              report: report['report']!,
+            Text(_reportValue(report['visit_date'])),
+            const SizedBox(height: 6),
+            Text(
+              _reportValue(report['report']),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
-          ),
-        ],
+          ],
+        ),
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
       ),
     );
   }
+}
+
+class AdminRecentReportDetailsPage extends StatefulWidget {
+  final int reportId;
+  const AdminRecentReportDetailsPage({super.key, required this.reportId});
+
+  @override
+  State<AdminRecentReportDetailsPage> createState() =>
+      _AdminRecentReportDetailsPageState();
+}
+
+class _AdminRecentReportDetailsPageState
+    extends State<AdminRecentReportDetailsPage> {
+  Map<String, dynamic>? report;
+  bool isLoading = true;
+  String? errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReport();
+  }
+
+  Future<void> _loadReport() async {
+    setState(() {
+      isLoading = true;
+      errorMessage = null;
+    });
+    try {
+      final response = await apiClient.get('/reports/${widget.reportId}/');
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map || _asInt(decoded['id']) != widget.reportId) {
+        throw const FormatException();
+      }
+      final customerType = decoded['customer_type'];
+      if (customerType != null &&
+          customerType != 'doctor' &&
+          customerType != 'pharmacy') {
+        throw const FormatException();
+      }
+      if (decoded['is_draft'] == true) {
+        throw const _DraftReportException();
+      }
+      if (decoded['is_draft'] is! bool) throw const FormatException();
+      if (!mounted) return;
+      setState(() {
+        report = Map<String, dynamic>.from(decoded);
+        isLoading = false;
+      });
+    } on _DraftReportException {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'This is a draft report.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        isLoading = false;
+        errorMessage = 'Could not load report details.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Report Details')),
+      body: isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : errorMessage != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(errorMessage!),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _loadReport,
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        _AdminInfoRow(
+                          label: 'Customer',
+                          value: _customerName(report!),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Type',
+                          value: _reportType(report!['customer_type']),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Representative',
+                          value: report!['representative'] == null
+                              ? 'Unassigned'
+                              : _reportValue(report!['representative_name']),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Visit Date',
+                          value: _reportValue(report!['visit_date']),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Created At',
+                          value: _reportValue(report!['created_at']),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Updated At',
+                          value: _reportValue(report!['updated_at']),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Full Report',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 10),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      _reportValue(report!['report']),
+                      style: const TextStyle(fontSize: 16, height: 1.5),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+class _DraftReportException implements Exception {
+  const _DraftReportException();
+}
+
+String _customerName(Map<String, dynamic> report) {
+  final name = report['customer_name']?.toString().trim() ?? '';
+  return name.isEmpty ? 'Unknown customer' : name;
+}
+
+String _reportValue(dynamic value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? 'Not provided' : text;
+}
+
+String _reportType(dynamic value) {
+  if (value == 'doctor') return 'Doctor';
+  if (value == 'pharmacy') return 'Pharmacy';
+  return 'Unknown type';
 }
 
 class AdminReportCard extends StatelessWidget {
