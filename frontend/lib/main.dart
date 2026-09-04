@@ -4927,11 +4927,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminEntitiesPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                            canManage: isGeneralManager,
-                          ),
+                          builder: (_) => AdminEntitiesPage(role: role),
                         ),
                       );
                     },
@@ -9897,19 +9893,875 @@ class _EditAdminGiftPageState extends State<EditAdminGiftPage> {
 }
 
 class AdminEntitiesPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  final bool canManage;
-  const AdminEntitiesPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-    required this.canManage,
-  });
-
+  final String role;
+  const AdminEntitiesPage({super.key, required this.role});
   @override
   State<AdminEntitiesPage> createState() => _AdminEntitiesPageState();
 }
 
 class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
+  List<Map<String, dynamic>> entities = [], representatives = [];
+  bool loading = true;
+  String? error;
+  String type = 'All', support = 'All', search = '';
+  int? representativeId;
+  bool get canCreate => widget.role == 'general_manager';
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/doctors/'),
+        apiClient.get('/pharmacies/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses.any((r) => r.statusCode != 200)) throw Exception();
+      final doctors = _decodeApiList(
+        jsonDecode(responses[0].body),
+      ).map((e) => {...e, '_entity_type': 'Doctor'});
+      final pharmacies = _decodeApiList(
+        jsonDecode(responses[1].body),
+      ).map((e) => {...e, '_entity_type': 'Pharmacy'});
+      final reps = _decodeApiList(jsonDecode(responses[2].body));
+      for (final entity in [...doctors, ...pharmacies]) {
+        if (_asInt(entity['id']) == null ||
+            (entity['name']?.toString().trim().isEmpty ?? true)) {
+          throw const FormatException();
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        entities = [...doctors, ...pharmacies];
+        representatives = reps;
+        if (representativeId != null &&
+            !reps.any((r) => _asInt(r['id']) == representativeId)) {
+          representativeId = null;
+        }
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'Could not load doctors and pharmacies.';
+        });
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> get filtered {
+    final q = search.trim().toLowerCase();
+    return entities.where((e) {
+      final matchesType = type == 'All' || e['_entity_type'] == type;
+      final matchesSupport =
+          support == 'All' ||
+          (support == 'Supportive') == (e['is_supportive'] == true);
+      final matchesRep =
+          representativeId == null ||
+          _asInt(e['representative']) == representativeId;
+      final haystack = [
+        e['name'],
+        e['area_name'],
+        e['representative_name'],
+        e['specialty'],
+        e['pharmacist_name'],
+        e['phone'],
+        e['address'],
+      ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
+      return matchesType &&
+          matchesSupport &&
+          matchesRep &&
+          haystack.contains(q);
+    }).toList();
+  }
+
+  Future<void> _add() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const AddAdminEntityPage()),
+    );
+    if (created == true && mounted) {
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Customer added successfully')),
+        );
+      }
+    }
+  }
+
+  Future<void> _open(Map<String, dynamic> entity) async {
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminEntityDetailsPage(
+          entityType: entity['_entity_type'] as String,
+          entityId: _asInt(entity['id'])!,
+          role: widget.role,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
+    if (!mounted || result == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result == 'deleted'
+              ? 'Customer deleted successfully'
+              : 'Customer updated successfully',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = filtered;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Doctors & Pharmacies'),
+        actions: [
+          if (canCreate)
+            IconButton(
+              onPressed: _add,
+              icon: const Icon(Icons.add),
+              tooltip: 'Add Doctor or Pharmacy',
+            ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(error!),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: _load, child: const Text('Retry')),
+                ],
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search',
+                      hintText: 'Name, area, representative, phone or address',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => setState(() => search = v),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'All', label: Text('All')),
+                      ButtonSegment(value: 'Doctor', label: Text('Doctors')),
+                      ButtonSegment(
+                        value: 'Pharmacy',
+                        label: Text('Pharmacies'),
+                      ),
+                    ],
+                    selected: {type},
+                    onSelectionChanged: (v) => setState(() => type = v.first),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'All', label: Text('All Status')),
+                      ButtonSegment(
+                        value: 'Supportive',
+                        label: Text('Supportive'),
+                      ),
+                      ButtonSegment(
+                        value: 'Not Supportive',
+                        label: Text('Not Supportive'),
+                      ),
+                    ],
+                    selected: {support},
+                    onSelectionChanged: (v) =>
+                        setState(() => support = v.first),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: representativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All Representatives'),
+                      ),
+                      ...representatives.map(
+                        (r) => DropdownMenuItem<int?>(
+                          value: _asInt(r['id']),
+                          child: Text(_representativeDisplayName(r)),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => representativeId = v),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    '${items.length} Results',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (items.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No results found')),
+                      ),
+                    )
+                  else
+                    ...items.map(
+                      (e) => AdminEntityCard(entity: e, onTap: () => _open(e)),
+                    ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class AdminEntityCard extends StatelessWidget {
+  final Map<String, dynamic> entity;
+  final VoidCallback onTap;
+  const AdminEntityCard({super.key, required this.entity, required this.onTap});
+  @override
+  Widget build(BuildContext context) {
+    final doctor = entity['_entity_type'] == 'Doctor';
+    final detail = doctor ? entity['specialty'] : entity['pharmacist_name'];
+    final rep = entity['representative_name']?.toString().trim() ?? '';
+    final area = entity['area_name']?.toString().trim() ?? '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        onTap: onTap,
+        contentPadding: const EdgeInsets.all(16),
+        leading: CircleAvatar(
+          child: Icon(
+            doctor
+                ? Icons.medical_services_outlined
+                : Icons.local_pharmacy_outlined,
+          ),
+        ),
+        title: Text(
+          entity['name'].toString(),
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          [
+            doctor ? 'Doctor' : 'Pharmacy',
+            if (detail?.toString().trim().isNotEmpty == true) detail.toString(),
+            area.isEmpty ? 'Not provided' : area,
+            rep.isEmpty ? 'Unassigned' : rep,
+            'Rating: ${_entityValue(entity['rating'])}',
+            entity['is_supportive'] == true ? 'Supportive' : 'Not supportive',
+          ].join(' • '),
+        ),
+        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+      ),
+    );
+  }
+}
+
+class AdminEntityDetailsPage extends StatefulWidget {
+  final String entityType, role;
+  final int entityId;
+  const AdminEntityDetailsPage({
+    super.key,
+    required this.entityType,
+    required this.entityId,
+    required this.role,
+  });
+  @override
+  State<AdminEntityDetailsPage> createState() => _AdminEntityDetailsPageState();
+}
+
+class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
+  Map<String, dynamic>? entity;
+  bool loading = true, deleting = false, changed = false;
+  String? error;
+  bool get doctor => widget.entityType == 'Doctor';
+  String get base => doctor ? 'doctors' : 'pharmacies';
+  bool get canDelete => widget.role == 'general_manager';
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = await apiClient.get('/$base/${widget.entityId}/');
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map ||
+          _asInt(decoded['id']) == null ||
+          (decoded['name']?.toString().trim().isEmpty ?? true)) {
+        throw const FormatException();
+      }
+      if (mounted) {
+        setState(() {
+          entity = Map<String, dynamic>.from(decoded);
+          loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'Could not load ${doctor ? 'doctor' : 'pharmacy'} details.';
+        });
+      }
+    }
+  }
+
+  void _close() => Navigator.pop(context, changed ? 'updated' : null);
+  Future<void> _edit() async {
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            EditAdminEntityPage(entityType: widget.entityType, entity: entity!),
+      ),
+    );
+    if (saved == true && mounted) {
+      changed = true;
+      await _load();
+    }
+  }
+
+  Future<void> _delete() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Delete ${widget.entityType}?'),
+        content: Text('Delete ${entity!['name']} permanently?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => deleting = true);
+    try {
+      final response = await apiClient.delete('/$base/${widget.entityId}/');
+      if (response.statusCode != 204 && response.statusCode != 200) {
+        throw Exception(_apiErrorMessage(response.body, 'Delete failed.'));
+      }
+      if (mounted) {
+        Navigator.pop(context, 'deleted');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => deleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_exceptionMessage(e, 'Delete failed.'))),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${widget.entityType} Details'),
+        leading: IconButton(
+          onPressed: _close,
+          icon: const Icon(Icons.arrow_back),
+        ),
+        actions: [
+          if (entity != null)
+            IconButton(
+              onPressed: deleting ? null : _edit,
+              icon: const Icon(Icons.edit_outlined),
+              tooltip: 'Edit ${widget.entityType}',
+            ),
+          if (canDelete && entity != null)
+            IconButton(
+              onPressed: deleting ? null : _delete,
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Delete ${widget.entityType}',
+            ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(error!),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: _load, child: const Text('Retry')),
+                ],
+              ),
+            )
+          : _details(),
+    );
+  }
+
+  Widget _details() {
+    final e = entity!;
+    final rows = <MapEntry<String, String>>[
+      MapEntry('Name', _entityValue(e['name'])),
+      if (doctor)
+        MapEntry('Specialty', _entityValue(e['specialty']))
+      else
+        MapEntry('Pharmacist Name', _entityValue(e['pharmacist_name'])),
+      MapEntry('Phone', _entityValue(e['phone'])),
+      MapEntry('Rating', _entityValue(e['rating'])),
+      MapEntry('Area', _entityValue(e['area_name'])),
+      MapEntry('Address', _entityValue(e['address'])),
+      MapEntry(
+        'Representative',
+        e['representative'] == null
+            ? 'Unassigned'
+            : _entityValue(e['representative_name']),
+      ),
+      if (doctor)
+        MapEntry('Nearest Pharmacy', _entityValue(e['nearest_pharmacy_name'])),
+      MapEntry('Supportive', e['is_supportive'] == true ? 'Yes' : 'No'),
+      MapEntry(
+        'Social Media Interest',
+        e['interested_in_social_media'] == true
+            ? 'Interested'
+            : 'Not interested',
+      ),
+      if (e['is_supportive'] != true)
+        MapEntry('Reason', _entityValue(e['not_supportive_reason'])),
+    ];
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                for (var i = 0; i < rows.length; i++) ...[
+                  _AdminInfoRow(label: rows[i].key, value: rows[i].value),
+                  if (i < rows.length - 1) const Divider(),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class AddAdminEntityPage extends StatelessWidget {
+  const AddAdminEntityPage({super.key});
+  @override
+  Widget build(BuildContext context) => const _AdminEntityFormPage();
+}
+
+class EditAdminEntityPage extends StatelessWidget {
+  final String entityType;
+  final Map<String, dynamic> entity;
+  const EditAdminEntityPage({
+    super.key,
+    required this.entityType,
+    required this.entity,
+  });
+  @override
+  Widget build(BuildContext context) =>
+      _AdminEntityFormPage(entityType: entityType, entity: entity);
+}
+
+class _AdminEntityFormPage extends StatefulWidget {
+  final String? entityType;
+  final Map<String, dynamic>? entity;
+  const _AdminEntityFormPage({this.entityType, this.entity});
+  @override
+  State<_AdminEntityFormPage> createState() => _AdminEntityFormPageState();
+}
+
+class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
+  final key = GlobalKey<FormState>();
+  late final TextEditingController name, secondary, phone, address, reason;
+  String type = 'Doctor', rating = 'A';
+  int? areaId, representativeId, nearestPharmacyId;
+  bool supportive = true, social = false, loading = true, saving = false;
+  String? loadError, saveError;
+  List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [];
+  bool get editing => widget.entity != null;
+  bool get doctor => type == 'Doctor';
+  String get base => doctor ? 'doctors' : 'pharmacies';
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.entity;
+    type = widget.entityType ?? 'Doctor';
+    name = TextEditingController(text: e?['name']?.toString());
+    dynamic secondaryValue;
+    if (type == 'Doctor') {
+      secondaryValue = e?['specialty'];
+    } else {
+      secondaryValue = e?['pharmacist_name'];
+    }
+    secondary = TextEditingController(text: secondaryValue?.toString());
+    phone = TextEditingController(text: e?['phone']?.toString());
+    address = TextEditingController(text: e?['address']?.toString());
+    reason = TextEditingController(
+      text: e?['not_supportive_reason']?.toString(),
+    );
+    rating = e?['rating']?.toString() ?? 'A';
+    areaId = _asInt(e?['area']);
+    representativeId = _asInt(e?['representative']);
+    nearestPharmacyId = _asInt(e?['nearest_pharmacy']);
+    supportive = e?['is_supportive'] != false;
+    social = e?['interested_in_social_media'] == true;
+    _loadOptions();
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    secondary.dispose();
+    phone.dispose();
+    address.dispose();
+    reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadOptions() async {
+    setState(() {
+      loading = true;
+      loadError = null;
+    });
+    try {
+      final calls = [
+        apiClient.get('/representatives/'),
+        apiClient.get('/areas/'),
+        if (doctor) apiClient.get('/pharmacies/'),
+      ];
+      final responses = await Future.wait(calls);
+      if (responses.any((r) => r.statusCode != 200)) throw Exception();
+      if (!mounted) return;
+      setState(() {
+        representatives = _decodeApiList(jsonDecode(responses[0].body));
+        areas = _decodeApiList(jsonDecode(responses[1].body));
+        pharmacies = doctor
+            ? _decodeApiList(jsonDecode(responses[2].body))
+            : [];
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          loadError = 'Could not load form options.';
+        });
+      }
+    }
+  }
+
+  Future<void> _save() async {
+    if (!key.currentState!.validate() || saving) return;
+    setState(() {
+      saving = true;
+      saveError = null;
+    });
+    final body = <String, dynamic>{
+      'name': name.text.trim(),
+      'phone': phone.text.trim(),
+      'rating': rating,
+      'area': areaId,
+      'address': address.text.trim(),
+      'representative': representativeId,
+      'is_supportive': supportive,
+      'interested_in_social_media': social,
+      'not_supportive_reason': supportive ? null : reason.text.trim(),
+    };
+    if (doctor) {
+      body['specialty'] = secondary.text.trim();
+      body['nearest_pharmacy'] = nearestPharmacyId;
+    } else {
+      body['pharmacist_name'] = secondary.text.trim();
+    }
+    try {
+      final response = editing
+          ? await apiClient.patch('/$base/${widget.entity!['id']}/', body: body)
+          : await apiClient.post('/$base/', body: body);
+      if (response.statusCode != (editing ? 200 : 201)) {
+        throw Exception(
+          _apiErrorMessage(
+            response.body,
+            'Could not save ${doctor ? 'doctor' : 'pharmacy'}.',
+          ),
+        );
+      }
+      if (mounted) {
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          saving = false;
+          saveError = _exceptionMessage(
+            e,
+            'Could not save ${doctor ? 'doctor' : 'pharmacy'}.',
+          );
+        });
+      }
+    }
+  }
+
+  Widget field(
+    TextEditingController c,
+    String label, {
+    bool required = false,
+    int lines = 1,
+  }) => TextFormField(
+    controller: c,
+    maxLines: lines,
+    decoration: InputDecoration(
+      labelText: label,
+      border: const OutlineInputBorder(),
+    ),
+    validator: (v) => required && (v == null || v.trim().isEmpty)
+        ? '$label is required'
+        : null,
+  );
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text('${editing ? 'Edit' : 'Add'} $type')),
+    body: loading
+        ? const Center(child: CircularProgressIndicator())
+        : loadError != null
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(loadError!),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: _loadOptions,
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          )
+        : Form(
+            key: key,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (!editing) ...[
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'Doctor', label: Text('Doctor')),
+                      ButtonSegment(value: 'Pharmacy', label: Text('Pharmacy')),
+                    ],
+                    selected: {type},
+                    onSelectionChanged: (v) {
+                      setState(() => type = v.first);
+                      _loadOptions();
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                field(name, 'Name', required: true),
+                const SizedBox(height: 16),
+                field(secondary, doctor ? 'Specialty' : 'Pharmacist name'),
+                const SizedBox(height: 16),
+                field(phone, 'Phone'),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  initialValue: rating,
+                  decoration: const InputDecoration(
+                    labelText: 'Rating',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const ['A+', 'A', 'B', 'C']
+                      .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => rating = v);
+                  },
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<int>(
+                  initialValue: areas.any((a) => _asInt(a['id']) == areaId)
+                      ? areaId
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Area',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: areas
+                      .map(
+                        (a) => DropdownMenuItem(
+                          value: _asInt(a['id']),
+                          child: Text(a['name']?.toString() ?? ''),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => areaId = v,
+                  validator: (v) => v == null ? 'Area is required' : null,
+                ),
+                const SizedBox(height: 16),
+                field(address, 'Address'),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<int>(
+                  initialValue:
+                      representatives.any(
+                        (r) => _asInt(r['id']) == representativeId,
+                      )
+                      ? representativeId
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Representative',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: representatives
+                      .map(
+                        (r) => DropdownMenuItem(
+                          value: _asInt(r['id']),
+                          child: Text(_representativeDisplayName(r)),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => representativeId = v,
+                  validator: (v) =>
+                      v == null ? 'Representative is required' : null,
+                ),
+                if (doctor) ...[
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int?>(
+                    initialValue:
+                        pharmacies.any(
+                          (p) => _asInt(p['id']) == nearestPharmacyId,
+                        )
+                        ? nearestPharmacyId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Nearest Pharmacy (optional)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('None'),
+                      ),
+                      ...pharmacies.map(
+                        (p) => DropdownMenuItem<int?>(
+                          value: _asInt(p['id']),
+                          child: Text(p['name']?.toString() ?? ''),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => nearestPharmacyId = v,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Supportive'),
+                  value: supportive,
+                  onChanged: saving
+                      ? null
+                      : (v) => setState(() {
+                          supportive = v;
+                          if (v) reason.clear();
+                        }),
+                ),
+                if (!supportive) ...[
+                  const SizedBox(height: 8),
+                  field(
+                    reason,
+                    'Reason for not being supportive',
+                    required: true,
+                    lines: 3,
+                  ),
+                ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Interested in social media'),
+                  value: social,
+                  onChanged: saving ? null : (v) => setState(() => social = v),
+                ),
+                if (saveError != null)
+                  Text(
+                    saveError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: saving ? null : _save,
+                  icon: saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(saving ? 'Saving...' : 'Save $type'),
+                ),
+              ],
+            ),
+          ),
+  );
+}
+
+String _entityValue(dynamic value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? 'Not provided' : text;
+}
+
+class _LegacyAdminEntitiesPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const _LegacyAdminEntitiesPage({
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<_LegacyAdminEntitiesPage> createState() =>
+      _LegacyAdminEntitiesPageState();
+}
+
+class _LegacyAdminEntitiesPageState extends State<_LegacyAdminEntitiesPage> {
   String selectedType = 'All';
   String selectedSupportStatus = 'All';
   String selectedRepresentative = 'All Representatives';
@@ -10008,7 +10860,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
                 final newEntity = await Navigator.push<Map<String, String>>(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => AddAdminEntityPage(
+                    builder: (_) => _LegacyAddAdminEntityPage(
                       representatives: representatives
                           .where(
                             (representative) =>
@@ -10137,7 +10989,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
             ),
 
           ...filteredEntities.map((entity) {
-            return AdminEntityCard(
+            return _LegacyAdminEntityCard(
               type: entity['type'] ?? '',
               name: entity['name'] ?? '',
               area: entity['area'] ?? '',
@@ -10150,7 +11002,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
                 final updatedEntity = await Navigator.push<Map<String, String>>(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => AdminEntityDetailsPage(
+                    builder: (_) => _LegacyAdminEntityDetailsPage(
                       type: entity['type'] ?? '',
                       name: entity['name'] ?? '',
                       area: entity['area'] ?? '',
@@ -10203,7 +11055,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
   }
 }
 
-class AdminEntityCard extends StatelessWidget {
+class _LegacyAdminEntityCard extends StatelessWidget {
   final String type;
   final String name;
   final String area;
@@ -10214,8 +11066,7 @@ class AdminEntityCard extends StatelessWidget {
   final String phone;
   final VoidCallback onTap;
 
-  const AdminEntityCard({
-    super.key,
+  const _LegacyAdminEntityCard({
     required this.type,
     required this.name,
     required this.area,
@@ -10296,7 +11147,7 @@ class AdminEntityCard extends StatelessWidget {
   }
 }
 
-class AdminEntityDetailsPage extends StatefulWidget {
+class _LegacyAdminEntityDetailsPage extends StatefulWidget {
   final String type;
   final String name;
   final String area;
@@ -10308,8 +11159,7 @@ class AdminEntityDetailsPage extends StatefulWidget {
   final String notSupportiveReason;
   final bool canManage;
 
-  const AdminEntityDetailsPage({
-    super.key,
+  const _LegacyAdminEntityDetailsPage({
     required this.type,
     required this.name,
     required this.area,
@@ -10323,10 +11173,12 @@ class AdminEntityDetailsPage extends StatefulWidget {
   });
 
   @override
-  State<AdminEntityDetailsPage> createState() => _AdminEntityDetailsPageState();
+  State<_LegacyAdminEntityDetailsPage> createState() =>
+      _LegacyAdminEntityDetailsPageState();
 }
 
-class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
+class _LegacyAdminEntityDetailsPageState
+    extends State<_LegacyAdminEntityDetailsPage> {
   late String type;
   late String name;
   late String area;
@@ -10426,7 +11278,7 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
     final updatedEntity = await Navigator.push<Map<String, String>>(
       context,
       MaterialPageRoute(
-        builder: (_) => EditAdminEntityPage(
+        builder: (_) => _LegacyEditAdminEntityPage(
           type: type,
           name: name,
           area: area,
@@ -11105,16 +11957,17 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
   }
 }
 
-class AddAdminEntityPage extends StatefulWidget {
+class _LegacyAddAdminEntityPage extends StatefulWidget {
   final List<String> representatives;
 
-  const AddAdminEntityPage({super.key, required this.representatives});
+  const _LegacyAddAdminEntityPage({required this.representatives});
 
   @override
-  State<AddAdminEntityPage> createState() => _AddAdminEntityPageState();
+  State<_LegacyAddAdminEntityPage> createState() =>
+      _LegacyAddAdminEntityPageState();
 }
 
-class _AddAdminEntityPageState extends State<AddAdminEntityPage> {
+class _LegacyAddAdminEntityPageState extends State<_LegacyAddAdminEntityPage> {
   final formKey = GlobalKey<FormState>();
 
   final nameController = TextEditingController();
@@ -11399,7 +12252,7 @@ class _AddAdminEntityPageState extends State<AddAdminEntityPage> {
   }
 }
 
-class EditAdminEntityPage extends StatefulWidget {
+class _LegacyEditAdminEntityPage extends StatefulWidget {
   final String type;
   final String name;
   final String area;
@@ -11410,8 +12263,7 @@ class EditAdminEntityPage extends StatefulWidget {
   final String phone;
   final String notSupportiveReason;
 
-  const EditAdminEntityPage({
-    super.key,
+  const _LegacyEditAdminEntityPage({
     required this.type,
     required this.name,
     required this.area,
@@ -11424,10 +12276,12 @@ class EditAdminEntityPage extends StatefulWidget {
   });
 
   @override
-  State<EditAdminEntityPage> createState() => _EditAdminEntityPageState();
+  State<_LegacyEditAdminEntityPage> createState() =>
+      _LegacyEditAdminEntityPageState();
 }
 
-class _EditAdminEntityPageState extends State<EditAdminEntityPage> {
+class _LegacyEditAdminEntityPageState
+    extends State<_LegacyEditAdminEntityPage> {
   final formKey = GlobalKey<FormState>();
 
   late final TextEditingController nameController;
