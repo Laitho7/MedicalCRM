@@ -4912,10 +4912,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminMonthlySummaryPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                          ),
+                          builder: (_) => const AdminMonthlySummaryPage(),
                         ),
                       );
                     },
@@ -7512,24 +7509,14 @@ class _AdminInfoRow extends StatelessWidget {
 }
 
 class AdminMonthlySummaryPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  const AdminMonthlySummaryPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-  });
-
+  const AdminMonthlySummaryPage({super.key});
   @override
   State<AdminMonthlySummaryPage> createState() =>
       _AdminMonthlySummaryPageState();
 }
 
 class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
-  String selectedMonth = 'July';
-  String selectedYear = '2026';
-  String selectedRepresentative = 'All Representatives';
-  String selectedArea = 'All Areas';
-
-  final List<String> months = const [
+  static const months = [
     'January',
     'February',
     'March',
@@ -7543,259 +7530,317 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
     'November',
     'December',
   ];
+  late int selectedMonth, selectedYear, activeMonth, activeYear;
+  int? selectedRepresentativeId;
+  List<Map<String, dynamic>> results = [];
+  bool loading = true;
+  String? error;
 
-  final List<String> years = const ['2025', '2026', '2027'];
+  List<int> get years {
+    final year = DateTime.now().year;
+    return [for (var value = year - 5; value <= year + 1; value++) value];
+  }
 
-  List<String> get representatives => [
-    'All Representatives',
-    ...widget.visibleRepresentativeNames,
-  ];
+  List<Map<String, dynamic>> get displayed => selectedRepresentativeId == null
+      ? results
+      : results
+            .where(
+              (row) => row['representative_id'] == selectedRepresentativeId,
+            )
+            .toList();
 
-  final List<String> areas = const [
-    'All Areas',
-    'Mezzeh',
-    'Malki',
-    'Abu Rummaneh',
-    'Kafr Sousa',
-  ];
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    selectedMonth = now.month;
+    selectedYear = now.year;
+    activeMonth = now.month;
+    activeYear = now.year;
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = await apiClient.get(
+        '/dashboard/monthly-reports/?year=$selectedYear&month=$selectedMonth',
+      );
+      if (response.statusCode != 200) throw Exception();
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map ||
+          _asInt(decoded['year']) != selectedYear ||
+          _asInt(decoded['month']) != selectedMonth ||
+          decoded['results'] is! List) {
+        throw const FormatException();
+      }
+      final loaded = (decoded['results'] as List).map((item) {
+        final row = Map<String, dynamic>.from(item as Map);
+        final id = _asInt(row['representative_id']);
+        final completed = _asInt(row['completed_reports_count']);
+        final drafts = _asInt(row['draft_reports_count']);
+        if (id == null ||
+            (row['representative_name']?.toString().trim().isEmpty ?? true) ||
+            completed == null ||
+            drafts == null) {
+          throw const FormatException();
+        }
+        row['representative_id'] = id;
+        row['completed_reports_count'] = completed;
+        row['draft_reports_count'] = drafts;
+        return row;
+      }).toList();
+      if (!mounted) return;
+      setState(() {
+        results = loaded;
+        activeMonth = selectedMonth;
+        activeYear = selectedYear;
+        if (selectedRepresentativeId != null &&
+            !results.any(
+              (row) => row['representative_id'] == selectedRepresentativeId,
+            )) {
+          selectedRepresentativeId = null;
+        }
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'Could not load monthly summary.';
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final rows = displayed;
+    final completed = rows.fold<int>(
+      0,
+      (sum, row) => sum + (row['completed_reports_count'] as int),
+    );
+    final drafts = rows.fold<int>(
+      0,
+      (sum, row) => sum + (row['draft_reports_count'] as int),
+    );
+    final selectedName = selectedRepresentativeId == null
+        ? 'All Representatives'
+        : results
+              .firstWhere(
+                (row) => row['representative_id'] == selectedRepresentativeId,
+              )['representative_name']
+              .toString();
     return Scaffold(
       appBar: AppBar(title: const Text('Monthly Summary')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text(
-            'Filters',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 12),
-
-          DropdownButtonFormField<String>(
-            initialValue: selectedMonth,
-            decoration: const InputDecoration(
-              labelText: 'Month',
-              border: OutlineInputBorder(),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'Period',
+              style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
             ),
-            items: months
-                .map(
-                  (month) => DropdownMenuItem(value: month, child: Text(month)),
-                )
-                .toList(),
-            onChanged: (value) {
-              if (value == null) return;
-
-              setState(() {
-                selectedMonth = value;
-              });
-            },
-          ),
-
-          const SizedBox(height: 12),
-
-          DropdownButtonFormField<String>(
-            initialValue: selectedYear,
-            decoration: const InputDecoration(
-              labelText: 'Year',
-              border: OutlineInputBorder(),
-            ),
-            items: years
-                .map((year) => DropdownMenuItem(value: year, child: Text(year)))
-                .toList(),
-            onChanged: (value) {
-              if (value == null) return;
-
-              setState(() {
-                selectedYear = value;
-              });
-            },
-          ),
-
-          const SizedBox(height: 12),
-
-          DropdownButtonFormField<String>(
-            initialValue: selectedRepresentative,
-            decoration: const InputDecoration(
-              labelText: 'Representative',
-              border: OutlineInputBorder(),
-            ),
-            items: representatives
-                .map(
-                  (representative) => DropdownMenuItem(
-                    value: representative,
-                    child: Text(representative),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: selectedMonth,
+                    decoration: const InputDecoration(
+                      labelText: 'Month',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (var i = 0; i < months.length; i++)
+                        DropdownMenuItem(value: i + 1, child: Text(months[i])),
+                    ],
+                    onChanged: loading
+                        ? null
+                        : (value) {
+                            if (value != null) {
+                              setState(() => selectedMonth = value);
+                            }
+                          },
                   ),
-                )
-                .toList(),
-            onChanged: (value) {
-              if (value == null) return;
-
-              setState(() {
-                selectedRepresentative = value;
-              });
-            },
-          ),
-
-          const SizedBox(height: 12),
-
-          DropdownButtonFormField<String>(
-            initialValue: selectedArea,
-            decoration: const InputDecoration(
-              labelText: 'Area',
-              border: OutlineInputBorder(),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: selectedYear,
+                    decoration: const InputDecoration(
+                      labelText: 'Year',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: years
+                        .map(
+                          (year) => DropdownMenuItem(
+                            value: year,
+                            child: Text('$year'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: loading
+                        ? null
+                        : (value) {
+                            if (value != null) {
+                              setState(() => selectedYear = value);
+                            }
+                          },
+                  ),
+                ),
+              ],
             ),
-            items: areas
-                .map((area) => DropdownMenuItem(value: area, child: Text(area)))
-                .toList(),
-            onChanged: (value) {
-              if (value == null) return;
-
-              setState(() {
-                selectedArea = value;
-              });
-            },
-          ),
-
-          const SizedBox(height: 20),
-
-          FilledButton.icon(
-            onPressed: () {
-              setState(() {});
-            },
-            icon: const Icon(Icons.filter_alt_outlined),
-            label: const Text('Apply Filters'),
-          ),
-
-          const SizedBox(height: 28),
-
-          Text(
-            '$selectedMonth $selectedYear',
-            style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
-          ),
-
-          const SizedBox(height: 4),
-
-          Text(
-            '$selectedRepresentative • $selectedArea',
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: loading ? null : _load,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Load Summary'),
             ),
-          ),
-
-          const SizedBox(height: 16),
-
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            childAspectRatio: 1.3,
-            children: const [
-              AdminStatisticCard(
-                title: 'Total Reports',
-                value: '1,240',
-                icon: Icons.description_outlined,
+            const SizedBox(height: 12),
+            DropdownButtonFormField<int?>(
+              key: ValueKey(
+                '$activeYear-$activeMonth-$selectedRepresentativeId',
               ),
-              AdminStatisticCard(
-                title: 'Doctor Visits',
-                value: '820',
-                icon: Icons.medical_services_outlined,
+              initialValue: selectedRepresentativeId,
+              decoration: const InputDecoration(
+                labelText: 'Representative',
+                border: OutlineInputBorder(),
               ),
-              AdminStatisticCard(
-                title: 'Pharmacy Visits',
-                value: '420',
-                icon: Icons.local_pharmacy_outlined,
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('All Representatives'),
+                ),
+                ...results.map(
+                  (row) => DropdownMenuItem<int?>(
+                    value: row['representative_id'] as int,
+                    child: Text(row['representative_name'].toString()),
+                  ),
+                ),
+              ],
+              onChanged: loading
+                  ? null
+                  : (value) => setState(() => selectedRepresentativeId = value),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              '${months[activeMonth - 1]} $activeYear',
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              selectedName,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-              AdminStatisticCard(
-                title: 'Gifts',
-                value: '210',
-                icon: Icons.card_giftcard,
-              ),
-              AdminStatisticCard(
-                title: 'Working Days',
-                value: '24',
-                icon: Icons.work_outline,
-              ),
-              AdminStatisticCard(
-                title: 'Leave Days',
-                value: '3',
-                icon: Icons.beach_access_outlined,
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 24),
-
-          const Text(
-            'Performance Details',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
-          ),
-
-          const SizedBox(height: 12),
-
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Column(
+            ),
+            const SizedBox(height: 16),
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (error != null)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    children: [
+                      Text(error!),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: _load,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else if (results.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: Text('No representatives available')),
+                ),
+              )
+            else ...[
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+                childAspectRatio: 1.3,
                 children: [
-                  _AdminInfoRow(
-                    label: 'Average visits per working day',
-                    value: '9.4',
+                  AdminStatisticCard(
+                    title: 'Completed Reports',
+                    value: '$completed',
+                    icon: Icons.task_alt_outlined,
                   ),
-                  Divider(),
-                  _AdminInfoRow(label: 'Doctors visited', value: '315'),
-                  Divider(),
-                  _AdminInfoRow(label: 'Pharmacies visited', value: '144'),
-                  Divider(),
-                  _AdminInfoRow(label: 'Most active area', value: 'Mezzeh'),
-                  Divider(),
-                  _AdminInfoRow(
-                    label: 'Least active area',
-                    value: 'Kafr Sousa',
+                  AdminStatisticCard(
+                    title: 'Draft Reports',
+                    value: '$drafts',
+                    icon: Icons.edit_note_outlined,
                   ),
-                  Divider(),
-                  _AdminInfoRow(label: 'Most active day', value: 'July 14'),
+                  AdminStatisticCard(
+                    title: 'Representatives',
+                    value: '${rows.length}',
+                    icon: Icons.groups_outlined,
+                  ),
+                  AdminStatisticCard(
+                    title: 'Total Report Records',
+                    value: '${completed + drafts}',
+                    icon: Icons.description_outlined,
+                  ),
                 ],
               ),
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Excel export will be connected later'),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.table_view_outlined),
-                  label: const Text('Export Excel'),
-                ),
+              const SizedBox(height: 24),
+              const Text(
+                'Representative Breakdown',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('PDF export will be connected later'),
+              const SizedBox(height: 12),
+              ...rows.map((row) {
+                final done = row['completed_reports_count'] as int;
+                final draft = row['draft_reports_count'] as int;
+                final manager = row['manager_name']?.toString().trim() ?? '';
+                return Card(
+                  key: ValueKey(row['representative_id']),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      child: Icon(Icons.badge_outlined),
+                    ),
+                    title: Text(
+                      row['representative_name'].toString(),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      [
+                        if (manager.isNotEmpty) manager,
+                        '$done completed',
+                        '$draft draft',
+                      ].join(' • '),
+                    ),
+                    trailing: Text(
+                      '${done + draft}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
                       ),
-                    );
-                  },
-                  icon: const Icon(Icons.picture_as_pdf_outlined),
-                  label: const Text('Export PDF'),
-                ),
-              ),
+                    ),
+                  ),
+                );
+              }),
             ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
