@@ -9725,6 +9725,7 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
   bool loading = true;
   bool working = false;
   bool changed = false;
+  bool allowingPop = false;
   String? error;
 
   bool get canManage => widget.role == 'general_manager';
@@ -9761,11 +9762,13 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
       setState(() {
         gift = data;
         loading = false;
+        working = false;
       });
     } catch (exception) {
       if (!mounted) return;
       setState(() {
         loading = false;
+        working = false;
         error = exception is FormatException
             ? 'The server returned invalid gift data.'
             : _exceptionMessage(exception, 'Could not load gift details.');
@@ -9868,13 +9871,19 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
     }
   }
 
-  void _close() => Navigator.pop(context, changed ? 'updated' : null);
+  void _close() {
+    if (allowingPop) return;
+    setState(() => allowingPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, changed ? 'updated' : null);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final data = gift;
     return PopScope(
-      canPop: !changed,
+      canPop: allowingPop,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _close();
       },
@@ -10101,6 +10110,10 @@ class _AdminGiftFormPageState extends State<AdminGiftFormPage> {
       '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
 
   Future<void> _loadOptions() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
     try {
       final responses = await Future.wait([
         apiClient.get('/representatives/'),
@@ -10121,6 +10134,7 @@ class _AdminGiftFormPageState extends State<AdminGiftFormPage> {
         doctors = _decodeApiList(jsonDecode(responses[1].body));
         pharmacies = _decodeApiList(jsonDecode(responses[2].body));
         loading = false;
+        error = null;
       });
     } catch (exception) {
       if (!mounted) return;
