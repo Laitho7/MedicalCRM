@@ -16,6 +16,38 @@ class AppSession {
   }
 }
 
+class AppSessionController {
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  Future<void>? _invalidation;
+
+  Future<void> invalidate() {
+    final inProgress = _invalidation;
+    if (inProgress != null) return inProgress;
+    if (apiClient.token == null && AppSession.token == null) {
+      return Future<void>.value();
+    }
+
+    final operation = _invalidate();
+    _invalidation = operation;
+    return operation.whenComplete(() {
+      _invalidation = null;
+    });
+  }
+
+  Future<void> _invalidate() async {
+    try {
+      await AuthStorage.deleteToken();
+    } catch (_) {
+      // Memory state must still be cleared if secure storage is unavailable.
+    }
+    apiClient.clearToken();
+    AppSession.clear();
+    revision.value++;
+  }
+}
+
+final appSessionController = AppSessionController();
+
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
@@ -150,6 +182,7 @@ class _AuthGateState extends State<AuthGate> {
 }
 
 void main() {
+  apiClient.onUnauthorized = appSessionController.invalidate;
   runApp(const MedicalCrmApp());
 }
 
@@ -183,20 +216,7 @@ Future<void> confirmLogout(BuildContext context) async {
     // cannot be reached.
   }
 
-  try {
-    await AuthStorage.deleteToken();
-  } catch (_) {}
-
-  apiClient.clearToken();
-  AppSession.clear();
-
-  if (!context.mounted) return;
-
-  Navigator.pushAndRemoveUntil(
-    context,
-    MaterialPageRoute(builder: (_) => const LoginPage()),
-    (route) => false,
-  );
+  await appSessionController.invalidate();
 }
 
 class MedicalCrmApp extends StatelessWidget {
@@ -204,11 +224,15 @@ class MedicalCrmApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Medical CRM',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
-      home: const AuthGate(),
+    return ValueListenableBuilder<int>(
+      valueListenable: appSessionController.revision,
+      builder: (context, revision, child) => MaterialApp(
+        key: ValueKey(revision),
+        title: 'Medical CRM',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+        home: const AuthGate(),
+      ),
     );
   }
 }
