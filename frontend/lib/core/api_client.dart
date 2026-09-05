@@ -1,15 +1,43 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
 import 'api_config.dart';
 
+typedef UnauthorizedHandler = Future<void> Function();
+
+class ApiNetworkException implements Exception {
+  const ApiNetworkException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class ApiClient {
-  ApiClient({http.Client? client}) : _client = client ?? http.Client();
+  ApiClient({
+    http.Client? client,
+    this.onUnauthorized,
+    this.requestTimeout = const Duration(seconds: 25),
+  }) : _client = client ?? http.Client();
 
   final http.Client _client;
+  final Duration requestTimeout;
+  UnauthorizedHandler? onUnauthorized;
 
-  String? token;
+  String? _token;
+  String? _invalidatedToken;
+
+  String? get token => _token;
+
+  set token(String? value) {
+    if (_token != value) {
+      _invalidatedToken = null;
+    }
+    _token = value;
+  }
 
   Uri _buildUri(String path) {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
@@ -22,20 +50,59 @@ class ApiClient {
       'Accept': 'application/json',
     };
 
-    if (includeAuth && token != null && token!.isNotEmpty) {
-      headers['Authorization'] = 'Token $token';
+    if (includeAuth && _token != null && _token!.isNotEmpty) {
+      headers['Authorization'] = 'Token $_token';
     }
 
     return headers;
+  }
+
+  Future<http.Response> _send(
+    Future<http.Response> Function() request, {
+    required bool includeAuth,
+  }) async {
+    final requestToken = includeAuth ? _token : null;
+    final wasAuthenticated = requestToken != null && requestToken.isNotEmpty;
+
+    try {
+      final response = await request().timeout(requestTimeout);
+      if (response.statusCode == 401 &&
+          wasAuthenticated &&
+          _token == requestToken &&
+          _invalidatedToken != requestToken) {
+        _invalidatedToken = requestToken;
+        await onUnauthorized?.call();
+      }
+      return response;
+    } on TimeoutException {
+      throw const ApiNetworkException(
+        'The request timed out. Please check your connection and try again.',
+      );
+    } on http.ClientException {
+      throw const ApiNetworkException(
+        'Could not connect to the server. Please check your connection.',
+      );
+    } catch (error) {
+      // Avoid importing dart:io so this client remains compatible with web.
+      if (error.runtimeType.toString() == 'SocketException') {
+        throw const ApiNetworkException(
+          'Could not connect to the server. Please check your connection.',
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<http.Response> get(
     String path, {
     bool includeAuth = true,
   }) {
-    return _client.get(
-      _buildUri(path),
-      headers: _headers(includeAuth: includeAuth),
+    return _send(
+      () => _client.get(
+        _buildUri(path),
+        headers: _headers(includeAuth: includeAuth),
+      ),
+      includeAuth: includeAuth,
     );
   }
 
@@ -44,10 +111,13 @@ class ApiClient {
     Object? body,
     bool includeAuth = true,
   }) {
-    return _client.post(
-      _buildUri(path),
-      headers: _headers(includeAuth: includeAuth),
-      body: body == null ? null : jsonEncode(body),
+    return _send(
+      () => _client.post(
+        _buildUri(path),
+        headers: _headers(includeAuth: includeAuth),
+        body: body == null ? null : jsonEncode(body),
+      ),
+      includeAuth: includeAuth,
     );
   }
 
@@ -56,10 +126,28 @@ class ApiClient {
     Object? body,
     bool includeAuth = true,
   }) {
-    return _client.patch(
-      _buildUri(path),
-      headers: _headers(includeAuth: includeAuth),
-      body: body == null ? null : jsonEncode(body),
+    return _send(
+      () => _client.patch(
+        _buildUri(path),
+        headers: _headers(includeAuth: includeAuth),
+        body: body == null ? null : jsonEncode(body),
+      ),
+      includeAuth: includeAuth,
+    );
+  }
+
+  Future<http.Response> put(
+    String path, {
+    Object? body,
+    bool includeAuth = true,
+  }) {
+    return _send(
+      () => _client.put(
+        _buildUri(path),
+        headers: _headers(includeAuth: includeAuth),
+        body: body == null ? null : jsonEncode(body),
+      ),
+      includeAuth: includeAuth,
     );
   }
 
@@ -68,10 +156,13 @@ class ApiClient {
     Object? body,
     bool includeAuth = true,
   }) {
-    return _client.delete(
-      _buildUri(path),
-      headers: _headers(includeAuth: includeAuth),
-      body: body == null ? null : jsonEncode(body),
+    return _send(
+      () => _client.delete(
+        _buildUri(path),
+        headers: _headers(includeAuth: includeAuth),
+        body: body == null ? null : jsonEncode(body),
+      ),
+      includeAuth: includeAuth,
     );
   }
 
