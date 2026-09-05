@@ -4957,11 +4957,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminAllGiftsPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                            canManage: isGeneralManager,
-                          ),
+                          builder: (_) => AdminAllGiftsPage(role: role),
                         ),
                       );
                     },
@@ -9328,19 +9324,1099 @@ class AdminGiftCard extends StatelessWidget {
 }
 
 class AdminAllGiftsPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  final bool canManage;
-  const AdminAllGiftsPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-    required this.canManage,
-  });
+  final String role;
+
+  const AdminAllGiftsPage({super.key, required this.role});
 
   @override
   State<AdminAllGiftsPage> createState() => _AdminAllGiftsPageState();
 }
 
 class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
+  List<Map<String, dynamic>> gifts = [];
+  List<Map<String, dynamic>> representatives = [];
+  bool loading = true;
+  String? error;
+  String status = 'all';
+  int? representativeId;
+  String search = '';
+
+  bool get canManage => widget.role == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/gifts/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses[0].statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(responses[0].body, 'Could not load gifts.'),
+        );
+      }
+      if (responses[1].statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(
+            responses[1].body,
+            'Could not load representatives.',
+          ),
+        );
+      }
+      final loadedGifts = _decodeApiList(jsonDecode(responses[0].body));
+      final loadedRepresentatives = _decodeApiList(
+        jsonDecode(responses[1].body),
+      );
+      for (final gift in loadedGifts) {
+        final type = gift['customer_type']?.toString();
+        final giftStatus = gift['status']?.toString();
+        if (_asInt(gift['id']) == null ||
+            gift['delivered'] is! bool ||
+            gift['is_periodic'] is! bool ||
+            (type != null && type != 'doctor' && type != 'pharmacy') ||
+            !const ['upcoming', 'overdue', 'completed'].contains(giftStatus)) {
+          throw const FormatException('Malformed gift response.');
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        gifts = loadedGifts;
+        representatives = loadedRepresentatives;
+        if (representativeId != null &&
+            !representatives.any(
+              (rep) => _asInt(rep['id']) == representativeId,
+            )) {
+          representativeId = null;
+        }
+        loading = false;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error = exception is FormatException
+            ? 'The server returned invalid gift data.'
+            : _exceptionMessage(exception, 'Could not load gifts.');
+      });
+    }
+  }
+
+  Future<void> _add() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const AdminGiftFormPage()),
+    );
+    if (created != true || !mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Gift created successfully.')));
+    await _load();
+  }
+
+  Future<void> _open(Map<String, dynamic> gift) async {
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminLiveGiftDetailsPage(
+          giftId: _asInt(gift['id'])!,
+          role: widget.role,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
+    if (!mounted || result == null) return;
+    final message = result == 'deleted'
+        ? 'Gift deleted successfully.'
+        : 'Gift updated successfully.';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = search.trim().toLowerCase();
+    final filtered = gifts.where((gift) {
+      final matchesStatus = status == 'all' || gift['status'] == status;
+      final matchesRepresentative =
+          representativeId == null ||
+          _asInt(gift['representative']) == representativeId;
+      final haystack = [
+        gift['customer_name'],
+        gift['representative_name'],
+        gift['gift_type'],
+        gift['notes'],
+        gift['gift_date'],
+      ].whereType<Object>().join(' ').toLowerCase();
+      return matchesStatus && matchesRepresentative && haystack.contains(query);
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('All Gifts & Reminders'),
+        actions: [
+          if (canManage)
+            IconButton(
+              tooltip: 'Add Gift',
+              onPressed: loading ? null : _add,
+              icon: const Icon(Icons.add),
+            ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+          ? _AdminGiftLoadError(message: error!, onRetry: _load)
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search',
+                      hintText: 'Customer, representative, gift, notes or date',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) => setState(() => search = value),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: representativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All Representatives'),
+                      ),
+                      ...representatives
+                          .where((rep) => _asInt(rep['id']) != null)
+                          .map(
+                            (rep) => DropdownMenuItem<int?>(
+                              value: _asInt(rep['id']),
+                              child: Text(_representativeDisplayName(rep)),
+                            ),
+                          ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => representativeId = value),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'all', label: Text('All')),
+                      ButtonSegment(value: 'upcoming', label: Text('Upcoming')),
+                      ButtonSegment(value: 'overdue', label: Text('Overdue')),
+                      ButtonSegment(
+                        value: 'completed',
+                        label: Text('Completed'),
+                      ),
+                    ],
+                    selected: {status},
+                    onSelectionChanged: (selection) =>
+                        setState(() => status = selection.first),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    '${filtered.length} Gift Records',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (filtered.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No gift records found')),
+                      ),
+                    ),
+                  ...filtered.map(
+                    (gift) => _AdminLiveGiftCard(
+                      gift: gift,
+                      onTap: () => _open(gift),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+String _giftStatusLabel(Object? value) {
+  switch (value?.toString()) {
+    case 'completed':
+      return 'Completed';
+    case 'overdue':
+      return 'Overdue';
+    default:
+      return 'Upcoming';
+  }
+}
+
+String _giftDisplayValue(Object? value, {String fallback = 'Not provided'}) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? fallback : text;
+}
+
+class _AdminGiftLoadError extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _AdminGiftLoadError({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onRetry, child: const Text('Retry')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _giftRecurrenceLabel(Map<String, dynamic> gift) {
+  if (gift['is_periodic'] != true) return 'One time';
+  final display = gift['recurrence_display']?.toString().trim() ?? '';
+  if (display.isNotEmpty) return display;
+  switch (gift['recurrence_frequency']?.toString()) {
+    case 'weekly':
+      return 'Weekly';
+    case 'monthly':
+      return 'Monthly';
+    case 'every_three_months':
+      return 'Every Three Months';
+    default:
+      return 'Periodic';
+  }
+}
+
+String _giftCustomerTypeLabel(Object? value) =>
+    value?.toString() == 'pharmacy' ? 'Pharmacy' : 'Doctor';
+
+class _AdminLiveGiftCard extends StatelessWidget {
+  final Map<String, dynamic> gift;
+  final VoidCallback onTap;
+
+  const _AdminLiveGiftCard({required this.gift, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final giftStatus = gift['status']?.toString();
+    final periodic = gift['is_periodic'] == true;
+    final nextReminder = gift['next_reminder_date']?.toString().trim() ?? '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                child: Icon(
+                  giftStatus == 'overdue'
+                      ? Icons.warning_amber_outlined
+                      : giftStatus == 'completed'
+                      ? Icons.check_circle_outline
+                      : Icons.notifications_active_outlined,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _giftDisplayValue(
+                        gift['customer_name'],
+                        fallback: 'Unknown customer',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${_giftCustomerTypeLabel(gift['customer_type'])} • ${_giftStatusLabel(giftStatus)}',
+                    ),
+                    const SizedBox(height: 8),
+                    _AdminInfoRow(
+                      label: 'Representative',
+                      value: _giftDisplayValue(
+                        gift['representative_name'],
+                        fallback: 'Unassigned',
+                      ),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Gift',
+                      value: _displayRepresentativeValue(gift['gift_type']),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Gift date',
+                      value: _displayRepresentativeValue(gift['gift_date']),
+                    ),
+                    _AdminInfoRow(
+                      label: 'Recurrence',
+                      value: _giftRecurrenceLabel(gift),
+                    ),
+                    if (periodic && nextReminder.isNotEmpty)
+                      _AdminInfoRow(
+                        label: 'Next reminder',
+                        value: nextReminder,
+                      ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AdminLiveGiftDetailsPage extends StatefulWidget {
+  final int giftId;
+  final String role;
+
+  const AdminLiveGiftDetailsPage({
+    super.key,
+    required this.giftId,
+    required this.role,
+  });
+
+  @override
+  State<AdminLiveGiftDetailsPage> createState() =>
+      _AdminLiveGiftDetailsPageState();
+}
+
+class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
+  Map<String, dynamic>? gift;
+  bool loading = true;
+  bool working = false;
+  bool changed = false;
+  bool allowingPop = false;
+  String? error;
+
+  bool get canManage => widget.role == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = await apiClient.get('/gifts/${widget.giftId}/');
+      if (response.statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not load gift details.'),
+        );
+      }
+      final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      final type = data['customer_type']?.toString();
+      final status = data['status']?.toString();
+      if (_asInt(data['id']) != widget.giftId ||
+          data['delivered'] is! bool ||
+          data['is_periodic'] is! bool ||
+          (type != null && type != 'doctor' && type != 'pharmacy') ||
+          !const ['upcoming', 'overdue', 'completed'].contains(status)) {
+        throw const FormatException();
+      }
+      if (!mounted) return;
+      setState(() {
+        gift = data;
+        loading = false;
+        working = false;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        working = false;
+        error = exception is FormatException
+            ? 'The server returned invalid gift data.'
+            : _exceptionMessage(exception, 'Could not load gift details.');
+      });
+    }
+  }
+
+  Future<void> _edit() async {
+    final updated = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => AdminGiftFormPage(gift: gift)),
+    );
+    if (updated == true && mounted) {
+      changed = true;
+      await _load();
+    }
+  }
+
+  Future<bool> _confirm(String title, String content) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(title),
+          content: Text(content),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _markDelivered() async {
+    if (!await _confirm(
+      'Mark Delivered?',
+      'Confirm that this gift occurrence has been delivered.',
+    )) {
+      return;
+    }
+    setState(() => working = true);
+    try {
+      final response = await apiClient.patch(
+        '/gifts/${widget.giftId}/',
+        body: {'delivered': true},
+      );
+      if (response.statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not mark gift delivered.'),
+        );
+      }
+      if (!mounted) return;
+      changed = true;
+      await _load();
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() => working = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _exceptionMessage(exception, 'Could not mark gift delivered.'),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _delete() async {
+    if (!await _confirm(
+      'Delete Gift?',
+      'Delete this gift occurrence? This cannot be undone.',
+    )) {
+      return;
+    }
+    setState(() => working = true);
+    try {
+      final response = await apiClient.delete('/gifts/${widget.giftId}/');
+      if (response.statusCode != 204) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not delete gift.'),
+        );
+      }
+      if (!mounted) return;
+      _finish('deleted');
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() => working = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _exceptionMessage(exception, 'Could not delete gift.'),
+          ),
+        ),
+      );
+    }
+  }
+
+  void _finish(String? result) {
+    if (allowingPop) return;
+    setState(() => allowingPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, result);
+    });
+  }
+
+  void _close() => _finish(changed ? 'updated' : null);
+
+  @override
+  Widget build(BuildContext context) {
+    final data = gift;
+    return PopScope(
+      canPop: allowingPop,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _close();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Gift Details'),
+          leading: IconButton(
+            onPressed: _close,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (canManage && data != null && !loading) ...[
+              IconButton(
+                tooltip: 'Edit Gift',
+                onPressed: working ? null : _edit,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: 'Delete Gift',
+                onPressed: working ? null : _delete,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ],
+        ),
+        body: loading
+            ? const Center(child: CircularProgressIndicator())
+            : error != null
+            ? _AdminGiftLoadError(message: error!, onRetry: _load)
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        children: [
+                          const CircleAvatar(
+                            radius: 36,
+                            child: Icon(Icons.card_giftcard_outlined, size: 34),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _displayRepresentativeValue(data!['gift_type']),
+                            style: const TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            _giftDisplayValue(
+                              data['customer_name'],
+                              fallback: 'Unknown customer',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          _AdminInfoRow(
+                            label: 'Customer',
+                            value: _giftDisplayValue(
+                              data['customer_name'],
+                              fallback: 'Unknown customer',
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Customer Type',
+                            value: _giftCustomerTypeLabel(
+                              data['customer_type'],
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Representative',
+                            value: _giftDisplayValue(
+                              data['representative_name'],
+                              fallback: 'Unassigned',
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Gift Type',
+                            value: _displayRepresentativeValue(
+                              data['gift_type'],
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Gift Date',
+                            value: _displayRepresentativeValue(
+                              data['gift_date'],
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Status',
+                            value: _giftStatusLabel(data['status']),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Delivered',
+                            value: data['delivered'] == true ? 'Yes' : 'No',
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Periodic',
+                            value: data['is_periodic'] == true ? 'Yes' : 'No',
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Recurrence',
+                            value: _giftRecurrenceLabel(data),
+                          ),
+                          if (data['is_periodic'] == true &&
+                              (data['next_reminder_date']
+                                      ?.toString()
+                                      .trim()
+                                      .isNotEmpty ??
+                                  false)) ...[
+                            const Divider(),
+                            _AdminInfoRow(
+                              label: 'Next Reminder Date',
+                              value: data['next_reminder_date'].toString(),
+                            ),
+                          ],
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Notes',
+                            value: _displayRepresentativeValue(data['notes']),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Created At',
+                            value: _displayRepresentativeValue(
+                              data['created_at'],
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Updated At',
+                            value: _displayRepresentativeValue(
+                              data['updated_at'],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (canManage && data['delivered'] == false) ...[
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: working ? null : _markDelivered,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: const Text('Mark Delivered'),
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class AdminGiftFormPage extends StatefulWidget {
+  final Map<String, dynamic>? gift;
+
+  const AdminGiftFormPage({super.key, this.gift});
+
+  @override
+  State<AdminGiftFormPage> createState() => _AdminGiftFormPageState();
+}
+
+class _AdminGiftFormPageState extends State<AdminGiftFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController giftTypeController;
+  late final TextEditingController giftDateController;
+  late final TextEditingController notesController;
+  List<Map<String, dynamic>> representatives = [],
+      doctors = [],
+      pharmacies = [];
+  bool loading = true, saving = false;
+  String? error;
+  int? representativeId, customerId;
+  String customerType = 'doctor';
+  bool isPeriodic = false;
+  String recurrence = 'none';
+
+  bool get editing => widget.gift != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final gift = widget.gift;
+    giftTypeController = TextEditingController(
+      text: gift?['gift_type']?.toString(),
+    );
+    giftDateController = TextEditingController(
+      text: gift?['gift_date']?.toString() ?? _formatDate(DateTime.now()),
+    );
+    notesController = TextEditingController(text: gift?['notes']?.toString());
+    representativeId = _asInt(gift?['representative']);
+    customerType = gift?['customer_type']?.toString() == 'pharmacy'
+        ? 'pharmacy'
+        : 'doctor';
+    customerId = customerType == 'doctor'
+        ? _asInt(gift?['doctor'])
+        : _asInt(gift?['pharmacy']);
+    isPeriodic = gift?['is_periodic'] == true;
+    recurrence = isPeriodic
+        ? (gift?['recurrence_frequency']?.toString() ?? 'monthly')
+        : 'none';
+    _loadOptions();
+  }
+
+  String _formatDate(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+
+  Future<void> _loadOptions() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/representatives/'),
+        apiClient.get('/doctors/'),
+        apiClient.get('/pharmacies/'),
+      ]);
+      if (responses.any((response) => response.statusCode != 200)) {
+        final failed = responses.firstWhere(
+          (response) => response.statusCode != 200,
+        );
+        throw Exception(
+          _apiErrorMessage(failed.body, 'Could not load gift form options.'),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        representatives = _decodeApiList(jsonDecode(responses[0].body));
+        doctors = _decodeApiList(jsonDecode(responses[1].body));
+        pharmacies = _decodeApiList(jsonDecode(responses[2].body));
+        loading = false;
+        error = null;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error = _exceptionMessage(
+          exception,
+          'Could not load gift form options.',
+        );
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get availableCustomers {
+    final source = customerType == 'doctor' ? doctors : pharmacies;
+    return source
+        .where((item) => _asInt(item['representative']) == representativeId)
+        .toList();
+  }
+
+  void _clearInvalidCustomer() {
+    if (!availableCustomers.any((item) => _asInt(item['id']) == customerId)) {
+      customerId = null;
+    }
+  }
+
+  Future<void> _pickDate() async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: DateTime.tryParse(giftDateController.text) ?? DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (selected != null) giftDateController.text = _formatDate(selected);
+  }
+
+  Future<void> _save() async {
+    if (!formKey.currentState!.validate()) return;
+    if (representativeId == null || customerId == null) {
+      setState(() => error = 'Representative and customer are required.');
+      return;
+    }
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    final body = <String, dynamic>{
+      'representative': representativeId,
+      'doctor': customerType == 'doctor' ? customerId : null,
+      'pharmacy': customerType == 'pharmacy' ? customerId : null,
+      'gift_type': giftTypeController.text.trim(),
+      'gift_date': giftDateController.text.trim(),
+      'is_periodic': isPeriodic,
+      'recurrence_frequency': isPeriodic ? recurrence : 'none',
+      'notes': notesController.text.trim(),
+      if (!editing) 'delivered': false,
+    };
+    try {
+      final response = editing
+          ? await apiClient.patch('/gifts/${widget.gift!['id']}/', body: body)
+          : await apiClient.post('/gifts/', body: body);
+      final expected = editing ? 200 : 201;
+      if (response.statusCode != expected) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not save the gift.'),
+        );
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        saving = false;
+        error = _exceptionMessage(exception, 'Could not save the gift.');
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    giftTypeController.dispose();
+    giftDateController.dispose();
+    notesController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(editing ? 'Edit Gift' : 'Add Gift')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null && representatives.isEmpty
+          ? _AdminGiftLoadError(message: error!, onRetry: _loadOptions)
+          : Form(
+              key: formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  DropdownButtonFormField<int>(
+                    initialValue: representativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: representatives
+                        .where((rep) => _asInt(rep['id']) != null)
+                        .map(
+                          (rep) => DropdownMenuItem(
+                            value: _asInt(rep['id'])!,
+                            child: Text(_representativeDisplayName(rep)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: saving
+                        ? null
+                        : (value) => setState(() {
+                            representativeId = value;
+                            _clearInvalidCustomer();
+                          }),
+                    validator: (value) =>
+                        value == null ? 'Representative is required' : null,
+                  ),
+                  const SizedBox(height: 16),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'doctor', label: Text('Doctor')),
+                      ButtonSegment(value: 'pharmacy', label: Text('Pharmacy')),
+                    ],
+                    selected: {customerType},
+                    onSelectionChanged: saving
+                        ? null
+                        : (selection) => setState(() {
+                            customerType = selection.first;
+                            customerId = null;
+                          }),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    initialValue: customerId,
+                    decoration: InputDecoration(
+                      labelText: customerType == 'doctor'
+                          ? 'Doctor'
+                          : 'Pharmacy',
+                      border: const OutlineInputBorder(),
+                    ),
+                    items: availableCustomers
+                        .where((item) => _asInt(item['id']) != null)
+                        .map(
+                          (item) => DropdownMenuItem(
+                            value: _asInt(item['id'])!,
+                            child: Text(
+                              _displayRepresentativeValue(item['name']),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: saving
+                        ? null
+                        : (value) => setState(() => customerId = value),
+                    validator: (value) =>
+                        value == null ? 'Customer is required' : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: giftTypeController,
+                    decoration: const InputDecoration(
+                      labelText: 'Gift type',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Gift type is required'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: giftDateController,
+                    readOnly: true,
+                    onTap: saving ? null : _pickDate,
+                    decoration: const InputDecoration(
+                      labelText: 'Gift date',
+                      prefixIcon: Icon(Icons.calendar_today_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) =>
+                        value == null || DateTime.tryParse(value) == null
+                        ? 'Gift date is required'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Periodic gift'),
+                    value: isPeriodic,
+                    onChanged: saving
+                        ? null
+                        : (value) => setState(() {
+                            isPeriodic = value;
+                            recurrence = value ? 'monthly' : 'none';
+                          }),
+                  ),
+                  if (isPeriodic) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      initialValue: recurrence,
+                      decoration: const InputDecoration(
+                        labelText: 'Recurrence',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'weekly',
+                          child: Text('Weekly'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'monthly',
+                          child: Text('Monthly'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'every_three_months',
+                          child: Text('Every Three Months'),
+                        ),
+                      ],
+                      onChanged: saving
+                          ? null
+                          : (value) => setState(() => recurrence = value!),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: notesController,
+                    minLines: 3,
+                    maxLines: 5,
+                    decoration: const InputDecoration(
+                      labelText: 'Notes (optional)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: saving ? null : _save,
+                    icon: saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(saving ? 'Saving...' : 'Save Gift'),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _LegacyAdminAllGiftsPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const _LegacyAdminAllGiftsPage({
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<_LegacyAdminAllGiftsPage> createState() =>
+      _LegacyAdminAllGiftsPageState();
+}
+
+class _LegacyAdminAllGiftsPageState extends State<_LegacyAdminAllGiftsPage> {
   String selectedFilter = 'All';
   String searchText = '';
 
