@@ -346,6 +346,101 @@ class CustomerValidationTests(CRMAPITestCase):
 
 
 class ReportTests(CRMAPITestCase):
+    def report_payload(self, **overrides):
+        payload = {
+            "doctor": self.doctor.id,
+            "visit_date": "2026-08-15",
+            "report": "Visit report",
+        }
+        payload.update(overrides)
+        return {key: value for key, value in payload.items() if value is not None}
+
+    def test_general_manager_doctor_report_derives_representative(self):
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            self.report_payload(),
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        report = VisitReport.objects.get(id=response.data["id"])
+        self.assertEqual(report.representative, self.doctor.representative)
+
+    def test_general_manager_pharmacy_report_derives_representative(self):
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            self.report_payload(doctor=None, pharmacy=self.pharmacy.id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        report = VisitReport.objects.get(id=response.data["id"])
+        self.assertEqual(report.representative, self.pharmacy.representative)
+
+    def test_general_manager_rejects_mismatched_doctor_representative(self):
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            self.report_payload(representative=self.other_rep.id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_general_manager_rejects_mismatched_pharmacy_representative(self):
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            self.report_payload(
+                doctor=None,
+                pharmacy=self.pharmacy.id,
+                representative=self.other_rep.id,
+            ),
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_patch_customer_derives_new_representative(self):
+        report = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=date(2026, 8, 15),
+            report="Original",
+        )
+        self.authenticate(self.general_user)
+        response = self.client.patch(
+            reverse("report-detail", args=[report.id]),
+            {"doctor": self.other_doctor.id},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        report.refresh_from_db()
+        self.assertEqual(report.representative, self.other_rep)
+
+    def test_patch_rejects_explicit_mismatched_representative(self):
+        report = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=date(2026, 8, 15),
+            report="Original",
+        )
+        self.authenticate(self.general_user)
+        response = self.client.patch(
+            reverse("report-detail", args=[report.id]),
+            {"representative": self.other_rep.id},
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_report_api_rejects_customer_without_representative(self):
+        unassigned_doctor = Doctor.objects.create(
+            name="Unassigned Doctor",
+            area=self.area,
+            is_supportive=True,
+        )
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-list-create"),
+            self.report_payload(doctor=unassigned_doctor.id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(
+            VisitReport.objects.filter(doctor=unassigned_doctor).exists()
+        )
+
     def test_representative_creation_forces_ownership_and_draft_is_listed(self):
         self.authenticate(self.rep_user)
         response = self.client.post(

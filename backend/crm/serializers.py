@@ -688,6 +688,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         request = self.context.get("request")
+        representative_was_supplied = "representative" in attrs
 
         doctor = attrs.get(
             "doctor",
@@ -697,11 +698,6 @@ class VisitReportSerializer(serializers.ModelSerializer):
         pharmacy = attrs.get(
             "pharmacy",
             getattr(self.instance, "pharmacy", None),
-        )
-
-        representative = attrs.get(
-            "representative",
-            getattr(self.instance, "representative", None),
         )
 
         if doctor and pharmacy:
@@ -714,57 +710,45 @@ class VisitReportSerializer(serializers.ModelSerializer):
                 "A report must belong to either a doctor or a pharmacy."
             )
 
+        customer = doctor or pharmacy
+        customer_field = "doctor" if doctor else "pharmacy"
+        customer_representative = customer.representative
+        if customer_representative is None:
+            raise serializers.ValidationError(
+                {
+                    customer_field: (
+                        "The selected customer must have an assigned "
+                        "representative."
+                    )
+                }
+            )
+
+        representative = attrs.get(
+            "representative",
+            getattr(self.instance, "representative", None),
+        )
+
         if request:
             role = get_user_role_for_serializer(request.user)
 
             if role == "representative":
                 representative = request.user.representative_profile
-                attrs["representative"] = representative
 
-            elif role == "manager":
-                if not representative:
-                    raise serializers.ValidationError(
-                        {
-                            "representative": (
-                                "A representative is required."
-                            )
-                        }
-                    )
-
-                if (
-                    representative.manager_id
-                    != request.user.manager_profile.id
-                ):
-                    raise serializers.ValidationError(
-                        {
-                            "representative": (
-                                "You can only use one of your "
-                                "representatives."
-                            )
-                        }
-                    )
-
-        if doctor and representative:
-            if doctor.representative_id != representative.id:
+        if representative_was_supplied or (
+            request
+            and get_user_role_for_serializer(request.user) == "representative"
+        ):
+            if representative != customer_representative:
                 raise serializers.ValidationError(
                     {
-                        "doctor": (
-                            "This doctor is not assigned to "
-                            "the selected representative."
+                        customer_field: (
+                            "This customer is not assigned to the selected "
+                            "representative."
                         )
                     }
                 )
 
-        if pharmacy and representative:
-            if pharmacy.representative_id != representative.id:
-                raise serializers.ValidationError(
-                    {
-                        "pharmacy": (
-                            "This pharmacy is not assigned to "
-                            "the selected representative."
-                        )
-                    }
-                )
+        attrs["representative"] = customer_representative
 
         return attrs    
 
