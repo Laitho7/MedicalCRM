@@ -9857,7 +9857,7 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
         );
       }
       if (!mounted) return;
-      Navigator.pop(context, 'deleted');
+      _finish('deleted');
     } catch (exception) {
       if (!mounted) return;
       setState(() => working = false);
@@ -9871,13 +9871,15 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
     }
   }
 
-  void _close() {
+  void _finish(String? result) {
     if (allowingPop) return;
     setState(() => allowingPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.pop(context, changed ? 'updated' : null);
+      if (mounted) Navigator.pop(context, result);
     });
   }
+
+  void _close() => _finish(changed ? 'updated' : null);
 
   @override
   Widget build(BuildContext context) {
