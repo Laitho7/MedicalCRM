@@ -16,6 +16,7 @@ def create_notification_if_missing(
     representative=None,
     manager=None,
     notification_type,
+    source_key,
     title,
     message,
     event_date=None,
@@ -23,11 +24,12 @@ def create_notification_if_missing(
     notification, created = Notification.objects.get_or_create(
         representative=representative,
         manager=manager,
-        notification_type=notification_type,
-        title=title,
-        message=message,
-        event_date=event_date,
+        source_key=source_key,
         defaults={
+            "notification_type": notification_type,
+            "title": title,
+            "message": message,
+            "event_date": event_date,
             "is_read": False,
         },
     )
@@ -119,6 +121,9 @@ def generate_due_notifications():
             message = f"{gift.gift_type} is due for {customer_name}."
 
         event_date = gift.gift_date
+        source_key = (
+            f"gift:{gift.id}:{notification_type}:{event_date.isoformat()}"
+        )
 
         _, created = create_notification_if_missing(
             representative=representative,
@@ -126,6 +131,7 @@ def generate_due_notifications():
             title=title,
             message=message,
             event_date=event_date,
+            source_key=source_key,
         )
 
         if created:
@@ -138,6 +144,7 @@ def generate_due_notifications():
                 title=title,
                 message=message,
                 event_date=event_date,
+                source_key=source_key,
             )
 
             if created:
@@ -198,6 +205,9 @@ def generate_due_notifications():
         message = (
             f"{event.title} for {customer_name} is today."
         )
+        source_key = (
+            f"event:{event.id}:{notification_type}:{today.isoformat()}"
+        )
 
         _, created = create_notification_if_missing(
             representative=representative,
@@ -205,6 +215,7 @@ def generate_due_notifications():
             title=title,
             message=message,
             event_date=today,
+            source_key=source_key,
         )
 
         if created:
@@ -217,6 +228,7 @@ def generate_due_notifications():
                 title=title,
                 message=message,
                 event_date=today,
+                source_key=source_key,
             )
 
             if created:

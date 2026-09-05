@@ -344,6 +344,14 @@ class Gift(models.Model):
         default=RECURRENCE_NONE,
     )
 
+    generated_from = models.OneToOneField(
+        "self",
+        on_delete=models.SET_NULL,
+        related_name="generated_occurrence",
+        null=True,
+        blank=True,
+    )
+
     next_reminder_date = models.DateField(
         blank=True,
         null=True,
@@ -583,9 +591,36 @@ class Notification(models.Model):
         null=True,
     )
 
+    source_key = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
     is_read = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["representative", "source_key"],
+                condition=models.Q(
+                    representative__isnull=False,
+                    source_key__isnull=False,
+                ),
+                name="notification_unique_rep_source",
+            ),
+            models.UniqueConstraint(
+                fields=["manager", "source_key"],
+                condition=models.Q(
+                    manager__isnull=False,
+                    source_key__isnull=False,
+                ),
+                name="notification_unique_manager_source",
+            ),
+        ]
 
     def clean(self):
         if not self.representative and not self.manager:

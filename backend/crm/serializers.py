@@ -1056,15 +1056,16 @@ class GiftSerializer(serializers.ModelSerializer):
             )
 
             Gift.objects.get_or_create(
-                doctor=instance.doctor,
-                pharmacy=instance.pharmacy,
-                representative=instance.representative,
-                gift_type=instance.gift_type,
-                gift_date=next_date,
-                is_periodic=True,
-                recurrence_frequency=instance.recurrence_frequency,
-                delivered=False,
+                generated_from=instance,
                 defaults={
+                    "doctor": instance.doctor,
+                    "pharmacy": instance.pharmacy,
+                    "representative": instance.representative,
+                    "gift_type": instance.gift_type,
+                    "gift_date": next_date,
+                    "is_periodic": True,
+                    "recurrence_frequency": instance.recurrence_frequency,
+                    "delivered": False,
                     "next_reminder_date": (
                         self.calculate_next_reminder_date(
                             next_date,

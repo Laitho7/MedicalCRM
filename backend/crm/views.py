@@ -1050,10 +1050,28 @@ class RepresentativeLeaveListCreateView(
         representative = leave.representative
         title = "Representative leave registered"
         message = f"{representative} registered leave from {leave.start_date} to {leave.end_date}."
+        source_key = f"leave:{leave.id}:leave:{leave.start_date.isoformat()}"
         if representative.manager:
-            create_notification_if_missing(manager=representative.manager, notification_type=Notification.TYPE_LEAVE, title=title, message=message, event_date=leave.start_date)
-        for general_manager in Manager.objects.filter(role=Manager.ROLE_GENERAL_MANAGER, is_active=True):
-            create_notification_if_missing(manager=general_manager, notification_type=Notification.TYPE_LEAVE, title=title, message=message, event_date=leave.start_date)
+            create_notification_if_missing(
+                manager=representative.manager,
+                notification_type=Notification.TYPE_LEAVE,
+                title=title,
+                message=message,
+                event_date=leave.start_date,
+                source_key=source_key,
+            )
+        for general_manager in Manager.objects.filter(
+            role=Manager.ROLE_GENERAL_MANAGER,
+            is_active=True,
+        ):
+            create_notification_if_missing(
+                manager=general_manager,
+                notification_type=Notification.TYPE_LEAVE,
+                title=title,
+                message=message,
+                event_date=leave.start_date,
+                source_key=source_key,
+            )
 
     def get_queryset(self):
         user = self.request.user
