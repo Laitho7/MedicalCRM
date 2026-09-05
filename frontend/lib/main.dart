@@ -4972,11 +4972,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => AdminLeavesPage(
-                            visibleRepresentativeNames:
-                                visibleRepresentativeNames,
-                            canManage: isGeneralManager,
-                          ),
+                          builder: (_) => AdminLeavesPage(role: role),
                         ),
                       );
                     },
@@ -8418,20 +8414,842 @@ class AdminReportDetailsPage extends StatelessWidget {
   }
 }
 
+String _adminLeaveStatus(Map<String, dynamic> leave) {
+  final start = DateTime.tryParse(leave['start_date']?.toString() ?? '');
+  final end = DateTime.tryParse(leave['end_date']?.toString() ?? '');
+  if (start == null || end == null) return 'Previous';
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  if (start.isAfter(today)) return 'Upcoming';
+  if (end.isBefore(today)) return 'Previous';
+  return 'Current';
+}
+
+String _adminLeaveValue(Object? value, {String fallback = 'Not provided'}) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? fallback : text;
+}
+
+bool _isValidAdminLeave(Map<String, dynamic> leave) {
+  final startText = leave['start_date']?.toString().trim() ?? '';
+  final endText = leave['end_date']?.toString().trim() ?? '';
+  return _asInt(leave['id']) != null &&
+      _asInt(leave['representative']) != null &&
+      startText.isNotEmpty &&
+      endText.isNotEmpty &&
+      DateTime.tryParse(startText) != null &&
+      DateTime.tryParse(endText) != null;
+}
+
 class AdminLeavesPage extends StatefulWidget {
-  final List<String> visibleRepresentativeNames;
-  final bool canManage;
-  const AdminLeavesPage({
-    super.key,
-    required this.visibleRepresentativeNames,
-    required this.canManage,
-  });
+  final String role;
+
+  const AdminLeavesPage({super.key, required this.role});
 
   @override
   State<AdminLeavesPage> createState() => _AdminLeavesPageState();
 }
 
 class _AdminLeavesPageState extends State<AdminLeavesPage> {
+  List<Map<String, dynamic>> leaves = [];
+  List<Map<String, dynamic>> representatives = [];
+  bool loading = true;
+  String? error;
+  String selectedStatus = 'All';
+  int? representativeId;
+  String searchText = '';
+
+  bool get canManage => widget.role == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/leaves/'),
+        apiClient.get('/representatives/'),
+      ]);
+      if (responses[0].statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(responses[0].body, 'Could not load leaves.'),
+        );
+      }
+      if (responses[1].statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(
+            responses[1].body,
+            'Could not load representatives.',
+          ),
+        );
+      }
+      final loadedLeaves = _decodeApiList(jsonDecode(responses[0].body));
+      if (loadedLeaves.any((leave) => !_isValidAdminLeave(leave))) {
+        throw const FormatException('Malformed leave response.');
+      }
+      final loadedRepresentatives = _decodeApiList(
+        jsonDecode(responses[1].body),
+      );
+      if (!mounted) return;
+      setState(() {
+        leaves = loadedLeaves;
+        representatives = loadedRepresentatives;
+        if (representativeId != null &&
+            !representatives.any(
+              (rep) => _asInt(rep['id']) == representativeId,
+            )) {
+          representativeId = null;
+        }
+        loading = false;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error = exception is FormatException
+            ? 'The server returned invalid leave data.'
+            : _exceptionMessage(exception, 'Could not load leaves.');
+      });
+    }
+  }
+
+  Future<void> _add() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const AdminLeaveFormPage()),
+    );
+    if (created != true || !mounted) return;
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Leave created successfully.')),
+    );
+  }
+
+  Future<void> _open(Map<String, dynamic> leave) async {
+    final result = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminLiveLeaveDetailsPage(
+          leaveId: _asInt(leave['id'])!,
+          role: widget.role,
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result == 'deleted'
+              ? 'Leave deleted successfully.'
+              : 'Leave updated successfully.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = searchText.trim().toLowerCase();
+    final filtered = leaves.where((leave) {
+      final status = _adminLeaveStatus(leave);
+      final matchesStatus =
+          selectedStatus == 'All' || status == selectedStatus;
+      final matchesRepresentative =
+          representativeId == null ||
+          _asInt(leave['representative']) == representativeId;
+      final haystack = [
+        leave['representative_name'],
+        leave['reason'],
+        leave['start_date'],
+        leave['end_date'],
+      ].whereType<Object>().join(' ').toLowerCase();
+      return matchesStatus &&
+          matchesRepresentative &&
+          haystack.contains(query);
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Representative Leaves'),
+        actions: [
+          if (canManage)
+            IconButton(
+              tooltip: 'Add Leave',
+              onPressed: loading ? null : _add,
+              icon: const Icon(Icons.add),
+            ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+          ? _AdminLeaveLoadError(message: error!, onRetry: _load)
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: 'Search',
+                      hintText: 'Representative, reason, start or end date',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) =>
+                        setState(() => searchText = value),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: representativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All Representatives'),
+                      ),
+                      ...representatives
+                          .where((rep) => _asInt(rep['id']) != null)
+                          .map(
+                            (rep) => DropdownMenuItem<int?>(
+                              value: _asInt(rep['id']),
+                              child: Text(_representativeDisplayName(rep)),
+                            ),
+                          ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => representativeId = value),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'All', label: Text('All')),
+                      ButtonSegment(value: 'Current', label: Text('Current')),
+                      ButtonSegment(
+                        value: 'Upcoming',
+                        label: Text('Upcoming'),
+                      ),
+                      ButtonSegment(
+                        value: 'Previous',
+                        label: Text('Previous'),
+                      ),
+                    ],
+                    selected: {selectedStatus},
+                    onSelectionChanged: (selection) =>
+                        setState(() => selectedStatus = selection.first),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    '${filtered.length} Leave Records',
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (filtered.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(child: Text('No leave records found')),
+                      ),
+                    ),
+                  ...filtered.map(
+                    (leave) => _AdminLiveLeaveCard(
+                      leave: leave,
+                      onTap: () => _open(leave),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _AdminLeaveLoadError extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _AdminLeaveLoadError({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onRetry, child: const Text('Retry')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminLiveLeaveCard extends StatelessWidget {
+  final Map<String, dynamic> leave;
+  final VoidCallback onTap;
+
+  const _AdminLiveLeaveCard({required this.leave, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _adminLeaveStatus(leave);
+    final reason = leave['reason']?.toString().trim() ?? '';
+    final icon = status == 'Current'
+        ? Icons.beach_access
+        : status == 'Upcoming'
+        ? Icons.schedule
+        : Icons.history;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(child: Icon(icon)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _adminLeaveValue(
+                        leave['representative_name'],
+                        fallback: 'Unknown representative',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text('Status: $status'),
+                    const SizedBox(height: 4),
+                    Text('From: ${leave['start_date']}'),
+                    const SizedBox(height: 4),
+                    Text('To: ${leave['end_date']}'),
+                    if (reason.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Reason: $reason',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios, size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AdminLiveLeaveDetailsPage extends StatefulWidget {
+  final int leaveId;
+  final String role;
+
+  const AdminLiveLeaveDetailsPage({
+    super.key,
+    required this.leaveId,
+    required this.role,
+  });
+
+  @override
+  State<AdminLiveLeaveDetailsPage> createState() =>
+      _AdminLiveLeaveDetailsPageState();
+}
+
+class _AdminLiveLeaveDetailsPageState
+    extends State<AdminLiveLeaveDetailsPage> {
+  Map<String, dynamic>? leave;
+  bool loading = true;
+  bool working = false;
+  bool changed = false;
+  bool allowingPop = false;
+  String? error;
+
+  bool get canManage => widget.role == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = await apiClient.get('/leaves/${widget.leaveId}/');
+      if (response.statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not load leave details.'),
+        );
+      }
+      final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      if (_asInt(data['id']) != widget.leaveId ||
+          !_isValidAdminLeave(data)) {
+        throw const FormatException('Malformed leave response.');
+      }
+      if (!mounted) return;
+      setState(() {
+        leave = data;
+        loading = false;
+        working = false;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        working = false;
+        error = exception is FormatException
+            ? 'The server returned invalid leave data.'
+            : _exceptionMessage(exception, 'Could not load leave details.');
+      });
+    }
+  }
+
+  Future<void> _edit() async {
+    final updated = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => AdminLeaveFormPage(leave: leave)),
+    );
+    if (updated != true || !mounted) return;
+    changed = true;
+    await _load();
+  }
+
+  Future<void> _delete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Leave?'),
+        content: const Text('Delete this leave record? This cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => working = true);
+    try {
+      final response = await apiClient.delete('/leaves/${widget.leaveId}/');
+      if (response.statusCode != 204) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not delete leave.'),
+        );
+      }
+      if (!mounted) return;
+      _finish('deleted');
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() => working = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_exceptionMessage(exception, 'Could not delete leave.')),
+        ),
+      );
+    }
+  }
+
+  void _finish(String? result) {
+    if (allowingPop) return;
+    setState(() => allowingPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.pop(context, result);
+    });
+  }
+
+  void _close() => _finish(changed ? 'updated' : null);
+
+  @override
+  Widget build(BuildContext context) {
+    final data = leave;
+    return PopScope(
+      canPop: allowingPop,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _close();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Leave Details'),
+          leading: IconButton(
+            onPressed: _close,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          actions: [
+            if (canManage && data != null && !loading) ...[
+              IconButton(
+                tooltip: 'Edit Leave',
+                onPressed: working ? null : _edit,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                tooltip: 'Delete Leave',
+                onPressed: working ? null : _delete,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ],
+        ),
+        body: loading
+            ? const Center(child: CircularProgressIndicator())
+            : error != null
+            ? _AdminLeaveLoadError(message: error!, onRetry: _load)
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          _AdminInfoRow(
+                            label: 'Representative',
+                            value: _adminLeaveValue(
+                              data!['representative_name'],
+                              fallback: 'Unknown representative',
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Status',
+                            value: _adminLeaveStatus(data),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Start Date',
+                            value: data['start_date'].toString(),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'End Date',
+                            value: data['end_date'].toString(),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Reason',
+                            value: _adminLeaveValue(
+                              data['reason'],
+                              fallback: 'No reason provided',
+                            ),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Created At',
+                            value: _adminLeaveValue(data['created_at']),
+                          ),
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Updated At',
+                            value: _adminLeaveValue(data['updated_at']),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class AdminLeaveFormPage extends StatefulWidget {
+  final Map<String, dynamic>? leave;
+
+  const AdminLeaveFormPage({super.key, this.leave});
+
+  @override
+  State<AdminLeaveFormPage> createState() => _AdminLeaveFormPageState();
+}
+
+class _AdminLeaveFormPageState extends State<AdminLeaveFormPage> {
+  final formKey = GlobalKey<FormState>();
+  late final TextEditingController startDateController;
+  late final TextEditingController endDateController;
+  late final TextEditingController reasonController;
+  List<Map<String, dynamic>> representatives = [];
+  int? representativeId;
+  bool loading = true;
+  bool saving = false;
+  String? error;
+
+  bool get editing => widget.leave != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final leave = widget.leave;
+    representativeId = _asInt(leave?['representative']);
+    startDateController = TextEditingController(
+      text: leave?['start_date']?.toString() ?? '',
+    );
+    endDateController = TextEditingController(
+      text: leave?['end_date']?.toString() ?? '',
+    );
+    reasonController = TextEditingController(
+      text: leave?['reason']?.toString() ?? '',
+    );
+    _loadRepresentatives();
+  }
+
+  Future<void> _loadRepresentatives() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final response = await apiClient.get('/representatives/');
+      if (response.statusCode != 200) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not load representatives.'),
+        );
+      }
+      final loaded = _decodeApiList(jsonDecode(response.body));
+      if (!mounted) return;
+      setState(() {
+        representatives = loaded;
+        loading = false;
+        error = null;
+      });
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error = _exceptionMessage(
+          exception,
+          'Could not load representatives.',
+        );
+      });
+    }
+  }
+
+  String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  Future<void> _pickDate(TextEditingController controller) async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: DateTime.tryParse(controller.text) ?? DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (selected != null) {
+      controller.text = _formatDate(selected);
+      formKey.currentState?.validate();
+    }
+  }
+
+  Future<void> _save() async {
+    if (!formKey.currentState!.validate()) return;
+    final start = DateTime.tryParse(startDateController.text);
+    final end = DateTime.tryParse(endDateController.text);
+    if (representativeId == null || start == null || end == null) return;
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    final body = <String, dynamic>{
+      'representative': representativeId,
+      'start_date': startDateController.text,
+      'end_date': endDateController.text,
+      'reason': reasonController.text.trim(),
+    };
+    try {
+      final response = editing
+          ? await apiClient.patch('/leaves/${widget.leave!['id']}/', body: body)
+          : await apiClient.post('/leaves/', body: body);
+      final expected = editing ? 200 : 201;
+      if (response.statusCode != expected) {
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not save leave.'),
+        );
+      }
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } catch (exception) {
+      if (!mounted) return;
+      setState(() {
+        saving = false;
+        error = _exceptionMessage(exception, 'Could not save leave.');
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    startDateController.dispose();
+    endDateController.dispose();
+    reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(editing ? 'Edit Leave' : 'Add Leave')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null && representatives.isEmpty
+          ? _AdminLeaveLoadError(
+              message: error!,
+              onRetry: _loadRepresentatives,
+            )
+          : Form(
+              key: formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  DropdownButtonFormField<int>(
+                    initialValue: representativeId,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: representatives
+                        .where((rep) => _asInt(rep['id']) != null)
+                        .map(
+                          (rep) => DropdownMenuItem<int>(
+                            value: _asInt(rep['id'])!,
+                            child: Text(_representativeDisplayName(rep)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: saving
+                        ? null
+                        : (value) => setState(() => representativeId = value),
+                    validator: (value) =>
+                        value == null ? 'Representative is required' : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: startDateController,
+                    readOnly: true,
+                    onTap: saving
+                        ? null
+                        : () => _pickDate(startDateController),
+                    decoration: const InputDecoration(
+                      labelText: 'Start date',
+                      prefixIcon: Icon(Icons.calendar_today_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) =>
+                        value == null || DateTime.tryParse(value) == null
+                        ? 'Start date is required'
+                        : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: endDateController,
+                    readOnly: true,
+                    onTap: saving ? null : () => _pickDate(endDateController),
+                    decoration: const InputDecoration(
+                      labelText: 'End date',
+                      prefixIcon: Icon(Icons.event_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      final end = DateTime.tryParse(value ?? '');
+                      if (end == null) return 'End date is required';
+                      final start = DateTime.tryParse(startDateController.text);
+                      if (start != null && end.isBefore(start)) {
+                        return 'End date cannot be before start date';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: reasonController,
+                    minLines: 3,
+                    maxLines: 5,
+                    decoration: const InputDecoration(
+                      labelText: 'Reason (optional)',
+                      alignLabelWithHint: true,
+                      prefixIcon: Icon(Icons.notes_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: saving ? null : _save,
+                    icon: saving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(saving ? 'Saving...' : 'Save Leave'),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _LegacyAdminLeavesPage extends StatefulWidget {
+  final List<String> visibleRepresentativeNames;
+  final bool canManage;
+  const _LegacyAdminLeavesPage({
+    required this.visibleRepresentativeNames,
+    required this.canManage,
+  });
+
+  @override
+  State<_LegacyAdminLeavesPage> createState() =>
+      _LegacyAdminLeavesPageState();
+}
+
+class _LegacyAdminLeavesPageState extends State<_LegacyAdminLeavesPage> {
   String selectedStatus = 'All';
   String searchText = '';
 
@@ -8462,7 +9280,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
   Future<void> _addLeave() async {
     final newLeave = await Navigator.push<Map<String, String>>(
       context,
-      MaterialPageRoute(builder: (_) => const AddEditAdminLeavePage()),
+      MaterialPageRoute(builder: (_) => const _LegacyAddEditAdminLeavePage()),
     );
 
     if (newLeave == null || !mounted) return;
@@ -8482,7 +9300,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
     final result = await Navigator.push<Map<String, String>>(
       context,
       MaterialPageRoute(
-        builder: (_) => AdminLeaveDetailsPage(
+        builder: (_) => _LegacyAdminLeaveDetailsPage(
           leave: Map<String, String>.from(leave),
           canManage: widget.canManage,
         ),
@@ -8598,7 +9416,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
             ),
 
           ...filteredLeaves.map(
-            (leave) => AdminLeaveCard(
+            (leave) => _LegacyAdminLeaveCard(
               representative: leave['representative']!,
               startDate: leave['startDate']!,
               endDate: leave['endDate']!,
@@ -8613,7 +9431,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
   }
 }
 
-class AdminLeaveCard extends StatelessWidget {
+class _LegacyAdminLeaveCard extends StatelessWidget {
   final String representative;
   final String startDate;
   final String endDate;
@@ -8621,8 +9439,7 @@ class AdminLeaveCard extends StatelessWidget {
   final String status;
   final VoidCallback onTap;
 
-  const AdminLeaveCard({
-    super.key,
+  const _LegacyAdminLeaveCard({
     required this.representative,
     required this.startDate,
     required this.endDate,
@@ -8691,21 +9508,22 @@ class AdminLeaveCard extends StatelessWidget {
   }
 }
 
-class AdminLeaveDetailsPage extends StatefulWidget {
+class _LegacyAdminLeaveDetailsPage extends StatefulWidget {
   final Map<String, String> leave;
   final bool canManage;
 
-  const AdminLeaveDetailsPage({
-    super.key,
+  const _LegacyAdminLeaveDetailsPage({
     required this.leave,
     required this.canManage,
   });
 
   @override
-  State<AdminLeaveDetailsPage> createState() => _AdminLeaveDetailsPageState();
+  State<_LegacyAdminLeaveDetailsPage> createState() =>
+      _LegacyAdminLeaveDetailsPageState();
 }
 
-class _AdminLeaveDetailsPageState extends State<AdminLeaveDetailsPage> {
+class _LegacyAdminLeaveDetailsPageState
+    extends State<_LegacyAdminLeaveDetailsPage> {
   late Map<String, String> leave;
   bool wasUpdated = false;
 
@@ -8727,7 +9545,7 @@ class _AdminLeaveDetailsPageState extends State<AdminLeaveDetailsPage> {
     final updatedLeave = await Navigator.push<Map<String, String>>(
       context,
       MaterialPageRoute(
-        builder: (_) => AddEditAdminLeavePage(
+        builder: (_) => _LegacyAddEditAdminLeavePage(
           existingLeave: Map<String, String>.from(leave),
         ),
       ),
@@ -8872,16 +9690,18 @@ class _AdminLeaveDetailsPageState extends State<AdminLeaveDetailsPage> {
   }
 }
 
-class AddEditAdminLeavePage extends StatefulWidget {
+class _LegacyAddEditAdminLeavePage extends StatefulWidget {
   final Map<String, String>? existingLeave;
 
-  const AddEditAdminLeavePage({super.key, this.existingLeave});
+  const _LegacyAddEditAdminLeavePage({this.existingLeave});
 
   @override
-  State<AddEditAdminLeavePage> createState() => _AddEditAdminLeavePageState();
+  State<_LegacyAddEditAdminLeavePage> createState() =>
+      _LegacyAddEditAdminLeavePageState();
 }
 
-class _AddEditAdminLeavePageState extends State<AddEditAdminLeavePage> {
+class _LegacyAddEditAdminLeavePageState
+    extends State<_LegacyAddEditAdminLeavePage> {
   final formKey = GlobalKey<FormState>();
 
   late final TextEditingController representativeController;
