@@ -12,6 +12,7 @@ backend/.venv/
 backend/db.sqlite3
 backend/db_backup.sqlite3
 backend/*.sqlite3
+backend/staticfiles/
 
 # Environment variables / secrets
 .env
