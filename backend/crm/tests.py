@@ -622,6 +622,47 @@ class GiftRecurrenceTests(CRMAPITestCase):
         self.assertEqual(future.count(), 1)
         self.assertEqual(future.get().gift_date, date(2026, 9, 30))
         self.assertFalse(future.get().delivered)
+        self.assertEqual(future.get().generated_from, gift)
+
+    def test_identical_manual_gifts_can_generate_independent_successors(self):
+        gifts = [
+            self._create_via_api(
+                Gift.RECURRENCE_MONTHLY,
+                date(2026, 8, 31),
+            )
+            for _ in range(2)
+        ]
+
+        for gift in gifts:
+            response = self.client.patch(
+                reverse("gift-detail", args=[gift.id]),
+                {"delivered": True},
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        successors = Gift.objects.filter(generated_from__in=gifts)
+        self.assertEqual(successors.count(), 2)
+        self.assertEqual(
+            set(successors.values_list("generated_from_id", flat=True)),
+            {gift.id for gift in gifts},
+        )
+
+    def test_repeated_delivery_does_not_create_another_successor(self):
+        gift = self._create_via_api(
+            Gift.RECURRENCE_MONTHLY,
+            date(2026, 8, 31),
+        )
+        url = reverse("gift-detail", args=[gift.id])
+
+        self.assertEqual(
+            self.client.patch(url, {"delivered": True}).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.patch(url, {"delivered": True}).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(Gift.objects.filter(generated_from=gift).count(), 1)
 
     def test_changing_periodic_gift_date_recalculates_reminder(self):
         gift = self._create_via_api(
@@ -1147,6 +1188,69 @@ class NotificationTests(CRMAPITestCase):
         self.assertEqual(first, 2)
         self.assertEqual(second, 0)
 
+    def test_identical_gift_sources_create_separate_notifications(self):
+        today = date(2026, 8, 15)
+        gifts = [
+            Gift.objects.create(
+                doctor=self.doctor,
+                representative=self.rep,
+                gift_type="Identical",
+                gift_date=today,
+            )
+            for _ in range(2)
+        ]
+        with patch("crm.services.timezone.localdate", return_value=today):
+            self.assertEqual(generate_due_notifications(), 4)
+            self.assertEqual(generate_due_notifications(), 0)
+        for gift in gifts:
+            source_key = f"gift:{gift.id}:gift:{today.isoformat()}"
+            self.assertEqual(
+                Notification.objects.filter(source_key=source_key).count(),
+                2,
+            )
+
+    def test_identical_event_sources_create_separate_notifications(self):
+        today = date(2026, 8, 15)
+        events = [
+            CustomerEvent.objects.create(
+                doctor=self.doctor,
+                representative=self.rep,
+                event_type=CustomerEvent.EVENT_BIRTHDAY,
+                title="Identical birthday",
+                event_date=today,
+            )
+            for _ in range(2)
+        ]
+        with patch("crm.services.timezone.localdate", return_value=today):
+            self.assertEqual(generate_due_notifications(), 4)
+            self.assertEqual(generate_due_notifications(), 0)
+        for event in events:
+            source_key = f"event:{event.id}:birthday:{today.isoformat()}"
+            self.assertEqual(
+                Notification.objects.filter(source_key=source_key).count(),
+                2,
+            )
+
+    def test_leave_notifications_keep_manager_and_active_gm_recipients(self):
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("representative-leave-list-create"),
+            {
+                "start_date": "2026-09-01",
+                "end_date": "2026-09-02",
+                "reason": "Leave",
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        source_key = (
+            f"leave:{response.data['id']}:leave:2026-09-01"
+        )
+        notifications = Notification.objects.filter(source_key=source_key)
+        self.assertEqual(
+            set(notifications.values_list("manager_id", flat=True)),
+            {self.manager.id, self.general_manager.id},
+        )
+
 
 class DashboardTests(CRMAPITestCase):
     def test_due_recurring_gift_count_uses_occurrence_gift_date(self):
@@ -1247,6 +1351,104 @@ class DatabaseConstraintTests(CRMAPITestCase):
                 gift_type="Invalid",
                 gift_date=date(2026, 8, 15),
             )
+        )
+
+    def test_gift_generated_from_is_unique(self):
+        source = Gift.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            gift_type="Source",
+            gift_date=date(2026, 8, 15),
+            is_periodic=True,
+            recurrence_frequency=Gift.RECURRENCE_MONTHLY,
+            delivered=True,
+        )
+        Gift.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            gift_type="Successor",
+            gift_date=date(2026, 9, 15),
+            generated_from=source,
+        )
+        self.assert_integrity_error(
+            lambda: Gift.objects.create(
+                doctor=self.doctor,
+                representative=self.rep,
+                gift_type="Duplicate successor",
+                gift_date=date(2026, 9, 16),
+                generated_from=source,
+            )
+        )
+
+    def test_identical_manual_gifts_remain_allowed(self):
+        values = {
+            "doctor": self.doctor,
+            "representative": self.rep,
+            "gift_type": "Separate gifts",
+            "gift_date": date(2026, 8, 15),
+        }
+        Gift.objects.create(**values)
+        Gift.objects.create(**values)
+        self.assertEqual(Gift.objects.filter(**values).count(), 2)
+
+    def test_representative_notification_source_is_unique(self):
+        values = {
+            "representative": self.rep,
+            "source_key": "gift:1:gift:2026-08-15",
+            "title": "Gift",
+            "message": "Gift message",
+        }
+        Notification.objects.create(**values)
+        self.assert_integrity_error(
+            lambda: Notification.objects.create(**values)
+        )
+
+    def test_manager_notification_source_is_unique(self):
+        values = {
+            "manager": self.manager,
+            "source_key": "gift:1:gift:2026-08-15",
+            "title": "Gift",
+            "message": "Gift message",
+        }
+        Notification.objects.create(**values)
+        self.assert_integrity_error(
+            lambda: Notification.objects.create(**values)
+        )
+
+    def test_notification_source_uniqueness_preserves_distinct_dimensions(self):
+        common = {
+            "title": "Notification",
+            "message": "Same rendered content",
+        }
+        Notification.objects.create(
+            representative=self.rep,
+            source_key="gift:1:gift:2026-08-15",
+            **common,
+        )
+        Notification.objects.create(
+            manager=self.manager,
+            source_key="gift:1:gift:2026-08-15",
+            **common,
+        )
+        Notification.objects.create(
+            manager=self.other_manager,
+            source_key="gift:1:gift:2026-08-15",
+            **common,
+        )
+        for source_key in [
+            "gift:2:gift:2026-08-15",
+            "gift:1:gift:2026-08-16",
+            "gift:1:recurring_gift:2026-08-15",
+        ]:
+            Notification.objects.create(
+                representative=self.rep,
+                source_key=source_key,
+                **common,
+            )
+
+        self.assertEqual(
+            Notification.objects.filter(title="Notification").count(),
+            6,
         )
 
     def test_customer_event_requires_exactly_one_customer(self):
