@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'core/api_client.dart';
+import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
 
 import 'package:flutter/material.dart';
@@ -47,6 +48,42 @@ class AppSessionController {
 }
 
 final appSessionController = AppSessionController();
+
+dynamic _decodeApiJson(String responseBody) {
+  return decodeApiJson(responseBody);
+}
+
+Map<String, dynamic> _asApiMap(dynamic value) {
+  return asApiMap(value);
+}
+
+Map<String, dynamic> _decodeApiMap(String responseBody) =>
+    decodeApiMap(responseBody);
+
+List<Map<String, dynamic>> _decodeApiList(
+  dynamic decoded, {
+  bool allowWrappedResults = false,
+}) {
+  return decodeApiList(decoded, allowWrappedResults: allowWrappedResults);
+}
+
+List<Map<String, dynamic>> _decodeApiListBody(
+  String responseBody, {
+  bool allowWrappedResults = false,
+}) {
+  return decodeApiListBody(
+    responseBody,
+    allowWrappedResults: allowWrappedResults,
+  );
+}
+
+int? _asInt(dynamic value) {
+  return apiInt(value);
+}
+
+int _requiredApiInt(dynamic value) {
+  return requiredApiInt(value);
+}
 
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
@@ -100,9 +137,8 @@ class _AuthGateState extends State<AuthGate> {
         return;
       }
 
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-
-      final user = Map<String, dynamic>.from(data['user'] as Map);
+      final data = _decodeApiMap(response.body);
+      final user = _asApiMap(data['user']);
 
       AppSession.token = token;
       AppSession.user = user;
@@ -282,10 +318,27 @@ class _LoginPageState extends State<LoginPage> {
         includeAuth: false,
       );
 
-      final Map<String, dynamic> data =
-          jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode != 200) {
+        if (!mounted) return;
+        String message;
+        try {
+          final errorData = _decodeApiMap(response.body);
+          final backendMessage = errorData['message']?.toString().trim() ?? '';
+          message = backendMessage.isEmpty
+              ? 'Login failed: ${response.statusCode}'
+              : backendMessage;
+        } on ApiResponseFormatException {
+          message = ApiResponseFormatException.message;
+        }
+        setState(() {
+          errorMessage = message;
+        });
+        return;
+      }
 
-      if (response.statusCode != 200 || data['success'] != true) {
+      final data = _decodeApiMap(response.body);
+
+      if (data['success'] != true) {
         if (!mounted) return;
 
         setState(() {
@@ -295,11 +348,16 @@ class _LoginPageState extends State<LoginPage> {
         return;
       }
 
-      final String token = data['token'].toString();
+      final tokenValue = data['token'];
+      final userValue = data['user'];
+      if (tokenValue is! String || tokenValue.isEmpty || userValue is! Map) {
+        throw const ApiResponseFormatException();
+      }
+      final String token = tokenValue;
 
       apiClient.token = token;
       await AuthStorage.saveToken(token);
-      final Map<String, dynamic> user = data['user'] as Map<String, dynamic>;
+      final user = _asApiMap(userValue);
 
       AppSession.token = token;
       AppSession.user = user;
@@ -338,11 +396,11 @@ class _LoginPageState extends State<LoginPage> {
       setState(() {
         errorMessage = 'This account does not have a valid CRM role.';
       });
-    } on FormatException {
+    } on ApiResponseFormatException catch (exception) {
       if (!mounted) return;
 
       setState(() {
-        errorMessage = 'The server returned an invalid response.';
+        errorMessage = exception.toString();
       });
     } catch (e) {
       if (!mounted) return;
@@ -509,9 +567,9 @@ class _NotificationButtonState extends State<NotificationButton> {
     try {
       final response = await apiClient.get('/notifications/unread-count/');
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map || decoded['unread_count'] is! num) {
-        throw const FormatException('Invalid unread count');
+        throw const ApiResponseFormatException();
       }
       if (mounted) {
         setState(() => unreadCount = (decoded['unread_count'] as num).toInt());
@@ -596,20 +654,16 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
     if (response.statusCode != 200) {
       throw Exception('Failed to load notifications: ${response.statusCode}');
     }
-    final decoded = jsonDecode(response.body);
-    if (decoded is! List) throw const FormatException('Expected a list');
-    return decoded
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   Future<void> _loadUnreadCount() async {
     try {
       final response = await apiClient.get('/notifications/unread-count/');
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map || decoded['unread_count'] is! num) {
-        throw const FormatException('Invalid unread count');
+        throw const ApiResponseFormatException();
       }
       if (mounted) {
         setState(() => unreadCount = (decoded['unread_count'] as num).toInt());
@@ -711,8 +765,7 @@ class _NotificationCenterPageState extends State<NotificationCenterPage> {
       }
 
       try {
-        final decoded = jsonDecode(responseBody);
-        notification = Map<String, dynamic>.from(decoded as Map);
+        notification = _decodeApiMap(responseBody);
       } catch (_) {
         notification = {...notification, 'is_read': true};
       }
@@ -995,7 +1048,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
     try {
       final response = await apiClient.get('/dashboard/today-reports/');
       if (response.statusCode != 200) throw Exception();
-      final data = jsonDecode(response.body) as List<dynamic>;
+      final data = _decodeApiListBody(response.body);
       if (!mounted) return;
       setState(() {
         todayReportsCount = data.length;
@@ -1036,14 +1089,10 @@ class _DoctorListPageState extends State<DoctorListPage> {
         return;
       }
 
-      final decoded = jsonDecode(response.body);
-
-      final List<dynamic> data = decoded as List<dynamic>;
+      final data = _decodeApiListBody(response.body);
 
       setState(() {
-        apiDoctors = data
-            .map((item) => Map<String, dynamic>.from(item as Map))
-            .toList();
+        apiDoctors = data;
 
         isLoadingDoctors = false;
         doctorsError = null;
@@ -1084,13 +1133,10 @@ class _DoctorListPageState extends State<DoctorListPage> {
         return;
       }
 
-      final decoded = jsonDecode(response.body);
-      final List<dynamic> data = decoded as List<dynamic>;
+      final data = _decodeApiListBody(response.body);
 
       setState(() {
-        apiPharmacies = data
-            .map((item) => Map<String, dynamic>.from(item as Map))
-            .toList();
+        apiPharmacies = data;
 
         isLoadingPharmacies = false;
         pharmaciesError = null;
@@ -1340,7 +1386,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
                 itemBuilder: (context, index) {
                   final item = filteredList[index];
                   final name = item['name']?.toString() ?? '';
-                  final int? customerId = item['id'] as int?;
+                  final customerId = _asInt(item['id']);
 
                   return ListTile(
                     title: Text(name),
@@ -1411,9 +1457,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
       throw Exception('Failed to load pharmacy: ${response.statusCode}');
     }
 
-    final decoded = jsonDecode(response.body);
-
-    return Map<String, dynamic>.from(decoded as Map);
+    return _decodeApiMap(response.body);
   }
 
   String _displayValue(dynamic value) {
@@ -1642,9 +1686,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
       throw Exception('Failed to load doctor: ${response.statusCode}');
     }
 
-    final decoded = jsonDecode(response.body);
-
-    return Map<String, dynamic>.from(decoded as Map);
+    return _decodeApiMap(response.body);
   }
 
   @override
@@ -1876,9 +1918,7 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
     if (response.statusCode != 200) {
       throw Exception('Failed to load events: ${response.statusCode}');
     }
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   void _refresh() => setState(() => _events = _loadEvents());
@@ -1936,7 +1976,7 @@ class _CustomerEventsPageState extends State<CustomerEventsPage> {
     );
 
     if (confirmed != true || !mounted) return;
-    final id = event['id'] as int?;
+    final id = _asInt(event['id']);
     if (id == null) return;
     try {
       final response = await apiClient.delete('/events/$id/');
@@ -2110,7 +2150,10 @@ class _CustomerEventFormPageState extends State<CustomerEventFormPage> {
       'notes': notesController.text.trim(),
     };
     try {
-      final id = widget.existingEvent?['id'] as int?;
+      final existingEvent = widget.existingEvent;
+      final id = existingEvent == null
+          ? null
+          : _requiredApiInt(existingEvent['id']);
       final response = id == null
           ? await apiClient.post('/events/', body: body)
           : await apiClient.patch('/events/$id/', body: body);
@@ -2338,9 +2381,7 @@ class _EventSchedulePageState extends State<EventSchedulePage> {
     if (response.statusCode != 200) {
       throw Exception('Failed to load events: ${response.statusCode}');
     }
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   void _refresh() => setState(() => _events = _loadEvents());
@@ -2487,11 +2528,9 @@ Future<List<Map<String, dynamic>>> _loadReports({
   if (response.statusCode != 200) {
     throw Exception('Failed to load reports: ${response.statusCode}');
   }
-  final decoded = jsonDecode(response.body) as List<dynamic>;
-  return decoded
-      .map((item) => Map<String, dynamic>.from(item as Map))
-      .where((report) => report['is_draft'] == false)
-      .toList();
+  return _decodeApiListBody(
+    response.body,
+  ).where((report) => report['is_draft'] == false).toList();
 }
 
 class _ReportsCard extends StatelessWidget {
@@ -2552,9 +2591,7 @@ Future<List<Map<String, dynamic>>> _loadGifts({
   if (response.statusCode != 200) {
     throw Exception('Failed to load gifts: ${response.statusCode}');
   }
-  return (jsonDecode(response.body) as List<dynamic>)
-      .map((item) => Map<String, dynamic>.from(item as Map))
-      .toList();
+  return _decodeApiListBody(response.body);
 }
 
 class _GiftsCard extends StatefulWidget {
@@ -2616,7 +2653,7 @@ class _GiftsCardState extends State<_GiftsCard> {
             if (gifts.isEmpty) return const Text('No gifts yet.');
             return Column(
               children: gifts.map((gift) {
-                final id = gift['id'] as int?;
+                final id = _asInt(gift['id']);
                 final delivered = gift['delivered'] == true;
                 final periodic = gift['is_periodic'] == true;
                 final status =
@@ -2823,7 +2860,7 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
     super.initState();
 
     final draft = widget.existingDraft;
-    draftId = draft?['id'] as int?;
+    draftId = _asInt(draft?['id']);
     dateController = TextEditingController(
       text: draft?['visit_date']?.toString() ?? _formatDate(DateTime.now()),
     );
@@ -2906,17 +2943,23 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
       errorMessage = null;
     });
     try {
-      final response = draftId == null
+      final targetDraftId = widget.existingDraft == null
+          ? draftId
+          : _requiredApiInt(widget.existingDraft?['id']);
+      final response = targetDraftId == null
           ? await apiClient.post('/reports/', body: _payload(isDraft: true))
           : await apiClient.patch(
-              '/reports/$draftId/',
+              '/reports/$targetDraftId/',
               body: _payload(isDraft: true),
             );
       if (response.statusCode != 200 && response.statusCode != 201) {
         throw Exception('Save failed: ${response.statusCode}');
       }
-      final saved = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
-      draftId = saved['id'] as int?;
+      final saved = _decodeApiMap(response.body);
+      draftId = _asInt(saved['id']);
+      if (draftId == null) {
+        throw const ApiResponseFormatException();
+      }
       if (!mounted) return true;
       setState(() {
         _hasUnsavedChanges = savingRevision != _editRevision;
@@ -2974,10 +3017,13 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     try {
-      final response = draftId == null
+      final targetDraftId = widget.existingDraft == null
+          ? draftId
+          : _requiredApiInt(widget.existingDraft?['id']);
+      final response = targetDraftId == null
           ? await apiClient.post('/reports/', body: _payload(isDraft: false))
           : await apiClient.patch(
-              '/reports/$draftId/',
+              '/reports/$targetDraftId/',
               body: _payload(isDraft: false),
             );
       if (response.statusCode != 200 && response.statusCode != 201) {
@@ -3497,8 +3543,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
         return;
       }
 
-      final decoded = jsonDecode(response.body);
-      final doctor = Map<String, dynamic>.from(decoded as Map);
+      final doctor = _decodeApiMap(response.body);
 
       final backendRating = doctor['rating']?.toString();
 
@@ -3721,9 +3766,7 @@ class _GiftRemindersPageState extends State<GiftRemindersPage> {
     if (response.statusCode != 200) {
       throw Exception('Failed to load gift reminders: ${response.statusCode}');
     }
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   void _refresh() => setState(() => _reminders = _loadReminders());
@@ -3782,7 +3825,7 @@ class _GiftRemindersPageState extends State<GiftRemindersPage> {
             separatorBuilder: (_, _) => const Divider(),
             itemBuilder: (context, index) {
               final gift = reminders[index];
-              final id = gift['id'] as int?;
+              final id = _asInt(gift['id']);
               final periodic = gift['is_periodic'] == true;
               final notes = gift['notes']?.toString().trim() ?? '';
               final customerType = gift['customer_type']?.toString() ?? '';
@@ -3878,15 +3921,16 @@ class _NotSupportiveDoctorsPageState
           _apiErrorMessage(response.body, 'Could not load doctors.'),
         );
       }
-      final loaded = _decodeApiList(jsonDecode(response.body))
-          .where((doctor) => doctor['is_supportive'] == false)
-          .toList();
+      final loaded = _decodeApiList(
+        _decodeApiJson(response.body),
+        allowWrappedResults: true,
+      ).where((doctor) => doctor['is_supportive'] == false).toList();
       if (loaded.any(
         (doctor) =>
             _asInt(doctor['id']) == null ||
             (doctor['name']?.toString().trim().isEmpty ?? true),
       )) {
-        throw const FormatException('Malformed doctor response.');
+        throw const ApiResponseFormatException();
       }
       if (!mounted) return;
       setState(() {
@@ -3897,8 +3941,8 @@ class _NotSupportiveDoctorsPageState
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = exception is FormatException
-            ? 'The server returned invalid doctor data.'
+        error = exception is ApiResponseFormatException
+            ? ApiResponseFormatException.message
             : _exceptionMessage(exception, 'Could not load doctors.');
       });
     }
@@ -4013,9 +4057,7 @@ class _TodayReportsPageState extends State<TodayReportsPage> {
   Future<List<Map<String, dynamic>>> _load() async {
     final response = await apiClient.get('/dashboard/today-reports/');
     if (response.statusCode != 200) throw Exception();
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   @override
@@ -4135,9 +4177,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
         return;
       }
 
-      final pharmacy = Map<String, dynamic>.from(
-        jsonDecode(response.body) as Map,
-      );
+      final pharmacy = _decodeApiMap(response.body);
       final backendRating = pharmacy['rating']?.toString();
 
       setState(() {
@@ -4345,9 +4385,7 @@ class _RepresentativeLeavePageState extends State<RepresentativeLeavePage> {
     if (response.statusCode != 200) {
       throw Exception('Failed to load leave records: ${response.statusCode}');
     }
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   void _refresh() => setState(() => _leaves = _loadLeaves());
@@ -4383,7 +4421,7 @@ class _RepresentativeLeavePageState extends State<RepresentativeLeavePage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final id = leave['id'] as int?;
+    final id = _asInt(leave['id']);
     if (id == null) return;
     setState(() => _deletingIds.add(id));
     try {
@@ -4460,7 +4498,7 @@ class _RepresentativeLeavePageState extends State<RepresentativeLeavePage> {
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               final leave = leaves[index];
-              final id = leave['id'] as int?;
+              final id = _asInt(leave['id']);
               final reason = leave['reason']?.toString().trim() ?? '';
               return Card(
                 child: ListTile(
@@ -4585,7 +4623,10 @@ class _LeaveFormPageState extends State<LeaveFormPage> {
       'reason': reasonController.text.trim(),
     };
     try {
-      final id = widget.existingLeave?['id'] as int?;
+      final existingLeave = widget.existingLeave;
+      final id = existingLeave == null
+          ? null
+          : _requiredApiInt(existingLeave['id']);
       final response = id == null
           ? await apiClient.post('/leaves/', body: body)
           : await apiClient.patch('/leaves/$id/', body: body);
@@ -4720,12 +4761,12 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
         throw Exception('Dashboard request failed: ${response.statusCode}');
       }
 
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map) {
-        throw const FormatException('Invalid dashboard data');
+        throw const ApiResponseFormatException();
       }
 
-      final summary = Map<String, dynamic>.from(decoded);
+      final summary = _asApiMap(decoded);
       const requiredFields = [
         'role',
         'representatives_count',
@@ -4743,7 +4784,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
         'non_supportive_pharmacies_count',
       ];
       if (requiredFields.any((field) => !summary.containsKey(field))) {
-        throw const FormatException('Incomplete dashboard data');
+        throw const ApiResponseFormatException();
       }
 
       if (!mounted) return;
@@ -5108,9 +5149,13 @@ class _AdminManagersPageState extends State<AdminManagersPage> {
       if (responses.any((response) => response.statusCode != 200)) {
         throw Exception();
       }
-      final loadedProfiles = _decodeApiList(jsonDecode(responses[0].body));
+      final loadedProfiles = _decodeApiList(
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
+      );
       final loadedRepresentatives = _decodeApiList(
-        jsonDecode(responses[1].body),
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
       );
       if (!mounted) return;
       setState(() {
@@ -5412,12 +5457,15 @@ class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
         apiClient.get('/representatives/'),
       ]);
       if (responses.any((item) => item.statusCode != 200)) throw Exception();
-      final profile = jsonDecode(responses[0].body);
-      if (profile is! Map) throw const FormatException();
+      final profile = _decodeApiJson(responses[0].body);
+      if (profile is! Map) throw const ApiResponseFormatException();
       if (!mounted) return;
       setState(() {
-        manager = Map<String, dynamic>.from(profile);
-        representatives = _decodeApiList(jsonDecode(responses[1].body));
+        manager = _asApiMap(profile);
+        representatives = _decodeApiList(
+          _decodeApiJson(responses[1].body),
+          allowWrappedResults: true,
+        );
         loading = false;
         busy = false;
       });
@@ -6079,17 +6127,6 @@ class AdminDashboardTile extends StatelessWidget {
   }
 }
 
-List<Map<String, dynamic>> _decodeApiList(dynamic decoded) {
-  final data = decoded is Map ? decoded['results'] : decoded;
-  if (data is! List) throw const FormatException('Expected a list response');
-  return data.map((item) => Map<String, dynamic>.from(item as Map)).toList();
-}
-
-int? _asInt(dynamic value) {
-  if (value is int) return value;
-  return int.tryParse(value?.toString() ?? '');
-}
-
 String _displayRepresentativeValue(dynamic value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? 'Not provided' : text;
@@ -6117,6 +6154,11 @@ String _apiErrorMessage(String responseBody, String fallback) {
 }
 
 String _exceptionMessage(Object error, String fallback) {
+  if (error is ApiResponseFormatException ||
+      error is FormatException ||
+      error is TypeError) {
+    return ApiResponseFormatException.message;
+  }
   final text = error.toString().replaceFirst('Exception: ', '').trim();
   return text.isEmpty ? fallback : text;
 }
@@ -6158,7 +6200,10 @@ class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
       if (response.statusCode != 200) {
         throw Exception();
       }
-      final items = _decodeApiList(jsonDecode(response.body));
+      final items = _decodeApiList(
+        _decodeApiJson(response.body),
+        allowWrappedResults: true,
+      );
       if (!mounted) return;
       setState(() {
         representatives = items;
@@ -6270,11 +6315,18 @@ class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
   Future<void> _openRepresentativeDetails(
     Map<String, dynamic> representative,
   ) async {
+    final representativeId = _asInt(representative['id']);
+    if (representativeId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid representative data.')),
+      );
+      return;
+    }
     final result = await Navigator.push<String>(
       context,
       MaterialPageRoute(
         builder: (_) => AdminRepresentativeDetailsPage(
-          representativeId: representative['id'] as int,
+          representativeId: representativeId,
           canEdit: canManageRepresentatives,
         ),
       ),
@@ -6357,11 +6409,11 @@ class _AdminRepresentativeDetailsPageState
         '/representatives/${widget.representativeId}/',
       );
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map) throw const FormatException();
+      final decoded = _decodeApiJson(response.body);
+      if (decoded is! Map) throw const ApiResponseFormatException();
       if (!mounted) return;
       setState(() {
-        representative = Map<String, dynamic>.from(decoded);
+        representative = _asApiMap(decoded);
         isLoading = false;
       });
     } catch (_) {
@@ -6723,9 +6775,13 @@ class _AdminRepresentativeFormPageState
         throw Exception();
       }
       final managerItems = _decodeApiList(
-        jsonDecode(responses[0].body),
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
       ).where((manager) => manager['role'] == 'manager').toList();
-      final areaItems = _decodeApiList(jsonDecode(responses[1].body));
+      final areaItems = _decodeApiList(
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
+      );
       if (!mounted) return;
       setState(() {
         managers = managerItems;
@@ -7158,15 +7214,17 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
         '/dashboard/monthly-reports/?year=$selectedYear&month=$selectedMonth',
       );
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map ||
           _asInt(decoded['year']) != selectedYear ||
           _asInt(decoded['month']) != selectedMonth ||
           decoded['results'] is! List) {
-        throw const FormatException();
+        throw const ApiResponseFormatException();
       }
-      final loaded = (decoded['results'] as List).map((item) {
-        final row = Map<String, dynamic>.from(item as Map);
+      final loaded = _decodeApiList(
+        decoded,
+        allowWrappedResults: true,
+      ).map((row) {
         final id = _asInt(row['representative_id']);
         final completed = _asInt(row['completed_reports_count']);
         final drafts = _asInt(row['draft_reports_count']);
@@ -7174,7 +7232,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
             (row['representative_name']?.toString().trim().isEmpty ?? true) ||
             completed == null ||
             drafts == null) {
-          throw const FormatException();
+          throw const ApiResponseFormatException();
         }
         row['representative_id'] = id;
         row['completed_reports_count'] = completed;
@@ -7469,22 +7527,28 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       if (responses.any((response) => response.statusCode != 200)) {
         throw Exception();
       }
-      final loadedReports = _decodeApiList(jsonDecode(responses[0].body)).where(
-        (row) {
-          final id = _asInt(row['id']);
-          final isDraft = row['is_draft'];
-          final customerType = row['customer_type'];
-          if (id == null || isDraft is! bool) throw const FormatException();
-          if (customerType != null &&
-              customerType != 'doctor' &&
-              customerType != 'pharmacy') {
-            throw const FormatException();
-          }
-          return !isDraft;
-        },
-      ).toList();
+      final loadedReports = _decodeApiList(
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
+      )
+          .where((row) {
+            final id = _asInt(row['id']);
+            final isDraft = row['is_draft'];
+            final customerType = row['customer_type'];
+            if (id == null || isDraft is! bool) {
+              throw const ApiResponseFormatException();
+            }
+            if (customerType != null &&
+                customerType != 'doctor' &&
+                customerType != 'pharmacy') {
+              throw const ApiResponseFormatException();
+            }
+            return !isDraft;
+          })
+          .toList();
       final loadedRepresentatives = _decodeApiList(
-        jsonDecode(responses[1].body),
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
       );
       if (!mounted) return;
       setState(() {
@@ -7726,23 +7790,25 @@ class _AdminRecentReportDetailsPageState
     try {
       final response = await apiClient.get('/reports/${widget.reportId}/');
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map || _asInt(decoded['id']) != widget.reportId) {
-        throw const FormatException();
+        throw const ApiResponseFormatException();
       }
       final customerType = decoded['customer_type'];
       if (customerType != null &&
           customerType != 'doctor' &&
           customerType != 'pharmacy') {
-        throw const FormatException();
+        throw const ApiResponseFormatException();
       }
       if (decoded['is_draft'] == true) {
         throw const _DraftReportException();
       }
-      if (decoded['is_draft'] is! bool) throw const FormatException();
+      if (decoded['is_draft'] is! bool) {
+        throw const ApiResponseFormatException();
+      }
       if (!mounted) return;
       setState(() {
-        report = Map<String, dynamic>.from(decoded);
+        report = _asApiMap(decoded);
         isLoading = false;
       });
     } on _DraftReportException {
@@ -7940,12 +8006,16 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
           ),
         );
       }
-      final loadedLeaves = _decodeApiList(jsonDecode(responses[0].body));
+      final loadedLeaves = _decodeApiList(
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
+      );
       if (loadedLeaves.any((leave) => !_isValidAdminLeave(leave))) {
-        throw const FormatException('Malformed leave response.');
+        throw const ApiResponseFormatException();
       }
       final loadedRepresentatives = _decodeApiList(
-        jsonDecode(responses[1].body),
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
       );
       if (!mounted) return;
       setState(() {
@@ -7963,8 +8033,8 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = exception is FormatException
-            ? 'The server returned invalid leave data.'
+        error = exception is ApiResponseFormatException
+            ? ApiResponseFormatException.message
             : _exceptionMessage(exception, 'Could not load leaves.');
       });
     }
@@ -8266,10 +8336,9 @@ class _AdminLiveLeaveDetailsPageState
           _apiErrorMessage(response.body, 'Could not load leave details.'),
         );
       }
-      final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
-      if (_asInt(data['id']) != widget.leaveId ||
-          !_isValidAdminLeave(data)) {
-        throw const FormatException('Malformed leave response.');
+      final data = _decodeApiMap(response.body);
+      if (_asInt(data['id']) != widget.leaveId || !_isValidAdminLeave(data)) {
+        throw const ApiResponseFormatException();
       }
       if (!mounted) return;
       setState(() {
@@ -8282,8 +8351,8 @@ class _AdminLiveLeaveDetailsPageState
       setState(() {
         loading = false;
         working = false;
-        error = exception is FormatException
-            ? 'The server returned invalid leave data.'
+        error = exception is ApiResponseFormatException
+            ? ApiResponseFormatException.message
             : _exceptionMessage(exception, 'Could not load leave details.');
       });
     }
@@ -8493,7 +8562,10 @@ class _AdminLeaveFormPageState extends State<AdminLeaveFormPage> {
           _apiErrorMessage(response.body, 'Could not load representatives.'),
         );
       }
-      final loaded = _decodeApiList(jsonDecode(response.body));
+      final loaded = _decodeApiList(
+        _decodeApiJson(response.body),
+        allowWrappedResults: true,
+      );
       if (!mounted) return;
       setState(() {
         representatives = loaded;
@@ -8735,9 +8807,13 @@ class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
           ),
         );
       }
-      final loadedGifts = _decodeApiList(jsonDecode(responses[0].body));
+      final loadedGifts = _decodeApiList(
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
+      );
       final loadedRepresentatives = _decodeApiList(
-        jsonDecode(responses[1].body),
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
       );
       for (final gift in loadedGifts) {
         final type = gift['customer_type']?.toString();
@@ -8747,7 +8823,7 @@ class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
             gift['is_periodic'] is! bool ||
             (type != null && type != 'doctor' && type != 'pharmacy') ||
             !const ['upcoming', 'overdue', 'completed'].contains(giftStatus)) {
-          throw const FormatException('Malformed gift response.');
+          throw const ApiResponseFormatException();
         }
       }
       if (!mounted) return;
@@ -8766,8 +8842,8 @@ class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = exception is FormatException
-            ? 'The server returned invalid gift data.'
+        error = exception is ApiResponseFormatException
+            ? ApiResponseFormatException.message
             : _exceptionMessage(exception, 'Could not load gifts.');
       });
     }
@@ -9111,7 +9187,7 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
           _apiErrorMessage(response.body, 'Could not load gift details.'),
         );
       }
-      final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+      final data = _decodeApiMap(response.body);
       final type = data['customer_type']?.toString();
       final status = data['status']?.toString();
       if (_asInt(data['id']) != widget.giftId ||
@@ -9119,7 +9195,7 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
           data['is_periodic'] is! bool ||
           (type != null && type != 'doctor' && type != 'pharmacy') ||
           !const ['upcoming', 'overdue', 'completed'].contains(status)) {
-        throw const FormatException();
+        throw const ApiResponseFormatException();
       }
       if (!mounted) return;
       setState(() {
@@ -9132,8 +9208,8 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
       setState(() {
         loading = false;
         working = false;
-        error = exception is FormatException
-            ? 'The server returned invalid gift data.'
+        error = exception is ApiResponseFormatException
+            ? ApiResponseFormatException.message
             : _exceptionMessage(exception, 'Could not load gift details.');
       });
     }
@@ -9495,9 +9571,18 @@ class _AdminGiftFormPageState extends State<AdminGiftFormPage> {
       }
       if (!mounted) return;
       setState(() {
-        representatives = _decodeApiList(jsonDecode(responses[0].body));
-        doctors = _decodeApiList(jsonDecode(responses[1].body));
-        pharmacies = _decodeApiList(jsonDecode(responses[2].body));
+        representatives = _decodeApiList(
+          _decodeApiJson(responses[0].body),
+          allowWrappedResults: true,
+        );
+        doctors = _decodeApiList(
+          _decodeApiJson(responses[1].body),
+          allowWrappedResults: true,
+        );
+        pharmacies = _decodeApiList(
+          _decodeApiJson(responses[2].body),
+          allowWrappedResults: true,
+        );
         loading = false;
         error = null;
       });
@@ -9799,16 +9884,21 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
       ]);
       if (responses.any((r) => r.statusCode != 200)) throw Exception();
       final doctors = _decodeApiList(
-        jsonDecode(responses[0].body),
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
       ).map((e) => {...e, '_entity_type': 'Doctor'});
       final pharmacies = _decodeApiList(
-        jsonDecode(responses[1].body),
+        _decodeApiJson(responses[1].body),
+        allowWrappedResults: true,
       ).map((e) => {...e, '_entity_type': 'Pharmacy'});
-      final reps = _decodeApiList(jsonDecode(responses[2].body));
+      final reps = _decodeApiList(
+        _decodeApiJson(responses[2].body),
+        allowWrappedResults: true,
+      );
       for (final entity in [...doctors, ...pharmacies]) {
         if (_asInt(entity['id']) == null ||
             (entity['name']?.toString().trim().isEmpty ?? true)) {
-          throw const FormatException();
+          throw const ApiResponseFormatException();
         }
       }
       if (!mounted) return;
@@ -10094,15 +10184,15 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
     try {
       final response = await apiClient.get('/$base/${widget.entityId}/');
       if (response.statusCode != 200) throw Exception();
-      final decoded = jsonDecode(response.body);
+      final decoded = _decodeApiJson(response.body);
       if (decoded is! Map ||
           _asInt(decoded['id']) == null ||
           (decoded['name']?.toString().trim().isEmpty ?? true)) {
-        throw const FormatException();
+        throw const ApiResponseFormatException();
       }
       if (mounted) {
         setState(() {
-          entity = Map<String, dynamic>.from(decoded);
+          entity = _asApiMap(decoded);
           loading = false;
         });
       }
@@ -10350,10 +10440,19 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       if (responses.any((r) => r.statusCode != 200)) throw Exception();
       if (!mounted) return;
       setState(() {
-        representatives = _decodeApiList(jsonDecode(responses[0].body));
-        areas = _decodeApiList(jsonDecode(responses[1].body));
+        representatives = _decodeApiList(
+          _decodeApiJson(responses[0].body),
+          allowWrappedResults: true,
+        );
+        areas = _decodeApiList(
+          _decodeApiJson(responses[1].body),
+          allowWrappedResults: true,
+        );
         pharmacies = doctor
-            ? _decodeApiList(jsonDecode(responses[2].body))
+            ? _decodeApiList(
+                _decodeApiJson(responses[2].body),
+                allowWrappedResults: true,
+              )
             : [];
         loading = false;
       });
@@ -10641,9 +10740,7 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
   Future<List<Map<String, dynamic>>> _loadDrafts() async {
     final response = await apiClient.get('/reports/drafts/');
     if (response.statusCode != 200) throw Exception();
-    return (jsonDecode(response.body) as List<dynamic>)
-        .map((item) => Map<String, dynamic>.from(item as Map))
-        .toList();
+    return _decodeApiListBody(response.body);
   }
 
   void _refresh() => setState(() => _drafts = _loadDrafts());
@@ -10760,8 +10857,8 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
                       icon: const Icon(Icons.delete_outline),
                     ),
                     onTap: () async {
-                      final doctorId = draft['doctor'] as int?;
-                      final pharmacyId = draft['pharmacy'] as int?;
+                      final doctorId = _asInt(draft['doctor']);
+                      final pharmacyId = _asInt(draft['pharmacy']);
                       if ((doctorId == null) == (pharmacyId == null)) return;
                       await Navigator.push<bool>(
                         context,
