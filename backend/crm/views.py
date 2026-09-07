@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework import filters, generics, status
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -55,6 +56,28 @@ from .services import (
     create_notification_if_missing,
     generate_due_notifications,
 )
+from .customer_import import commit_customer_workbook, validation_error_response
+
+
+class CustomerImportPreviewView(APIView):
+    permission_classes = [IsAuthenticated, IsGeneralManager]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        _, result = validation_error_response(request.FILES.get("file"))
+        response_status = status.HTTP_200_OK if result["can_import"] else status.HTTP_400_BAD_REQUEST
+        return Response(result, status=response_status)
+
+
+class CustomerImportCommitView(APIView):
+    permission_classes = [IsAuthenticated, IsGeneralManager]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        result = commit_customer_workbook(request.FILES.get("file"))
+        if "can_import" in result:
+            return Response(result, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result, status=status.HTTP_201_CREATED)
 
 
 class LoginView(APIView):
