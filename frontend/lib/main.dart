@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'core/api_client.dart';
 import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
+import 'features/report_history/report_history_models.dart';
+import 'features/report_history/report_history_page.dart';
 import 'features/customer_import/customer_import_page.dart';
 
 import 'package:flutter/material.dart';
@@ -1436,7 +1438,7 @@ class PharmacistDetailsPage extends StatefulWidget {
 
 class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   late Future<Map<String, dynamic>> _pharmacyDetails;
-  late Future<List<Map<String, dynamic>>> _reports;
+  late Future<List<CompletedVisitReport>> _reports;
   late Future<List<Map<String, dynamic>>> _gifts;
 
   @override
@@ -1591,7 +1593,36 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
             label: const Text('Birthdays & Private Events'),
           ),
           const SizedBox(height: 16),
-          _ReportsCard(title: 'Reports', reports: _reports),
+          if (widget.pharmacyId != null)
+            LatestReportsCard(
+              title: 'Reports',
+              reports: _reports,
+              target: ReportHistoryTarget.pharmacy(
+                id: widget.pharmacyId!,
+                customerName: widget.pharmacistName,
+              ),
+              onOpenReport: (report) => _openCompletedReport(context, report),
+              onViewAll: () async {
+                await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ReportHistoryPage(
+                      target: ReportHistoryTarget.pharmacy(
+                        id: widget.pharmacyId!,
+                        customerName: widget.pharmacistName,
+                      ),
+                      onOpenReport: (report) =>
+                          _openCompletedReport(context, report),
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() {
+                    _reports = _loadReports(pharmacyId: widget.pharmacyId);
+                  });
+                }
+              },
+            ),
           const SizedBox(height: 16),
           _GiftsCard(
             gifts: _gifts,
@@ -1665,7 +1696,7 @@ class DoctorDetailsPage extends StatefulWidget {
 
 class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
   late Future<Map<String, dynamic>> _doctorDetails;
-  late Future<List<Map<String, dynamic>>> _reports;
+  late Future<List<CompletedVisitReport>> _reports;
   late Future<List<Map<String, dynamic>>> _gifts;
 
   @override
@@ -1822,7 +1853,36 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
             label: const Text('Birthdays & Private Events'),
           ),
           const SizedBox(height: 16),
-          _ReportsCard(title: 'Visit Reports', reports: _reports),
+          if (widget.doctorId != null)
+            LatestReportsCard(
+              title: 'Visit Reports',
+              reports: _reports,
+              target: ReportHistoryTarget.doctor(
+                id: widget.doctorId!,
+                customerName: widget.doctorName,
+              ),
+              onOpenReport: (report) => _openCompletedReport(context, report),
+              onViewAll: () async {
+                await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ReportHistoryPage(
+                      target: ReportHistoryTarget.doctor(
+                        id: widget.doctorId!,
+                        customerName: widget.doctorName,
+                      ),
+                      onOpenReport: (report) =>
+                          _openCompletedReport(context, report),
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() {
+                    _reports = _loadReports(doctorId: widget.doctorId);
+                  });
+                }
+              },
+            ),
           const SizedBox(height: 16),
           _GiftsCard(
             gifts: _gifts,
@@ -2517,7 +2577,7 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
-Future<List<Map<String, dynamic>>> _loadReports({
+Future<List<CompletedVisitReport>> _loadReports({
   int? doctorId,
   int? pharmacyId,
 }) async {
@@ -2529,55 +2589,23 @@ Future<List<Map<String, dynamic>>> _loadReports({
   if (response.statusCode != 200) {
     throw Exception('Failed to load reports: ${response.statusCode}');
   }
-  return _decodeApiListBody(
-    response.body,
-  ).where((report) => report['is_draft'] == false).toList();
+  return parseCompletedReportsBody(response.body);
 }
 
-class _ReportsCard extends StatelessWidget {
-  final String title;
-  final Future<List<Map<String, dynamic>>> reports;
-
-  const _ReportsCard({required this.title, required this.reports});
-
-  @override
-  Widget build(BuildContext context) {
-    return _InfoCard(
-      title: title,
-      children: [
-        FutureBuilder<List<Map<String, dynamic>>>(
-          future: reports,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Padding(
-                padding: EdgeInsets.all(20),
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            if (snapshot.hasError) {
-              return Text(
-                'Could not load reports.',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              );
-            }
-            final items = snapshot.data ?? [];
-            if (items.isEmpty) return const Text('No completed reports yet.');
-            return Column(
-              children: items
-                  .map(
-                    (report) => _ReportItem(
-                      customerName: report['customer_name']?.toString(),
-                      date: report['visit_date']?.toString() ?? '-',
-                      text: report['report']?.toString() ?? '',
-                    ),
-                  )
-                  .toList(),
-            );
-          },
-        ),
-      ],
-    );
-  }
+Future<void> _openCompletedReport(
+  BuildContext context,
+  CompletedVisitReport report,
+) {
+  return Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => ReportDetailsPage(
+        customerName: report.customerName,
+        date: reportDateText(report.visitDate),
+        reportText: report.text,
+      ),
+    ),
+  );
 }
 
 Future<List<Map<String, dynamic>>> _loadGifts({
@@ -2731,43 +2759,6 @@ class _GiftsCardState extends State<_GiftsCard> {
           },
         ),
       ],
-    );
-  }
-}
-
-class _ReportItem extends StatelessWidget {
-  final String? customerName;
-  final String date;
-  final String text;
-
-  const _ReportItem({
-    this.customerName,
-    required this.date,
-    required this.text,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(date),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Text(text),
-      ),
-      trailing: const Icon(Icons.open_in_new),
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ReportDetailsPage(
-              customerName: customerName,
-              date: date,
-              reportText: text,
-            ),
-          ),
-        );
-      },
     );
   }
 }
