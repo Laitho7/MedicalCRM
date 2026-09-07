@@ -57,6 +57,14 @@ class ApiClient {
     return headers;
   }
 
+  Map<String, String> _multipartHeaders({bool includeAuth = true}) {
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (includeAuth && _token != null && _token!.isNotEmpty) {
+      headers['Authorization'] = 'Token $_token';
+    }
+    return headers;
+  }
+
   Future<http.Response> _send(
     Future<http.Response> Function() request, {
     required bool includeAuth,
@@ -93,10 +101,7 @@ class ApiClient {
     }
   }
 
-  Future<http.Response> get(
-    String path, {
-    bool includeAuth = true,
-  }) {
+  Future<http.Response> get(String path, {bool includeAuth = true}) {
     return _send(
       () => _client.get(
         _buildUri(path),
@@ -119,6 +124,23 @@ class ApiClient {
       ),
       includeAuth: includeAuth,
     );
+  }
+
+  Future<http.Response> multipartPost(
+    String path, {
+    required String filename,
+    required List<int> bytes,
+    String fieldName = 'file',
+    bool includeAuth = true,
+  }) {
+    return _send(() async {
+      final request = http.MultipartRequest('POST', _buildUri(path));
+      request.headers.addAll(_multipartHeaders(includeAuth: includeAuth));
+      request.files.add(
+        http.MultipartFile.fromBytes(fieldName, bytes, filename: filename),
+      );
+      return http.Response.fromStream(await _client.send(request));
+    }, includeAuth: includeAuth);
   }
 
   Future<http.Response> patch(

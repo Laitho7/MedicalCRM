@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/api_client.dart';
@@ -7,10 +8,12 @@ import 'package:http/http.dart' as http;
 class _HandlerClient extends http.BaseClient {
   _HandlerClient(this.handler);
 
-  final Future<http.StreamedResponse> Function(http.BaseRequest request) handler;
+  final Future<http.StreamedResponse> Function(http.BaseRequest request)
+  handler;
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) => handler(request);
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      handler(request);
 }
 
 http.StreamedResponse _response(int statusCode) {
@@ -86,7 +89,9 @@ void main() {
 
   test('timeout produces a stable network exception', () async {
     final client = ApiClient(
-      client: _HandlerClient((request) => Completer<http.StreamedResponse>().future),
+      client: _HandlerClient(
+        (request) => Completer<http.StreamedResponse>().future,
+      ),
       requestTimeout: const Duration(milliseconds: 10),
     );
 
@@ -99,6 +104,32 @@ void main() {
           'The request timed out. Please check your connection and try again.',
         ),
       ),
+    );
+  });
+
+  test('multipart post uses API URL, auth, field name, and filename', () async {
+    late http.MultipartRequest captured;
+    final client = ApiClient(
+      client: _HandlerClient((request) async {
+        captured = request as http.MultipartRequest;
+        await request.finalize().drain<void>();
+        return http.StreamedResponse(Stream.value(utf8.encode('{}')), 200);
+      }),
+    )..token = 'secret-token';
+
+    await client.multipartPost(
+      '/imports/customers/preview/',
+      filename: 'customers.xlsx',
+      bytes: [1, 2, 3],
+    );
+
+    expect(captured.url.path, '/api/imports/customers/preview/');
+    expect(captured.headers['Authorization'], 'Token secret-token');
+    expect(captured.files.single.field, 'file');
+    expect(captured.files.single.filename, 'customers.xlsx');
+    expect(
+      captured.headers['content-type'],
+      contains('multipart/form-data; boundary='),
     );
   });
 }
