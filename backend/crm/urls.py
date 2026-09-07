@@ -35,10 +35,22 @@ from .views import (
     DashboardSummaryView,
     MonthlyReportSummaryView,
     TodayCompletedReportsView,
+    CustomerImportPreviewView,
+    CustomerImportCommitView,
     )
 
 
 urlpatterns = [
+    path(
+        "imports/customers/preview/",
+        CustomerImportPreviewView.as_view(),
+        name="customer-import-preview",
+    ),
+    path(
+        "imports/customers/commit/",
+        CustomerImportCommitView.as_view(),
+        name="customer-import-commit",
+    ),
     path(
         "auth/login/",
         LoginView.as_view(),

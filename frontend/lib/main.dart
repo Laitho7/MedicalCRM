@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'core/api_client.dart';
 import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
+import 'features/customer_import/customer_import_page.dart';
 
 import 'package:flutter/material.dart';
 
@@ -5007,6 +5008,15 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                         );
                       },
                     ),
+                  CustomerImportDashboardEntry(
+                    role: role,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => CustomerImportPage()),
+                      );
+                    },
+                  ),
                   AdminDashboardTile(
                     title: 'Monthly Summary',
                     subtitle: isGeneralManager
