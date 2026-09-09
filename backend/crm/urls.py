@@ -13,6 +13,8 @@ from .views import (
     ManagerListCreateView,
     PharmacyDetailView,
     PharmacyListCreateView,
+    PushDeviceRegisterView,
+    PushDeviceUnregisterView,
     RepresentativeDetailView,
     RepresentativeListCreateView,
     VisitReportDetailView,
@@ -41,6 +43,16 @@ from .views import (
 
 
 urlpatterns = [
+    path(
+        "push/devices/register/",
+        PushDeviceRegisterView.as_view(),
+        name="push-device-register",
+    ),
+    path(
+        "push/devices/unregister/",
+        PushDeviceUnregisterView.as_view(),
+        name="push-device-unregister",
+    ),
     path(
         "imports/customers/preview/",
         CustomerImportPreviewView.as_view(),

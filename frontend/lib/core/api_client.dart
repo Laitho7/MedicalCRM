@@ -28,15 +28,37 @@ class ApiClient {
   UnauthorizedHandler? onUnauthorized;
 
   String? _token;
-  String? _invalidatedToken;
+  int _tokenGeneration = 0;
+  int? _invalidatedGeneration;
+  final Map<int, Future<void>> _invalidationsInFlight = {};
 
   String? get token => _token;
 
   set token(String? value) {
     if (_token != value) {
-      _invalidatedToken = null;
+      _tokenGeneration++;
+      _invalidatedGeneration = null;
     }
     _token = value;
+  }
+
+  Future<void> _invalidateToken(String token, int generation) {
+    final existing = _invalidationsInFlight[generation];
+    if (existing != null) return existing;
+
+    late Future<void> operation;
+    operation = Future<void>.sync(() async {
+      await onUnauthorized?.call();
+      if (_token == token && _tokenGeneration == generation) {
+        _invalidatedGeneration = generation;
+      }
+    }).whenComplete(() {
+      if (identical(_invalidationsInFlight[generation], operation)) {
+        _invalidationsInFlight.remove(generation);
+      }
+    });
+    _invalidationsInFlight[generation] = operation;
+    return operation;
   }
 
   Uri _buildUri(String path) {
@@ -57,6 +79,12 @@ class ApiClient {
     return headers;
   }
 
+  Map<String, String> _headersForToken(String token) => {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    'Authorization': 'Token $token',
+  };
+
   Map<String, String> _multipartHeaders({bool includeAuth = true}) {
     final headers = <String, String>{'Accept': 'application/json'};
     if (includeAuth && _token != null && _token!.isNotEmpty) {
@@ -68,18 +96,30 @@ class ApiClient {
   Future<http.Response> _send(
     Future<http.Response> Function() request, {
     required bool includeAuth,
+    String? explicitAuthToken,
+    bool awaitUnauthorized = true,
   }) async {
-    final requestToken = includeAuth ? _token : null;
+    final requestToken = explicitAuthToken ?? (includeAuth ? _token : null);
+    final requestGeneration = requestToken != null && _token == requestToken
+        ? _tokenGeneration
+        : null;
     final wasAuthenticated = requestToken != null && requestToken.isNotEmpty;
 
     try {
       final response = await request().timeout(requestTimeout);
       if (response.statusCode == 401 &&
           wasAuthenticated &&
+          requestToken != null &&
+          requestGeneration != null &&
           _token == requestToken &&
-          _invalidatedToken != requestToken) {
-        _invalidatedToken = requestToken;
-        await onUnauthorized?.call();
+          _tokenGeneration == requestGeneration &&
+          _invalidatedGeneration != requestGeneration) {
+        final invalidation = _invalidateToken(requestToken, requestGeneration);
+        if (awaitUnauthorized) {
+          await invalidation;
+        } else {
+          unawaited(invalidation.catchError((Object _, StackTrace __) {}));
+        }
       }
       return response;
     } on TimeoutException {
@@ -123,6 +163,25 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: includeAuth,
+    );
+  }
+
+  Future<http.Response> postWithAuthToken(
+    String path, {
+    required String authToken,
+    Object? body,
+  }) {
+    return _send(
+      () => _client.post(
+        _buildUri(path),
+        headers: _headersForToken(authToken),
+        body: body == null ? null : jsonEncode(body),
+      ),
+      includeAuth: false,
+      explicitAuthToken: authToken,
+      // A push request can be tracked by session teardown. Awaiting teardown's
+      // invalidation callback here would make both futures wait on each other.
+      awaitUnauthorized: false,
     );
   }
 

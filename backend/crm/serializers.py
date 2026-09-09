@@ -11,6 +11,7 @@ from .models import (
     Manager,
     Notification,
     Pharmacy,
+    PushDevice,
     Representative,
     RepresentativeLeave,
     VisitReport,
@@ -1325,3 +1326,42 @@ class NotificationSerializer(serializers.ModelSerializer):
             return "manager"
 
         return None
+
+
+class PushDeviceRegistrationSerializer(serializers.ModelSerializer):
+    firebase_installation_id = serializers.CharField(max_length=255)
+    fcm_registration_token = serializers.CharField(
+        allow_blank=True,
+        allow_null=True,
+        max_length=4096,
+        required=False,
+    )
+
+    class Meta:
+        model = PushDevice
+        fields = [
+            "firebase_installation_id",
+            "fcm_registration_token",
+            "platform",
+        ]
+
+    def validate_firebase_installation_id(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("This field may not be blank.")
+        return value
+
+    def validate_fcm_registration_token(self, value):
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class PushDeviceUnregisterSerializer(serializers.Serializer):
+    firebase_installation_id = serializers.CharField(max_length=255)
+
+    def validate_firebase_installation_id(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("This field may not be blank.")
+        return value

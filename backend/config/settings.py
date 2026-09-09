@@ -179,6 +179,13 @@ USE_I18N = True
 
 USE_TZ = True
 
+FIREBASE_PUSH_ENABLED = env_bool("FIREBASE_PUSH_ENABLED", False)
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+FIREBASE_SERVICE_ACCOUNT_JSON = os.getenv(
+    "FIREBASE_SERVICE_ACCOUNT_JSON",
+    "",
+).strip()
+
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.0/howto/static-files/

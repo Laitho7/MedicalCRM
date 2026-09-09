@@ -1,14 +1,18 @@
 from calendar import monthrange
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from .models import (
     CustomerEvent,
     Gift,
+    Manager,
     Notification,
 )
+
+REMINDER_OFFSETS = (7, 3, 1, 0)
 
 
 def create_notification_if_missing(
@@ -33,6 +37,16 @@ def create_notification_if_missing(
             "is_read": False,
         },
     )
+
+    if created:
+        notification_id = notification.pk
+
+        def send_after_commit():
+            from .push_notifications import send_notification_push
+
+            send_notification_push(notification_id)
+
+        transaction.on_commit(send_after_commit)
 
     return notification, created
 
@@ -76,13 +90,70 @@ def customer_events_between(queryset, start_date, end_date):
     )
 
 
-def generate_due_notifications():
-    today = timezone.localdate()
+def _source_key(prefix, object_id, notification_type, target_date, offset):
+    base = f"{prefix}:{object_id}:{notification_type}:{target_date.isoformat()}"
+    return base if offset == 0 else f"{base}:before{offset}"
+
+
+def _routine_manager(representative):
+    manager = representative.manager
+    if manager and manager.role != Manager.ROLE_GENERAL_MANAGER:
+        return manager
+    return None
+
+
+def _create_for_recipients(
+    *, representative, manager, include_manager, notification_type,
+    source_key, title, message, event_date,
+):
+    created_count = 0
+    _, created = create_notification_if_missing(
+        representative=representative,
+        notification_type=notification_type,
+        title=title,
+        message=message,
+        event_date=event_date,
+        source_key=source_key,
+    )
+    created_count += int(created)
+    if manager and include_manager:
+        _, created = create_notification_if_missing(
+            manager=manager,
+            notification_type=notification_type,
+            title=title,
+            message=message,
+            event_date=event_date,
+            source_key=source_key,
+        )
+        created_count += int(created)
+    return created_count
+
+
+def _gift_timing(offset, overdue):
+    if overdue:
+        return "is overdue"
+    if offset == 0:
+        return "is due today"
+    if offset == 1:
+        return "is due tomorrow"
+    return f"is due in {offset} days"
+
+
+def _event_timing(offset):
+    if offset == 0:
+        return "is today"
+    if offset == 1:
+        return "is tomorrow"
+    return f"is in {offset} days"
+
+
+def generate_due_notifications(today=None):
+    today = today or timezone.localdate()
     created_count = 0
 
     due_gifts = Gift.objects.filter(
         delivered=False,
-        gift_date__lte=today,
+        gift_date__lte=today + timedelta(days=max(REMINDER_OFFSETS)),
     ).select_related(
         "doctor",
         "pharmacy",
@@ -98,7 +169,7 @@ def generate_due_notifications():
         if not representative:
             continue
 
-        manager = representative.manager
+        manager = _routine_manager(representative)
 
         if gift.doctor:
             customer_name = gift.doctor.name
@@ -109,46 +180,40 @@ def generate_due_notifications():
         else:
             continue
 
+        days_until = (gift.gift_date - today).days
+        if days_until < 0:
+            offset, overdue = 0, True
+        elif days_until in REMINDER_OFFSETS:
+            offset, overdue = days_until, False
+        else:
+            continue
+
         if gift.is_periodic:
             notification_type = Notification.TYPE_RECURRING_GIFT
             title = "Recurring gift reminder"
-            message = f"{gift.gift_type} is due for {customer_name}."
-
         else:
             notification_type = Notification.TYPE_GIFT
             title = "Gift reminder"
 
-            message = f"{gift.gift_type} is due for {customer_name}."
-
-        event_date = gift.gift_date
-        source_key = (
-            f"gift:{gift.id}:{notification_type}:{event_date.isoformat()}"
+        message = (
+            f"{gift.gift_type} for {customer_name} "
+            f"{_gift_timing(offset, overdue)}."
         )
 
-        _, created = create_notification_if_missing(
+        event_date = gift.gift_date
+        source_key = _source_key(
+            "gift", gift.id, notification_type, event_date, offset
+        )
+        created_count += _create_for_recipients(
             representative=representative,
+            manager=manager,
+            include_manager=True,
             notification_type=notification_type,
             title=title,
             message=message,
             event_date=event_date,
             source_key=source_key,
         )
-
-        if created:
-            created_count += 1
-
-        if manager:
-            _, created = create_notification_if_missing(
-                manager=manager,
-                notification_type=notification_type,
-                title=title,
-                message=message,
-                event_date=event_date,
-                source_key=source_key,
-            )
-
-            if created:
-                created_count += 1
 
     events = CustomerEvent.objects.select_related(
         "doctor",
@@ -160,24 +225,29 @@ def generate_due_notifications():
     )
 
     for event in events:
-        if event.repeats_annually:
-            occurs_today = (
-                event.event_date.month == today.month
-                and event.event_date.day == today.day
-            )
-
-        else:
-            occurs_today = event.event_date == today
-
-        if not occurs_today:
+        matched = None
+        for offset in REMINDER_OFFSETS:
+            occurrence = today + timedelta(days=offset)
+            if event.repeats_annually:
+                occurs = (
+                    event.event_date.month == occurrence.month
+                    and event.event_date.day == occurrence.day
+                )
+            else:
+                occurs = event.event_date == occurrence
+            if occurs:
+                matched = (offset, occurrence)
+                break
+        if matched is None:
             continue
+        offset, occurrence = matched
 
         representative = event.representative
 
         if not representative:
             continue
 
-        manager = representative.manager
+        manager = _routine_manager(representative)
 
         if event.doctor:
             customer_name = event.doctor.name
@@ -199,39 +269,22 @@ def generate_due_notifications():
             title = "Private event reminder"
 
         else:
-            notification_type = Notification.TYPE_OTHER
-            title = "Customer event reminder"
+            notification_type = Notification.TYPE_PRIVATE_EVENT
+            title = "Private event reminder"
 
-        message = (
-            f"{event.title} for {customer_name} is today."
+        message = f"{event.title} for {customer_name} {_event_timing(offset)}."
+        source_key = _source_key(
+            "event", event.id, notification_type, occurrence, offset
         )
-        source_key = (
-            f"event:{event.id}:{notification_type}:{today.isoformat()}"
-        )
-
-        _, created = create_notification_if_missing(
+        created_count += _create_for_recipients(
             representative=representative,
+            manager=manager,
+            include_manager=event.notify_manager,
             notification_type=notification_type,
             title=title,
             message=message,
-            event_date=today,
+            event_date=occurrence,
             source_key=source_key,
         )
-
-        if created:
-            created_count += 1
-
-        if manager and event.notify_manager:
-            _, created = create_notification_if_missing(
-                manager=manager,
-                notification_type=notification_type,
-                title=title,
-                message=message,
-                event_date=today,
-                source_key=source_key,
-            )
-
-            if created:
-                created_count += 1
 
     return created_count
