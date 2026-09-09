@@ -6,6 +6,8 @@ import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
+import 'features/gift_history/gift_history_models.dart';
+import 'features/gift_history/gift_history_page.dart';
 import 'features/customer_import/customer_import_page.dart';
 import 'features/push_notifications/push_notification_service.dart';
 
@@ -1455,14 +1457,22 @@ class PharmacistDetailsPage extends StatefulWidget {
 class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   late Future<Map<String, dynamic>> _pharmacyDetails;
   late Future<List<CompletedVisitReport>> _reports;
-  late Future<List<Map<String, dynamic>>> _gifts;
+  late Future<List<GiftOccurrence>> _gifts;
 
   @override
   void initState() {
     super.initState();
     _pharmacyDetails = _loadPharmacyDetails();
     _reports = _loadReports(pharmacyId: widget.pharmacyId);
-    _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
+    _gifts = widget.pharmacyId == null
+        ? Future.value(const [])
+        : loadGiftOccurrences(
+            apiClient,
+            GiftHistoryTarget.pharmacy(
+              id: widget.pharmacyId!,
+              customerName: widget.pharmacistName,
+            ),
+          );
   }
 
   Future<Map<String, dynamic>> _loadPharmacyDetails() async {
@@ -1640,12 +1650,47 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
               },
             ),
           const SizedBox(height: 16),
-          _GiftsCard(
+          if (widget.pharmacyId != null)
+            LatestGiftsCard(
             gifts: _gifts,
+            target: GiftHistoryTarget.pharmacy(
+              id: widget.pharmacyId!,
+              customerName: widget.pharmacistName,
+            ),
             onChanged: () {
               setState(() {
-                _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
+                _gifts = loadGiftOccurrences(
+                  apiClient,
+                  GiftHistoryTarget.pharmacy(
+                    id: widget.pharmacyId!,
+                    customerName: widget.pharmacistName,
+                  ),
+                );
               });
+            },
+            onViewAll: () async {
+              await Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GiftHistoryPage(
+                    target: GiftHistoryTarget.pharmacy(
+                      id: widget.pharmacyId!,
+                      customerName: widget.pharmacistName,
+                    ),
+                  ),
+                ),
+              );
+              if (mounted) {
+                setState(() {
+                  _gifts = loadGiftOccurrences(
+                    apiClient,
+                    GiftHistoryTarget.pharmacy(
+                      id: widget.pharmacyId!,
+                      customerName: widget.pharmacistName,
+                    ),
+                  );
+                });
+              }
             },
           ),
           const SizedBox(height: 24),
@@ -1687,7 +1732,13 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     );
                     if (added == true && mounted) {
                       setState(() {
-                        _gifts = _loadGifts(pharmacyId: widget.pharmacyId);
+                        _gifts = loadGiftOccurrences(
+                          apiClient,
+                          GiftHistoryTarget.pharmacy(
+                            id: widget.pharmacyId!,
+                            customerName: widget.pharmacistName,
+                          ),
+                        );
                       });
                     }
                   },
@@ -1713,14 +1764,22 @@ class DoctorDetailsPage extends StatefulWidget {
 class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
   late Future<Map<String, dynamic>> _doctorDetails;
   late Future<List<CompletedVisitReport>> _reports;
-  late Future<List<Map<String, dynamic>>> _gifts;
+  late Future<List<GiftOccurrence>> _gifts;
 
   @override
   void initState() {
     super.initState();
     _doctorDetails = _loadDoctorDetails();
     _reports = _loadReports(doctorId: widget.doctorId);
-    _gifts = _loadGifts(doctorId: widget.doctorId);
+    _gifts = widget.doctorId == null
+        ? Future.value(const [])
+        : loadGiftOccurrences(
+            apiClient,
+            GiftHistoryTarget.doctor(
+              id: widget.doctorId!,
+              customerName: widget.doctorName,
+            ),
+          );
   }
 
   Future<Map<String, dynamic>> _loadDoctorDetails() async {
@@ -1900,12 +1959,47 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
               },
             ),
           const SizedBox(height: 16),
-          _GiftsCard(
+          if (widget.doctorId != null)
+            LatestGiftsCard(
             gifts: _gifts,
+            target: GiftHistoryTarget.doctor(
+              id: widget.doctorId!,
+              customerName: widget.doctorName,
+            ),
             onChanged: () {
               setState(() {
-                _gifts = _loadGifts(doctorId: widget.doctorId);
+                _gifts = loadGiftOccurrences(
+                  apiClient,
+                  GiftHistoryTarget.doctor(
+                    id: widget.doctorId!,
+                    customerName: widget.doctorName,
+                  ),
+                );
               });
+            },
+            onViewAll: () async {
+              await Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GiftHistoryPage(
+                    target: GiftHistoryTarget.doctor(
+                      id: widget.doctorId!,
+                      customerName: widget.doctorName,
+                    ),
+                  ),
+                ),
+              );
+              if (mounted) {
+                setState(() {
+                  _gifts = loadGiftOccurrences(
+                    apiClient,
+                    GiftHistoryTarget.doctor(
+                      id: widget.doctorId!,
+                      customerName: widget.doctorName,
+                    ),
+                  );
+                });
+              }
             },
           ),
           const SizedBox(height: 24),
@@ -1947,7 +2041,13 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     );
                     if (added == true && mounted) {
                       setState(() {
-                        _gifts = _loadGifts(doctorId: widget.doctorId);
+                        _gifts = loadGiftOccurrences(
+                          apiClient,
+                          GiftHistoryTarget.doctor(
+                            id: widget.doctorId!,
+                            customerName: widget.doctorName,
+                          ),
+                        );
                       });
                     }
                   },
@@ -2622,161 +2722,6 @@ Future<void> _openCompletedReport(
       ),
     ),
   );
-}
-
-Future<List<Map<String, dynamic>>> _loadGifts({
-  int? doctorId,
-  int? pharmacyId,
-}) async {
-  if (doctorId == null && pharmacyId == null) return [];
-  final path = doctorId != null
-      ? '/gifts/?doctor_id=$doctorId'
-      : '/gifts/?pharmacy_id=$pharmacyId';
-  final response = await apiClient.get(path);
-  if (response.statusCode != 200) {
-    throw Exception('Failed to load gifts: ${response.statusCode}');
-  }
-  return _decodeApiListBody(response.body);
-}
-
-class _GiftsCard extends StatefulWidget {
-  final Future<List<Map<String, dynamic>>> gifts;
-  final VoidCallback onChanged;
-
-  const _GiftsCard({required this.gifts, required this.onChanged});
-
-  @override
-  State<_GiftsCard> createState() => _GiftsCardState();
-}
-
-class _GiftsCardState extends State<_GiftsCard> {
-  final Set<int> _deliveringIds = {};
-
-  Future<void> _markDelivered(int id) async {
-    setState(() => _deliveringIds.add(id));
-    try {
-      final response = await apiClient.patch(
-        '/gifts/$id/',
-        body: {'delivered': true},
-      );
-      if (response.statusCode != 200) {
-        throw Exception('Delivery update failed: ${response.statusCode}');
-      }
-      if (!mounted) return;
-      widget.onChanged();
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not mark the gift delivered.')),
-      );
-    } finally {
-      if (mounted) setState(() => _deliveringIds.remove(id));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _InfoCard(
-      title: 'Gifts',
-      children: [
-        FutureBuilder<List<Map<String, dynamic>>>(
-          future: widget.gifts,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Padding(
-                padding: EdgeInsets.all(20),
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            if (snapshot.hasError) {
-              return Text(
-                'Could not load gifts.',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              );
-            }
-            final gifts = snapshot.data ?? [];
-            if (gifts.isEmpty) return const Text('No gifts yet.');
-            return Column(
-              children: gifts.map((gift) {
-                final id = _asInt(gift['id']);
-                final delivered = gift['delivered'] == true;
-                final periodic = gift['is_periodic'] == true;
-                final status =
-                    gift['status']?.toString() ??
-                    (delivered ? 'completed' : 'upcoming');
-                final notes = gift['notes']?.toString().trim() ?? '';
-                final statusColor = status == 'completed'
-                    ? Colors.green
-                    : status == 'overdue'
-                    ? Theme.of(context).colorScheme.error
-                    : Colors.orange;
-                final statusLabel = status.isEmpty
-                    ? '-'
-                    : '${status[0].toUpperCase()}${status.substring(1)}';
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              gift['gift_type']?.toString() ?? '-',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            statusLabel,
-                            style: TextStyle(
-                              color: statusColor,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text('Gift date: ${gift['gift_date'] ?? '-'}'),
-                      if (periodic)
-                        Text(
-                          'Recurrence: ${gift['recurrence_display'] ?? gift['recurrence_frequency'] ?? '-'}',
-                        ),
-                      if (notes.isNotEmpty) Text('Notes: $notes'),
-                      if (!delivered && id != null) ...[
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: _deliveringIds.contains(id)
-                              ? null
-                              : () => _markDelivered(id),
-                          icon: _deliveringIds.contains(id)
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.check_circle_outline),
-                          label: Text(
-                            _deliveringIds.contains(id)
-                                ? 'Marking...'
-                                : 'Mark Delivered',
-                          ),
-                        ),
-                      ],
-                      const Divider(),
-                    ],
-                  ),
-                );
-              }).toList(),
-            );
-          },
-        ),
-      ],
-    );
-  }
 }
 
 class ReportDetailsPage extends StatelessWidget {
