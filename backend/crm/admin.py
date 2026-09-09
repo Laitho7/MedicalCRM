@@ -8,10 +8,25 @@ from .models import (
     Manager,
     Notification,
     Pharmacy,
+    PushDevice,
     Representative,
     RepresentativeLeave,
     VisitReport,
 )
+
+
+@admin.register(PushDevice)
+class PushDeviceAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "platform", "is_active", "last_seen_at")
+    list_filter = ("platform", "is_active")
+    search_fields = ("user__username",)
+    readonly_fields = (
+        "firebase_installation_id",
+        "fcm_registration_token",
+        "created_at",
+        "updated_at",
+        "last_seen_at",
+    )
 
 
 @admin.register(Area)

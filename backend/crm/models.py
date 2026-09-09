@@ -630,3 +630,39 @@ class Notification(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class PushDevice(models.Model):
+    PLATFORM_ANDROID = "android"
+    PLATFORM_IOS = "ios"
+    PLATFORM_WEB = "web"
+    PLATFORM_CHOICES = [
+        (PLATFORM_ANDROID, "Android"),
+        (PLATFORM_IOS, "iOS"),
+        (PLATFORM_WEB, "Web"),
+    ]
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="push_devices",
+    )
+    firebase_installation_id = models.CharField(max_length=255, unique=True)
+    fcm_registration_token = models.TextField(null=True, blank=True)
+    platform = models.CharField(max_length=20, choices=PLATFORM_CHOICES)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    last_seen_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["fcm_registration_token"],
+                condition=models.Q(fcm_registration_token__isnull=False),
+                name="push_device_unique_nonnull_token",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user} - {self.platform}"

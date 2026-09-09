@@ -7,6 +7,7 @@ import 'core/auth_storage.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/customer_import/customer_import_page.dart';
+import 'features/push_notifications/push_notification_service.dart';
 
 import 'package:flutter/material.dart';
 
@@ -39,6 +40,7 @@ class AppSessionController {
   }
 
   Future<void> _invalidate() async {
+    await pushNotificationService.endAuthenticatedSession();
     try {
       await AuthStorage.deleteToken();
     } catch (_) {
@@ -166,6 +168,12 @@ class _AuthGateState extends State<AuthGate> {
         nextPage = const LoginPage();
       }
 
+      if (role == 'representative' ||
+          role == 'manager' ||
+          role == 'general_manager') {
+        unawaited(pushNotificationService.startAuthenticatedSession());
+      }
+
       if (!mounted) return;
 
       setState(() {
@@ -246,6 +254,12 @@ Future<void> confirmLogout(BuildContext context) async {
 
   if (shouldLogout != true) {
     return;
+  }
+
+  try {
+    await pushNotificationService.endAuthenticatedSession();
+  } catch (_) {
+    // Push cleanup is best-effort; normal logout must always complete.
   }
 
   try {
@@ -375,6 +389,7 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
 
       if (role == 'representative') {
+        unawaited(pushNotificationService.startAuthenticatedSession());
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
@@ -386,6 +401,7 @@ class _LoginPageState extends State<LoginPage> {
       }
 
       if (role == 'manager' || role == 'general_manager') {
+        unawaited(pushNotificationService.startAuthenticatedSession());
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(

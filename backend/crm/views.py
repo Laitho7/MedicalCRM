@@ -46,6 +46,8 @@ from .serializers import (
     ManagerSerializer,
     NotificationSerializer,
     PharmacySerializer,
+    PushDeviceRegistrationSerializer,
+    PushDeviceUnregisterSerializer,
     RepresentativeLeaveSerializer,
     RepresentativeSerializer,
     UserSerializer,
@@ -57,6 +59,7 @@ from .services import (
     generate_due_notifications,
 )
 from .customer_import import commit_customer_workbook, validation_error_response
+from .push_devices import register_push_device, unregister_push_device
 
 
 class CustomerImportPreviewView(APIView):
@@ -78,6 +81,34 @@ class CustomerImportCommitView(APIView):
         if "can_import" in result:
             return Response(result, status=status.HTTP_400_BAD_REQUEST)
         return Response(result, status=status.HTTP_201_CREATED)
+
+
+class PushDeviceRegisterView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = PushDeviceRegistrationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        register_push_device(
+            user=request.user,
+            validated_data=serializer.validated_data,
+        )
+        return Response({"success": True}, status=status.HTTP_200_OK)
+
+
+class PushDeviceUnregisterView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = PushDeviceUnregisterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        unregister_push_device(
+            user=request.user,
+            installation_id=serializer.validated_data[
+                "firebase_installation_id"
+            ],
+        )
+        return Response({"success": True}, status=status.HTTP_200_OK)
 
 
 class LoginView(APIView):

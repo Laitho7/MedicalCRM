@@ -52,6 +52,120 @@ void main() {
     expect(invalidations, 0);
   });
 
+  test('explicit current auth token 401 invalidates once', () async {
+    var invalidations = 0;
+    late ApiClient client;
+    client = ApiClient(
+      client: _HandlerClient((request) async => _response(401)),
+      onUnauthorized: () async {
+        invalidations++;
+        client.clearToken();
+      },
+    )..token = 'current-token';
+
+    await client.postWithAuthToken(
+      '/push/devices/register/',
+      authToken: 'current-token',
+    );
+    await client.postWithAuthToken(
+      '/push/devices/register/',
+      authToken: 'current-token',
+    );
+
+    expect(invalidations, 1);
+    expect(client.token, isNull);
+  });
+
+  test('explicit stale auth token 401 does not invalidate current session', () async {
+    var invalidations = 0;
+    final release = Completer<void>();
+    final client = ApiClient(
+      client: _HandlerClient((request) async {
+        await release.future;
+        return _response(401);
+      }),
+      onUnauthorized: () async => invalidations++,
+    )..token = 'account-a';
+
+    final oldRequest = client.postWithAuthToken(
+      '/push/devices/unregister/',
+      authToken: 'account-a',
+    );
+    client.token = 'account-b';
+    release.complete();
+    await oldRequest;
+
+    expect(invalidations, 0);
+    expect(client.token, 'account-b');
+  });
+
+  test('failed detached invalidation is handled and can retry', () async {
+    final uncaughtErrors = <Object>[];
+    var invalidations = 0;
+
+    await runZonedGuarded(() async {
+      final client = ApiClient(
+        client: _HandlerClient((request) async => _response(401)),
+        onUnauthorized: () async {
+          invalidations++;
+          if (invalidations == 1) throw StateError('cleanup failed');
+        },
+      )..token = 'current-token';
+
+      expect(
+        (await client.postWithAuthToken(
+          '/push/devices/register/',
+          authToken: 'current-token',
+        )).statusCode,
+        401,
+      );
+      await pumpEventQueue();
+      expect(invalidations, 1);
+
+      await client.postWithAuthToken(
+        '/push/devices/register/',
+        authToken: 'current-token',
+      );
+      await pumpEventQueue();
+      expect(invalidations, 2);
+
+      await client.postWithAuthToken(
+        '/push/devices/register/',
+        authToken: 'current-token',
+      );
+      await pumpEventQueue();
+      expect(invalidations, 2);
+    }, (error, _) {
+      uncaughtErrors.add(error);
+    });
+
+    expect(uncaughtErrors, isEmpty);
+  });
+
+  test('concurrent detached 401s share one invalidation', () async {
+    var invalidations = 0;
+    final release = Completer<void>();
+    final client = ApiClient(
+      client: _HandlerClient((request) async => _response(401)),
+      onUnauthorized: () async {
+        invalidations++;
+        await release.future;
+      },
+    )..token = 'current-token';
+
+    await Future.wait([
+      client.postWithAuthToken('/one/', authToken: 'current-token'),
+      client.postWithAuthToken('/two/', authToken: 'current-token'),
+    ]);
+    expect(invalidations, 1);
+    release.complete();
+    await pumpEventQueue();
+
+    await client.postWithAuthToken('/three/', authToken: 'current-token');
+    await pumpEventQueue();
+    expect(invalidations, 1);
+  });
+
   test('403 remains a normal response and does not invalidate', () async {
     var invalidations = 0;
     final client = ApiClient(
