@@ -12,6 +12,38 @@ import 'features/customer_import/customer_import_page.dart';
 import 'features/push_notifications/push_notification_service.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_native_splash/flutter_native_splash.dart';
+
+const kAppTitle = 'PHI+ CRM';
+const kCompanyName = 'PHI PLUS Cosmetic Industry';
+const kBrandCharcoal = Color(0xFF231F20);
+const kBrandSilver = Color(0xFFA7A9AC);
+
+ThemeData buildPhiTheme() {
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: kBrandCharcoal,
+  ).copyWith(
+    primary: kBrandCharcoal,
+    onPrimary: Colors.white,
+    secondary: kBrandSilver,
+    onSecondary: kBrandCharcoal,
+    surface: const Color(0xFFF7F7F7),
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: colorScheme,
+    scaffoldBackgroundColor: const Color(0xFFF3F3F3),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: kBrandCharcoal,
+      foregroundColor: Colors.white,
+    ),
+    chipTheme: const ChipThemeData(
+      selectedColor: kBrandSilver,
+      checkmarkColor: kBrandCharcoal,
+      labelStyle: TextStyle(color: kBrandCharcoal),
+    ),
+  );
+}
 
 class AppSession {
   static String? token;
@@ -195,7 +227,10 @@ class _AuthGateState extends State<AuthGate> {
   @override
   Widget build(BuildContext context) {
     if (isLoading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(
+        backgroundColor: kBrandSilver,
+        body: Center(child: CircularProgressIndicator()),
+      );
     }
 
     if (errorMessage != null) {
@@ -231,8 +266,10 @@ class _AuthGateState extends State<AuthGate> {
 }
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   apiClient.onUnauthorized = appSessionController.invalidate;
   runApp(const MedicalCrmApp());
+  FlutterNativeSplash.remove();
 }
 
 Future<void> confirmLogout(BuildContext context) async {
@@ -283,9 +320,9 @@ class MedicalCrmApp extends StatelessWidget {
       valueListenable: appSessionController.revision,
       builder: (context, revision, child) => MaterialApp(
         key: ValueKey(revision),
-        title: 'Medical CRM',
+        title: kAppTitle,
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+        theme: buildPhiTheme(),
         home: const AuthGate(),
       ),
     );
@@ -454,16 +491,28 @@ class _LoginPageState extends State<LoginPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.medical_services, size: 60),
+                      Image.asset(
+                        'assets/branding/phi_logo.png',
+                        height: 120,
+                        semanticLabel: '$kCompanyName logo',
+                      ),
 
                       const SizedBox(height: 16),
 
                       const Text(
-                        'Medical CRM',
+                        kAppTitle,
                         style: TextStyle(
                           fontSize: 26,
                           fontWeight: FontWeight.bold,
                         ),
+                      ),
+
+                      const SizedBox(height: 6),
+
+                      const Text(
+                        kCompanyName,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.w500),
                       ),
 
                       const SizedBox(height: 6),
@@ -1193,7 +1242,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Medical CRM • ${widget.representativeName}'),
+        title: Text('$kAppTitle • ${widget.representativeName}'),
         actions: [
           NotificationButton(
             role: 'representative',

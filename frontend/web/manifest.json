@@ -1,11 +1,11 @@
 {
-    "name": "frontend",
-    "short_name": "frontend",
+    "name": "PHI+ CRM",
+    "short_name": "PHI+ CRM",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#A7A9AC",
+    "theme_color": "#231F20",
+    "description": "PHI+ CRM for PHI PLUS Cosmetic Industry.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

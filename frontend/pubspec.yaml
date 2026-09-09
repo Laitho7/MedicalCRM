@@ -1,5 +1,5 @@
 name: frontend
-description: "A new Flutter project."
+description: "PHI+ CRM for PHI PLUS Cosmetic Industry."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -40,6 +40,7 @@ dependencies:
   firebase_core: ^4.14.0
   firebase_messaging: ^16.6.0
   firebase_app_installations: ^0.4.3
+  flutter_native_splash: 2.4.8
 
 dev_dependencies:
   flutter_test:
@@ -51,6 +52,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: 0.14.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -62,6 +64,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/branding/
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -93,3 +98,40 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/branding/app_icon.png
+  adaptive_icon_background: "#A7A9AC"
+  adaptive_icon_foreground: assets/branding/app_icon.png
+  adaptive_icon_foreground_inset: 16
+  remove_alpha_ios: true
+  web:
+    generate: true
+    image_path: assets/branding/app_icon.png
+    background_color: "#A7A9AC"
+    theme_color: "#231F20"
+  windows:
+    generate: true
+    image_path: assets/branding/app_icon.png
+    icon_size: 256
+  macos:
+    generate: true
+    image_path: assets/branding/app_icon.png
+
+flutter_native_splash:
+  color: "#A7A9AC"
+  image: assets/branding/splash_logo.png
+  color_dark: "#A7A9AC"
+  image_dark: assets/branding/splash_logo.png
+  android: true
+  ios: true
+  web: true
+  android_12:
+    color: "#A7A9AC"
+    image: assets/branding/app_icon.png
+    icon_background_color: "#A7A9AC"
+    color_dark: "#A7A9AC"
+    image_dark: assets/branding/app_icon.png
+    icon_background_color_dark: "#A7A9AC"
