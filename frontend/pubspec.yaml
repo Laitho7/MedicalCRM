@@ -35,7 +35,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   http: ^1.2.2
-  flutter_secure_storage: ^11.0.0
+  flutter_secure_storage: 10.3.1
   file_picker: ^12.2.0
   firebase_core: ^4.14.0
   firebase_messaging: ^16.6.0
@@ -130,8 +130,8 @@ flutter_native_splash:
   web: true
   android_12:
     color: "#A7A9AC"
-    image: assets/branding/app_icon.png
+    image: assets/branding/android12_splash_transparent.png
     icon_background_color: "#A7A9AC"
     color_dark: "#A7A9AC"
-    image_dark: assets/branding/app_icon.png
+    image_dark: assets/branding/android12_splash_transparent.png
     icon_background_color_dark: "#A7A9AC"
