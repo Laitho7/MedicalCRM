@@ -12,6 +12,7 @@ import 'features/customer_import/customer_import_page.dart';
 import 'features/push_notifications/push_notification_service.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 
 const kAppTitle = 'PHI+ CRM';
@@ -20,19 +21,47 @@ const kBrandCharcoal = Color(0xFF231F20);
 const kBrandSilver = Color(0xFFA7A9AC);
 
 ThemeData buildPhiTheme() {
-  final colorScheme = ColorScheme.fromSeed(
-    seedColor: kBrandCharcoal,
-  ).copyWith(
+  const colorScheme = ColorScheme(
+    brightness: Brightness.light,
     primary: kBrandCharcoal,
     onPrimary: Colors.white,
     secondary: kBrandSilver,
     onSecondary: kBrandCharcoal,
-    surface: const Color(0xFFF7F7F7),
+    primaryContainer: Color(0xFFE5E5E5),
+    onPrimaryContainer: kBrandCharcoal,
+    secondaryContainer: Color(0xFFE5E5E5),
+    onSecondaryContainer: kBrandCharcoal,
+    tertiary: Color(0xFF606060),
+    onTertiary: Colors.white,
+    tertiaryContainer: Color(0xFFE5E5E5),
+    onTertiaryContainer: kBrandCharcoal,
+    error: Color(0xFFB3261E),
+    onError: Colors.white,
+    errorContainer: Color(0xFFF9DEDC),
+    onErrorContainer: Color(0xFF410E0B),
+    surface: Colors.white,
+    onSurface: kBrandCharcoal,
+    onSurfaceVariant: Color(0xFF505050),
+    surfaceDim: Color(0xFFDADADA),
+    surfaceBright: Colors.white,
+    surfaceContainerLowest: Colors.white,
+    surfaceContainerLow: Color(0xFFFAFAFA),
+    surfaceContainer: Color(0xFFF4F4F4),
+    surfaceContainerHigh: Color(0xFFEEEEEE),
+    surfaceContainerHighest: Color(0xFFE5E5E5),
+    surfaceTint: Colors.transparent,
+    outline: Color(0xFF777777),
+    outlineVariant: Color(0xFFCCCCCC),
+    inverseSurface: kBrandCharcoal,
+    onInverseSurface: Colors.white,
+    inversePrimary: kBrandSilver,
+    shadow: Colors.black,
+    scrim: Colors.black,
   );
   return ThemeData(
     useMaterial3: true,
     colorScheme: colorScheme,
-    scaffoldBackgroundColor: const Color(0xFFF3F3F3),
+    scaffoldBackgroundColor: const Color(0xFFF4F4F4),
     appBarTheme: const AppBarTheme(
       backgroundColor: kBrandCharcoal,
       foregroundColor: Colors.white,
@@ -227,9 +256,27 @@ class _AuthGateState extends State<AuthGate> {
   @override
   Widget build(BuildContext context) {
     if (isLoading) {
-      return const Scaffold(
-        backgroundColor: kBrandSilver,
-        body: Center(child: CircularProgressIndicator()),
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: kBrandSilver,
+          statusBarIconBrightness: Brightness.dark,
+          statusBarBrightness: Brightness.light,
+          systemNavigationBarColor: kBrandSilver,
+          systemNavigationBarDividerColor: kBrandSilver,
+          systemNavigationBarIconBrightness: Brightness.dark,
+          systemStatusBarContrastEnforced: false,
+          systemNavigationBarContrastEnforced: false,
+        ),
+        child: Scaffold(
+          backgroundColor: kBrandSilver,
+          body: SizedBox.expand(
+            child: Image.asset(
+              'assets/branding/splash_logo.png',
+              fit: BoxFit.cover,
+              alignment: Alignment.center,
+            ),
+          ),
+        ),
       );
     }
 
