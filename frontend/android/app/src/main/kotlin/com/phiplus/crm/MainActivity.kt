@@ -1,4 +1,4 @@
-package com.example.frontend
+package com.phiplus.crm
 
 import io.flutter.embedding.android.FlutterActivity
 
