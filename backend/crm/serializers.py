@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
@@ -793,6 +795,8 @@ class GiftSerializer(serializers.ModelSerializer):
             "recurrence_display",
             "next_reminder_date",
             "delivered",
+            "cancelled",
+            "recurrence_series_id",
             "status",
             "notes",
             "created_at",
@@ -808,6 +812,8 @@ class GiftSerializer(serializers.ModelSerializer):
     def get_status(self, obj):
         if obj.delivered:
             return "completed"
+        if obj.cancelled:
+            return "cancelled"
         return "overdue" if obj.gift_date < timezone.localdate() else "upcoming"
 
     def get_representative_name(self, obj):
@@ -990,6 +996,7 @@ class GiftSerializer(serializers.ModelSerializer):
         gift_date = validated_data.get("gift_date")
 
         if is_periodic and gift_date:
+            validated_data.setdefault("recurrence_series_id", uuid.uuid4())
             validated_data["next_reminder_date"] = (
                 self.calculate_next_reminder_date(
                     gift_date,
@@ -1028,7 +1035,19 @@ class GiftSerializer(serializers.ModelSerializer):
              instance.delivered,
         )
 
-        if is_periodic and not delivered:
+        if instance.delivered and delivered is False:
+            raise serializers.ValidationError(
+                {"delivered": "Delivered gifts cannot be reverted."}
+            )
+        if instance.cancelled and delivered:
+            raise serializers.ValidationError(
+                {"delivered": "Restore a cancelled gift before delivering it."}
+            )
+
+        cancelled = validated_data.get("cancelled", instance.cancelled)
+        if is_periodic and not delivered and not cancelled:
+            if not instance.is_periodic and not instance.recurrence_series_id:
+                validated_data["recurrence_series_id"] = uuid.uuid4()
             validated_data["next_reminder_date"] = (
                 self.calculate_next_reminder_date(
                     gift_date,
@@ -1074,6 +1093,7 @@ class GiftSerializer(serializers.ModelSerializer):
                         )
                     ),
                     "notes": instance.notes,
+                    "recurrence_series_id": instance.recurrence_series_id,
                 },
             )
 

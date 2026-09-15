@@ -537,6 +537,60 @@ class GiftRecurrenceTests(CRMAPITestCase):
         self.assertEqual(monthly.next_reminder_date, date(2026, 2, 28))
         self.assertEqual(quarterly.next_reminder_date, date(2027, 2, 28))
 
+    def test_four_six_and_yearly_recurrence_choices_generate_dates(self):
+        four = self._create_via_api(Gift.RECURRENCE_EVERY_FOUR_MONTHS, date(2026, 1, 31))
+        six = self._create_via_api(Gift.RECURRENCE_EVERY_SIX_MONTHS, date(2026, 1, 31))
+        year = self._create_via_api(Gift.RECURRENCE_YEARLY, date(2026, 2, 28))
+        self.assertEqual(four.next_reminder_date, date(2026, 5, 31))
+        self.assertEqual(six.next_reminder_date, date(2026, 7, 31))
+        self.assertEqual(year.next_reminder_date, date(2027, 2, 28))
+
+    def test_delete_pending_gift_cancels_and_preserves_delivered_history(self):
+        pending = Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Pending",
+            gift_date=date(2026, 12, 1), delivered=False,
+        )
+        delivered = Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Delivered",
+            gift_date=date(2026, 1, 1), delivered=True,
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.delete(reverse("gift-detail", args=[pending.id]))
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        pending.refresh_from_db()
+        self.assertTrue(pending.cancelled)
+        self.assertTrue(Gift.objects.filter(pk=delivered.pk, delivered=True).exists())
+
+    def test_delete_recurring_cancels_future_instances_only(self):
+        current = self._create_via_api(Gift.RECURRENCE_MONTHLY, date(2026, 12, 1))
+        future = Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Sample",
+            gift_date=date(2027, 1, 1), is_periodic=True,
+            recurrence_frequency=Gift.RECURRENCE_MONTHLY,
+            recurrence_series_id=current.recurrence_series_id,
+        )
+        delivered = Gift.objects.create(
+            doctor=self.doctor, representative=self.rep, gift_type="Sample",
+            gift_date=date(2026, 1, 1), is_periodic=True,
+            recurrence_frequency=Gift.RECURRENCE_MONTHLY, delivered=True,
+        )
+        self.authenticate(self.rep_user)
+        self.assertEqual(self.client.delete(reverse("gift-detail", args=[current.id])).status_code, 204)
+        self.assertTrue(Gift.objects.get(pk=current.pk).cancelled)
+        self.assertTrue(Gift.objects.get(pk=future.pk).cancelled)
+        self.assertFalse(Gift.objects.get(pk=delivered.pk).cancelled)
+
+    def test_same_frequency_series_cancel_independently(self):
+        first = self._create_via_api(Gift.RECURRENCE_MONTHLY, date(2026, 12, 1))
+        second = self._create_via_api(Gift.RECURRENCE_MONTHLY, date(2026, 12, 15))
+        self.assertNotEqual(first.recurrence_series_id, second.recurrence_series_id)
+        self.authenticate(self.rep_user)
+        self.assertEqual(self.client.delete(reverse("gift-detail", args=[first.id])).status_code, 204)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertTrue(first.cancelled)
+        self.assertFalse(second.cancelled)
+
     def test_generation_does_not_advance_occurrence_recurrence(self):
         today = date(2026, 8, 15)
         gifts = []

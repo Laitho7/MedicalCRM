@@ -782,6 +782,11 @@ class GiftListCreateView(generics.ListCreateAPIView):
         if pharmacy_id:
             queryset = queryset.filter(pharmacy_id=pharmacy_id)
 
+        if self.request.query_params.get("trashed", "").lower() == "true":
+            queryset = queryset.filter(cancelled=True)
+        else:
+            queryset = queryset.filter(cancelled=False)
+
         if role == "general_manager":
             return queryset
 
@@ -831,6 +836,39 @@ class GiftDetailView(
 
         return queryset.none()    
 
+    def perform_destroy(self, instance):
+        if instance.delivered:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError("Delivered gifts remain in history and cannot be removed.")
+        if self.request.query_params.get("permanent", "").lower() == "true":
+            if instance.is_periodic and instance.recurrence_series_id:
+                Gift.objects.filter(
+                    recurrence_series_id=instance.recurrence_series_id,
+                    delivered=False,
+                    cancelled=True,
+                ).delete()
+            elif not instance.delivered and instance.cancelled:
+                instance.delete()
+            else:
+                raise ValidationError("Only trashed undelivered gifts can be permanently deleted.")
+            return
+        if instance.is_periodic:
+            scope = (
+                Gift.objects.filter(
+                    recurrence_series_id=instance.recurrence_series_id,
+                    delivered=False,
+                    gift_date__gte=timezone.localdate(),
+                    cancelled=False,
+                )
+                if instance.recurrence_series_id
+                else Gift.objects.filter(pk=instance.pk)
+            )
+            scope.update(cancelled=True, next_reminder_date=None)
+        else:
+            instance.cancelled = True
+            instance.next_reminder_date = None
+            instance.save(update_fields=["cancelled", "next_reminder_date", "updated_at"])
+
 class DueGiftReminderListView(generics.ListAPIView):
     serializer_class = GiftSerializer
     permission_classes = [GiftAccessPermission]
@@ -858,6 +896,7 @@ class DueGiftReminderListView(generics.ListAPIView):
 
         queryset = Gift.objects.filter(
             delivered=False,
+            cancelled=False,
             gift_date__lte=today,
         ).select_related(
             "doctor",
@@ -1531,6 +1570,7 @@ class DashboardSummaryView(APIView):
             "due_recurring_gifts_count": gifts.filter(
                 is_periodic=True,
                 delivered=False,
+                cancelled=False,
                 gift_date__lte=today,
             ).count(),
 

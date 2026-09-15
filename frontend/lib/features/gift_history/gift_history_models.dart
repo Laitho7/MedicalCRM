@@ -2,7 +2,7 @@ import '../../core/api_response_parser.dart';
 
 enum GiftHistoryDateFilter { all, thisMonth, lastThreeMonths, thisYear, custom }
 
-enum GiftHistoryStatusFilter { all, delivered, pending }
+enum GiftHistoryStatusFilter { all, delivered, pending, overdue }
 
 class GiftHistoryTarget {
   const GiftHistoryTarget._({
@@ -42,6 +42,7 @@ class GiftOccurrence {
     required this.isPeriodic,
     required this.recurrence,
     required this.notes,
+    this.cancelled = false,
   });
 
   final int? id;
@@ -52,6 +53,7 @@ class GiftOccurrence {
   final bool isPeriodic;
   final String? recurrence;
   final String notes;
+  final bool cancelled;
 
   factory GiftOccurrence.fromJson(Map<String, dynamic> data) {
     final rawType = data['gift_type'];
@@ -88,6 +90,7 @@ class GiftOccurrence {
       isPeriodic: data['is_periodic'] == true,
       recurrence: rawRecurrence as String?,
       notes: (rawNotes as String?)?.trim() ?? '',
+      cancelled: data['cancelled'] == true,
     );
   }
 }
@@ -154,6 +157,8 @@ List<GiftOccurrence> filterGiftOccurrences(
       GiftHistoryStatusFilter.all => true,
       GiftHistoryStatusFilter.delivered => gift.delivered,
       GiftHistoryStatusFilter.pending => !gift.delivered,
+      GiftHistoryStatusFilter.overdue =>
+        !gift.delivered && !gift.cancelled && gift.giftDate.isBefore(today),
     };
     return matchesDate && matchesStatus;
   }).toList();

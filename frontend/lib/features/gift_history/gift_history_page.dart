@@ -42,6 +42,24 @@ class _LatestGiftsCardState extends State<LatestGiftsCard> {
   final Set<int> _deliveringIds = {};
 
   Future<void> _markDelivered(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Mark as delivered?'),
+        content: const Text('This gift will be recorded as delivered.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _deliveringIds.add(id));
     try {
       final response = await widget.client.patch(
@@ -200,6 +218,24 @@ class _GiftHistoryPageState extends State<GiftHistoryPage> {
   }
 
   Future<void> _markDelivered(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Mark as delivered?'),
+        content: const Text('This gift will be recorded as delivered.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _deliveringIds.add(id));
     try {
       final response = await widget.client.patch(
@@ -218,6 +254,44 @@ class _GiftHistoryPageState extends State<GiftHistoryPage> {
     }
   }
 
+  Future<void> _cancelGift(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Move gift to Recycle Bin?'),
+        content: const Text(
+          'This gift will be cancelled and moved to the Recycle Bin. It will not be permanently deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Move to Recycle Bin'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _deliveringIds.add(id));
+    try {
+      final response = await widget.client.delete('/gifts/$id/');
+      if (response.statusCode != 204) throw const _GiftLoadException();
+      await _load();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not move the gift to the Recycle Bin.'),
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _deliveringIds.remove(id));
+    }
+  }
+
   List<GiftOccurrence> get _filtered => filterGiftOccurrences(
     _gifts ?? const [],
     _dateFilter,
@@ -228,7 +302,25 @@ class _GiftHistoryPageState extends State<GiftHistoryPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Gifts - ${widget.target.customerName}')),
+    appBar: AppBar(
+      title: Text('Gifts - ${widget.target.customerName}'),
+      actions: [
+        IconButton(
+          key: const Key('open-gift-recycle-bin'),
+          tooltip: 'Gift Recycle Bin',
+          icon: const Icon(Icons.delete_sweep_outlined),
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => RepresentativeGiftRecycleBinPage(
+                target: widget.target,
+                client: widget.client,
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
     body: _loading
         ? const Center(child: CircularProgressIndicator())
         : _error != null
@@ -331,6 +423,9 @@ class _GiftHistoryPageState extends State<GiftHistoryPage> {
                 onMarkDelivered: gift.id == null
                     ? null
                     : () => _markDelivered(gift.id!),
+                onCancel: gift.id == null || gift.delivered || gift.cancelled
+                    ? null
+                    : () => _cancelGift(gift.id!),
               ),
             ),
           );
@@ -340,17 +435,144 @@ class _GiftHistoryPageState extends State<GiftHistoryPage> {
   }
 }
 
+class RepresentativeGiftRecycleBinPage extends StatefulWidget {
+  const RepresentativeGiftRecycleBinPage({
+    super.key,
+    required this.target,
+    required this.client,
+  });
+
+  final GiftHistoryTarget target;
+  final ApiClient client;
+
+  @override
+  State<RepresentativeGiftRecycleBinPage> createState() =>
+      _RepresentativeGiftRecycleBinPageState();
+}
+
+class _RepresentativeGiftRecycleBinPageState
+    extends State<RepresentativeGiftRecycleBinPage> {
+  late Future<List<GiftOccurrence>> _gifts;
+
+  @override
+  void initState() {
+    super.initState();
+    _gifts = _load();
+  }
+
+  Future<List<GiftOccurrence>> _load() async {
+    final path = '${widget.target.giftsPath}&trashed=true';
+    final response = await widget.client.get(path);
+    if (response.statusCode != 200) throw const _GiftLoadException();
+    return parseGiftOccurrencesBody(response.body);
+  }
+
+  Future<bool> _confirm(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _restore(int id) async {
+    final response = await widget.client.patch(
+      '/gifts/$id/',
+      body: {'cancelled': false},
+    );
+    if (!mounted) return;
+    if (response.statusCode != 200) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Could not restore gift.')));
+      return;
+    }
+    setState(() => _gifts = _load());
+  }
+
+  Future<void> _delete(int id) async {
+    if (!await _confirm(
+      'Delete permanently?',
+      'This permanently deletes only this trashed undelivered gift.',
+    ))
+      return;
+    final response = await widget.client.delete('/gifts/$id/?permanent=true');
+    if (!mounted) return;
+    if (response.statusCode != 204) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not permanently delete gift.')),
+      );
+      return;
+    }
+    setState(() => _gifts = _load());
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Gift Recycle Bin')),
+    body: FutureBuilder<List<GiftOccurrence>>(
+      future: _gifts,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting)
+          return const Center(child: CircularProgressIndicator());
+        if (snapshot.hasError)
+          return Center(child: Text('Could not load recycle bin.'));
+        final gifts = snapshot.data ?? const <GiftOccurrence>[];
+        if (gifts.isEmpty)
+          return const Center(child: Text('Recycle bin is empty.'));
+        return ListView.builder(
+          itemCount: gifts.length,
+          itemBuilder: (context, index) {
+            final gift = gifts[index];
+            if (gift.id == null) return const SizedBox.shrink();
+            return ListTile(
+              title: Text(gift.giftType),
+              subtitle: Text('Cancelled · ${giftDateText(gift.giftDate)}'),
+              trailing: Wrap(
+                children: [
+                  TextButton(
+                    onPressed: () => _restore(gift.id!),
+                    child: const Text('Restore'),
+                  ),
+                  IconButton(
+                    onPressed: () => _delete(gift.id!),
+                    icon: const Icon(Icons.delete_forever),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    ),
+  );
+}
+
 class GiftOccurrenceTile extends StatelessWidget {
   const GiftOccurrenceTile({
     super.key,
     required this.gift,
     required this.delivering,
     required this.onMarkDelivered,
+    this.onCancel,
   });
 
   final GiftOccurrence gift;
   final bool delivering;
   final VoidCallback? onMarkDelivered;
+  final VoidCallback? onCancel;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -367,9 +589,21 @@ class GiftOccurrenceTile extends StatelessWidget {
               ),
             ),
             Text(
-              gift.delivered ? 'Delivered' : 'Pending',
+              gift.delivered
+                  ? 'Delivered'
+                  : gift.cancelled
+                  ? 'Cancelled'
+                  : gift.giftDate.isBefore(DateTime.now())
+                  ? 'Overdue'
+                  : 'Pending',
               style: TextStyle(
-                color: gift.delivered ? Colors.green : Colors.orange,
+                color: gift.delivered
+                    ? Colors.green
+                    : gift.cancelled
+                    ? Colors.grey
+                    : gift.giftDate.isBefore(DateTime.now())
+                    ? Colors.red
+                    : Colors.orange,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -382,7 +616,10 @@ class GiftOccurrenceTile extends StatelessWidget {
             'Recurrence: ${gift.recurrence?.trim().isNotEmpty == true ? gift.recurrence : '-'}',
           ),
         if (gift.notes.isNotEmpty) Text('Notes: ${gift.notes}'),
-        if (!gift.delivered && gift.id != null && onMarkDelivered != null) ...[
+        if (!gift.delivered &&
+            !gift.cancelled &&
+            gift.id != null &&
+            onMarkDelivered != null) ...[
           const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: delivering ? null : onMarkDelivered,
@@ -396,6 +633,12 @@ class GiftOccurrenceTile extends StatelessWidget {
             label: Text(delivering ? 'Marking...' : 'Mark Delivered'),
           ),
         ],
+        if (!gift.delivered && !gift.cancelled && onCancel != null)
+          OutlinedButton.icon(
+            onPressed: delivering ? null : onCancel,
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Cancel Gift'),
+          ),
         const Divider(),
       ],
     ),
@@ -431,6 +674,7 @@ String _statusFilterLabel(GiftHistoryStatusFilter filter) => switch (filter) {
   GiftHistoryStatusFilter.all => 'All',
   GiftHistoryStatusFilter.delivered => 'Delivered',
   GiftHistoryStatusFilter.pending => 'Pending',
+  GiftHistoryStatusFilter.overdue => 'Overdue',
 };
 
 class _GiftLoadException implements Exception {

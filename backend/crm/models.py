@@ -297,6 +297,9 @@ class Gift(models.Model):
     RECURRENCE_WEEKLY = "weekly"
     RECURRENCE_MONTHLY = "monthly"
     RECURRENCE_EVERY_THREE_MONTHS = "every_three_months"
+    RECURRENCE_EVERY_FOUR_MONTHS = "every_four_months"
+    RECURRENCE_EVERY_SIX_MONTHS = "every_six_months"
+    RECURRENCE_YEARLY = "yearly"
 
     RECURRENCE_CHOICES = [
         (RECURRENCE_NONE, "Not Recurring"),
@@ -306,6 +309,9 @@ class Gift(models.Model):
             RECURRENCE_EVERY_THREE_MONTHS,
             "Every Three Months",
         ),
+        (RECURRENCE_EVERY_FOUR_MONTHS, "Every 4 months"),
+        (RECURRENCE_EVERY_SIX_MONTHS, "Every 6 months"),
+        (RECURRENCE_YEARLY, "Every year"),
     ]
 
     doctor = models.ForeignKey(
@@ -358,6 +364,10 @@ class Gift(models.Model):
     )
 
     delivered = models.BooleanField(default=False)
+
+    cancelled = models.BooleanField(default=False)
+
+    recurrence_series_id = models.UUIDField(null=True, blank=True, editable=False)
 
     notes = models.TextField(
         blank=True,

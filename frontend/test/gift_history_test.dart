@@ -28,6 +28,7 @@ Map<String, dynamic> _gift(
   bool delivered = false,
   String? createdAt,
   bool periodic = false,
+  bool cancelled = false,
 }) => {
   'id': id,
   'gift_type': name,
@@ -38,6 +39,7 @@ Map<String, dynamic> _gift(
   'recurrence_frequency': periodic ? 'monthly' : 'none',
   'recurrence_display': periodic ? 'Monthly' : 'No recurrence',
   'notes': '',
+  'cancelled': cancelled,
 };
 
 ApiClient _clientFor(List<Map<String, dynamic>> gifts, {List<String>? paths}) {
@@ -339,8 +341,42 @@ void main() {
       expect(find.text('Gift 1'), findsNothing);
       await tester.tap(find.text('Mark Delivered').first);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm').last);
+      await tester.pumpAndSettle();
       expect(requests, contains('PATCH /api/gifts/30/'));
       expect(find.text('Delivered'), findsWidgets);
+    });
+
+    testWidgets('pending gift can be moved to recycle bin after confirmation', (
+      tester,
+    ) async {
+      final requests = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GiftHistoryPage(
+            target: const GiftHistoryTarget.doctor(
+              id: 1,
+              customerName: 'Doctor',
+            ),
+            client: ApiClient(
+              client: _GiftClient((request) async {
+                requests.add('${request.method} ${request.url.path}');
+                if (request.method == 'DELETE') return _jsonResponse(204, {});
+                return _jsonResponse(200, [
+                  _gift(44, '2026-12-01', 'Pending gift'),
+                ]);
+              }),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel Gift'));
+      await tester.pumpAndSettle();
+      expect(find.text('Move gift to Recycle Bin?'), findsOneWidget);
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+      expect(requests.where((r) => r.startsWith('DELETE')).isEmpty, isTrue);
     });
   });
 
@@ -422,6 +458,24 @@ void main() {
       await _selectStatus(tester, GiftHistoryStatusFilter.all);
       expect(find.text('today pending'), findsOneWidget);
       expect(find.text('month start delivered'), findsOneWidget);
+    });
+
+    testWidgets('Overdue filter excludes delivered and cancelled gifts', (
+      tester,
+    ) async {
+      await _pumpHistory(
+        tester,
+        gifts: [
+          _gift(1, '2026-08-01', 'overdue', cancelled: false),
+          _gift(2, '2026-08-01', 'delivered overdue', delivered: true),
+          _gift(3, '2026-08-01', 'cancelled overdue', cancelled: true),
+        ],
+        now: () => DateTime(2026, 9, 10),
+      );
+      await _selectStatus(tester, GiftHistoryStatusFilter.overdue);
+      expect(find.text('overdue'), findsOneWidget);
+      expect(find.text('delivered overdue'), findsNothing);
+      expect(find.text('cancelled overdue'), findsNothing);
     });
 
     testWidgets('date and status filters combine', (tester) async {
