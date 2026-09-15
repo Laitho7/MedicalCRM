@@ -35,8 +35,9 @@ headers have been verified. `USE_X_FORWARDED_PROTO` defaults to `False`. Set it
 to `True` only when the application is behind a trusted proxy or load balancer
 that correctly overwrites, rather than appends to, `X-Forwarded-Proto`.
 
-Externally schedule this command once daily after the application calendar date
-changes:
+The application timezone is `Asia/Damascus`; date fields remain stored as dates,
+and reminder selection uses the Damascus local date. Run this command once daily
+at 10:00 AM Damascus time:
 
 ```text
 python manage.py generate_due_notifications
@@ -45,6 +46,39 @@ python manage.py generate_due_notifications
 It generates routine gift, recurring-gift, birthday, and private-event
 notifications. Leave notifications are created synchronously by the leave API
 and do not depend on the schedule.
+
+## Daily reminder scheduling
+
+The command is safe to run repeatedly: notification source keys are unique per
+recipient, reminder type, target date, and lead-time stage. A repeated run
+therefore creates zero new rows and dispatches no duplicate pushes.
+
+Recurring gifts created after the recurrence-series migration carry a stable
+series identifier, so cancelling one plan cannot affect another plan with the
+same doctor and frequency. Legacy recurring rows may have no identifier; for
+those rows cancellation is deliberately limited to the selected instance to
+avoid cancelling unrelated legacy plans.
+
+For local Windows testing, create a Task Scheduler task with a daily trigger at
+10:00 AM and the machine timezone set to Asia/Damascus:
+
+```text
+Program:  C:\Users\<user>\Desktop\MedicalCRM\backend\venv\Scripts\python.exe
+Arguments: manage.py generate_due_notifications
+Start in: C:\Users\<user>\Desktop\MedicalCRM\backend
+```
+
+For a production Linux host whose cron uses UTC, Damascus is UTC+03:00, so the
+10:00 AM schedule is:
+
+```cron
+0 7 * * * cd /srv/medicalcrm/backend && /srv/medicalcrm/venv/bin/python manage.py generate_due_notifications
+```
+
+Use the hosting platform's scheduler with the same management command and its
+timezone setting when the platform supports named timezones. Keep Firebase
+service-account credentials in deployment environment variables or a secret
+store; they must remain outside Git.
 
 ## Render deployment
 

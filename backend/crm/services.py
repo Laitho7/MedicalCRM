@@ -66,6 +66,12 @@ def next_recurrence_date(original_date, recurrence_frequency):
         return add_months(original_date, 1)
     if recurrence_frequency == Gift.RECURRENCE_EVERY_THREE_MONTHS:
         return add_months(original_date, 3)
+    if recurrence_frequency == Gift.RECURRENCE_EVERY_FOUR_MONTHS:
+        return add_months(original_date, 4)
+    if recurrence_frequency == Gift.RECURRENCE_EVERY_SIX_MONTHS:
+        return add_months(original_date, 6)
+    if recurrence_frequency == Gift.RECURRENCE_YEARLY:
+        return add_months(original_date, 12)
     return None
 
 
@@ -153,6 +159,7 @@ def generate_due_notifications(today=None):
 
     due_gifts = Gift.objects.filter(
         delivered=False,
+        cancelled=False,
         gift_date__lte=today + timedelta(days=max(REMINDER_OFFSETS)),
     ).select_related(
         "doctor",
