@@ -19,6 +19,7 @@ abstract class PushProvider {
   Future<bool> requestPermission();
   Future<String> getInstallationId();
   Future<String?> getRegistrationToken();
+  Future<Map<String, dynamic>?> getInitialMessage();
   Stream<String> get installationIdChanges;
   Stream<String> get registrationTokenChanges;
   Stream<Map<String, dynamic>> get foregroundMessages;
@@ -57,7 +58,18 @@ class FirebasePushProvider implements PushProvider {
 
   @override
   Stream<Map<String, dynamic>> get openedMessages =>
-      FirebaseMessaging.onMessageOpenedApp.map((message) => message.data);
+      FirebaseMessaging.onMessageOpenedApp.map(_openedData);
+
+  static Map<String, dynamic> _openedData(RemoteMessage message) => {
+    ...message.data,
+    if (message.messageId != null) '_message_id': message.messageId,
+  };
+
+  @override
+  Future<Map<String, dynamic>?> getInitialMessage() async {
+    final message = await FirebaseMessaging.instance.getInitialMessage();
+    return message == null ? null : _openedData(message);
+  }
 }
 
 class PushNotificationService {
@@ -68,6 +80,7 @@ class PushNotificationService {
     bool? platformSupported,
     this.onForegroundMessage,
     this.onNotificationOpened,
+    this.onSessionEnded,
   }) : provider = provider ?? FirebasePushProvider(),
        platformSupported =
            platformSupported ??
@@ -79,6 +92,68 @@ class PushNotificationService {
   final bool platformSupported;
   final PushMessageCallback? onForegroundMessage;
   final PushMessageCallback? onNotificationOpened;
+  final VoidCallback? onSessionEnded;
+
+  Future<void>? _initialization;
+  StreamSubscription<Map<String, dynamic>>? _openedSubscription;
+  bool _initialMessageRequested = false;
+  int _tapGeneration = 0;
+  int _logoutGeneration = 0;
+  final Set<String> _handledMessages = {};
+
+  Future<void> _initialize() async {
+    try {
+      await (_initialization ??= provider.initialize());
+      _initialized = true;
+    } catch (_) {
+      _initialization = null;
+      rethrow;
+    }
+  }
+
+  // Listen before authentication so a signed-out launch keeps the normal login
+  // flow while retaining only an intent to open the current user's inbox.
+  Future<void> initializeTapHandling() async {
+    if (!enabled || !platformSupported) return;
+    final generation = _logoutGeneration;
+    try {
+      await _initialize();
+      if (generation != _logoutGeneration) return;
+      _listenForTaps();
+      if (_initialMessageRequested) return;
+      _initialMessageRequested = true;
+      final data = await provider.getInitialMessage();
+      if (generation == _logoutGeneration && data != null) _handleOpened(data);
+    } catch (_) {
+      // Tap handling must not interrupt login or registration.
+    }
+  }
+
+  void _listenForTaps() {
+    if (_openedSubscription != null) return;
+    final generation = _tapGeneration;
+    final authToken = apiClient.token;
+    _openedSubscription = provider.openedMessages.listen((data) {
+      if (generation != _tapGeneration ||
+          (authToken != null && authToken != apiClient.token)) {
+        return;
+      }
+      _handleOpened(data);
+    }, onError: (_) {});
+  }
+
+  void _handleOpened(Map<String, dynamic> data) {
+    final id = data['_message_id'] ?? data['notification_id'];
+    if (id != null && !_handledMessages.add(id.toString())) return;
+    onNotificationOpened?.call(data);
+  }
+
+  void _resetTapListener() {
+    _tapGeneration++;
+    final subscription = _openedSubscription;
+    _openedSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+  }
 
   bool _initialized = false;
   bool _permissionGranted = false;
@@ -103,6 +178,7 @@ class PushNotificationService {
     }
 
     if (!_sessionActive) {
+      _resetTapListener();
       _sessionActive = true;
       _sessionGeneration++;
       _sessionAuthToken = apiClient.token;
@@ -110,10 +186,12 @@ class PushNotificationService {
     final generation = _sessionGeneration;
     try {
       if (!_initialized) {
-        await provider.initialize();
+        await _initialize();
         if (!_isCurrent(generation)) return;
         _initialized = true;
       }
+      // Do not let a slow initial-message lookup block token registration.
+      unawaited(initializeTapHandling());
       if (!_permissionCheckedForSession) {
         _permissionGranted = await provider.requestPermission();
         if (!_isCurrent(generation)) return;
@@ -154,11 +232,6 @@ class PushNotificationService {
     _subscriptions.add(
       provider.foregroundMessages.listen((data) {
         if (_isCurrent(generation)) onForegroundMessage?.call(data);
-      }, onError: (_) {}),
-    );
-    _subscriptions.add(
-      provider.openedMessages.listen((data) {
-        if (_isCurrent(generation)) onNotificationOpened?.call(data);
       }, onError: (_) {}),
     );
   }
@@ -221,8 +294,12 @@ class PushNotificationService {
 
   Future<void> endAuthenticatedSession() {
     if (!enabled || !platformSupported) return Future<void>.value();
+    onSessionEnded?.call();
+    _logoutGeneration++;
+    _resetTapListener();
     final existingEnd = _sessionEnd;
     if (existingEnd != null) return existingEnd;
+    if (!_sessionActive) return Future<void>.value();
 
     _sessionActive = false;
     _sessionGeneration++;
@@ -235,44 +312,50 @@ class PushNotificationService {
   }
 
   Future<void> _finishSession(String? knownInstallationId) async {
-    await _cancelSubscriptions();
+    try {
+      await _cancelSubscriptions();
 
-    final pendingRegistrations = List<Future<void>>.from(
-      _registrationsInFlight,
-    );
-    if (pendingRegistrations.isNotEmpty) {
-      await Future.wait(pendingRegistrations);
-    }
-
-    var installationId = knownInstallationId;
-    if ((installationId == null || installationId.isEmpty) && _initialized) {
-      try {
-        installationId = await provider.getInstallationId();
-      } catch (_) {
-        // A known ID is optional; logout must continue if Firebase is unavailable.
+      final pendingRegistrations = List<Future<void>>.from(
+        _registrationsInFlight,
+      );
+      if (pendingRegistrations.isNotEmpty) {
+        await Future.wait(pendingRegistrations);
       }
-    }
-    if (installationId != null && installationId.isNotEmpty) {
-      try {
-        await _postForSession(
-          '/push/devices/unregister/',
-          body: {'firebase_installation_id': installationId},
-        );
-      } catch (_) {
-        // Explicit logout must complete even when push cleanup fails.
-      }
-    }
 
-    _installationId = null;
-    _registrationToken = null;
-    _permissionGranted = false;
-    _permissionCheckedForSession = false;
-    _sessionAuthToken = null;
+      var installationId = knownInstallationId;
+      if ((installationId == null || installationId.isEmpty) && _initialized) {
+        try {
+          installationId = await provider.getInstallationId();
+        } catch (_) {
+          // A known ID is optional; logout must continue if Firebase is unavailable.
+        }
+      }
+      if (installationId != null && installationId.isNotEmpty) {
+        try {
+          await _postForSession(
+            '/push/devices/unregister/',
+            body: {'firebase_installation_id': installationId},
+          );
+        } catch (_) {
+          // Explicit logout must complete even when push cleanup fails.
+        }
+      }
+    } finally {
+      _installationId = null;
+      _registrationToken = null;
+      _permissionGranted = false;
+      _permissionCheckedForSession = false;
+      _sessionAuthToken = null;
+    }
   }
 
   Future<void> _cancelSubscriptions() async {
     for (final subscription in _subscriptions) {
-      await subscription.cancel();
+      try {
+        await subscription.cancel();
+      } catch (_) {
+        // Continue cancelling other listeners; generations reject stale events.
+      }
     }
     _subscriptions.clear();
     _listenersAttached = false;
@@ -282,5 +365,3 @@ class PushNotificationService {
 
   Future<void> dispose() => endAuthenticatedSession();
 }
-
-final pushNotificationService = PushNotificationService(apiClient: apiClient);

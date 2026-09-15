@@ -256,4 +256,4 @@ class ApiClient {
   }
 }
 
-final apiClient = ApiClient();
+ApiClient apiClient = ApiClient();

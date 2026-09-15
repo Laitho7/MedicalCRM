@@ -17,6 +17,11 @@ class FakePushProvider implements PushProvider {
   int tokenListeners = 0;
   String installationId = 'fid-one';
   String? token = 'token-one';
+  Future<Map<String, dynamic>?>? initialMessage;
+
+  @override
+  Future<Map<String, dynamic>?> getInitialMessage() async =>
+      initialMessage == null ? null : await initialMessage;
   final installationController = StreamController<String>.broadcast();
   final tokenController = StreamController<String>.broadcast();
   final foregroundController =
@@ -79,6 +84,127 @@ Future<void> waitUntil(bool Function() condition) async {
 }
 
 void main() {
+  test(
+    'signed-out tap listener keeps intent during session restoration',
+    () async {
+      final provider = FakePushProvider();
+      final client = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+      final opened = <Map<String, dynamic>>[];
+      final service = PushNotificationService(
+        apiClient: client,
+        provider: provider,
+        enabled: true,
+        platformSupported: true,
+        onNotificationOpened: opened.add,
+      );
+      await service.initializeTapHandling();
+      client.token = 'restoring-session';
+      provider.openedController.add({'_message_id': 'restore-tap'});
+      await waitUntil(() => opened.length == 1);
+      await service.startAuthenticatedSession();
+      expect(opened.single['_message_id'], 'restore-tap');
+      await service.dispose();
+      await provider.close();
+    },
+  );
+
+  test('cold start and background duplicate are handled once', () async {
+    final provider = FakePushProvider()
+      ..initialMessage = Future.value({'_message_id': 'cold'});
+    final opened = <Map<String, dynamic>>[];
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      ),
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+      onNotificationOpened: opened.add,
+    );
+    await service.initializeTapHandling();
+    provider.openedController.add({'_message_id': 'cold'});
+    provider.openedController.add({'_message_id': 'background'});
+    await waitUntil(() => opened.length == 2);
+    await service.initializeTapHandling();
+    expect(opened.map((data) => data['_message_id']), ['cold', 'background']);
+    await service.dispose();
+    await provider.close();
+  });
+
+  test(
+    'initial lookup survives first login but not logout or account switch',
+    () async {
+      for (final invalidate in [false, true]) {
+        final initial = Completer<Map<String, dynamic>?>();
+        final provider = FakePushProvider()..initialMessage = initial.future;
+        final client = ApiClient(
+          client: MockClient((_) async => http.Response('{}', 200)),
+        );
+        final opened = <Map<String, dynamic>>[];
+        final service = PushNotificationService(
+          apiClient: client,
+          provider: provider,
+          enabled: true,
+          platformSupported: true,
+          onNotificationOpened: opened.add,
+        );
+        final startup = service.initializeTapHandling();
+        await waitUntil(() => provider.openedController.hasListener);
+        client.token = 'account-a';
+        await service.startAuthenticatedSession();
+        if (invalidate) {
+          await service.endAuthenticatedSession();
+          client.token = 'account-b';
+          await service.startAuthenticatedSession();
+        }
+        initial.complete({'_message_id': 'initial'});
+        await startup;
+        expect(opened.length, invalidate ? 0 : 1);
+        await service.dispose();
+        await provider.close();
+      }
+    },
+  );
+
+  test(
+    'queued old-session taps are ignored and signed-out taps can resume',
+    () async {
+      final provider = FakePushProvider();
+      final client = ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      )..token = 'account-a';
+      final opened = <Map<String, dynamic>>[];
+      final service = PushNotificationService(
+        apiClient: client,
+        provider: provider,
+        enabled: true,
+        platformSupported: true,
+        onNotificationOpened: opened.add,
+      );
+      await service.startAuthenticatedSession();
+      provider.openedController.add({'_message_id': 'stale'});
+      await service.endAuthenticatedSession();
+      expect(opened, isEmpty);
+      client.clearToken();
+      await service.initializeTapHandling();
+      provider.openedController.add({'_message_id': 'login-intent'});
+      await waitUntil(() => opened.isNotEmpty);
+      client.token = 'account-b';
+      provider.openedController.add({'_message_id': 'old-listener'});
+      await service.startAuthenticatedSession();
+      provider.openedController.add({'_message_id': 'new-session'});
+      await waitUntil(() => opened.length == 2);
+      expect(opened.map((data) => data['_message_id']), [
+        'login-intent',
+        'new-session',
+      ]);
+      await service.dispose();
+      await provider.close();
+    },
+  );
+
   test('disabled and unsupported environments do nothing', () async {
     final provider = FakePushProvider();
     final client = ApiClient(
@@ -91,6 +217,7 @@ void main() {
       platformSupported: true,
     );
     await disabled.startAuthenticatedSession();
+    await disabled.initializeTapHandling();
     final unsupported = PushNotificationService(
       apiClient: client,
       provider: provider,
@@ -98,6 +225,7 @@ void main() {
       platformSupported: false,
     );
     await unsupported.startAuthenticatedSession();
+    await unsupported.initializeTapHandling();
     expect(provider.initializeCalls, 0);
     await provider.close();
   });
@@ -334,7 +462,9 @@ void main() {
       platformSupported: true,
     );
 
-    await service.startAuthenticatedSession().timeout(const Duration(seconds: 1));
+    await service.startAuthenticatedSession().timeout(
+      const Duration(seconds: 1),
+    );
     await invalidationDone.future.timeout(const Duration(seconds: 1));
     expect(invalidations, 1);
     expect(paths, [
@@ -345,10 +475,7 @@ void main() {
     provider.tokenController.add('late-token');
     provider.installationController.add('late-fid');
     await Future<void>.delayed(Duration.zero);
-    expect(
-      paths.where((path) => path.endsWith('/register/')).length,
-      1,
-    );
+    expect(paths.where((path) => path.endsWith('/register/')).length, 1);
     await provider.close();
   });
 

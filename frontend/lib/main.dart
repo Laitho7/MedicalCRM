@@ -10,6 +10,7 @@ import 'features/gift_history/gift_history_models.dart';
 import 'features/gift_history/gift_history_page.dart';
 import 'features/customer_import/customer_import_page.dart';
 import 'features/push_notifications/push_notification_service.dart';
+import 'features/push_notifications/notification_tap_navigation.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -79,8 +80,10 @@ class AppSession {
   static Map<String, dynamic>? user;
 
   static void clear() {
+    notificationTapNavigation.clearSession();
     token = null;
     user = null;
+    unawaited(pushNotificationService.initializeTapHandling());
   }
 }
 
@@ -88,22 +91,28 @@ class AppSessionController {
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
   Future<void>? _invalidation;
 
-  Future<void> invalidate() {
+  Future<void> invalidate({bool pushAlreadyEnded = false}) {
     final inProgress = _invalidation;
     if (inProgress != null) return inProgress;
     if (apiClient.token == null && AppSession.token == null) {
       return Future<void>.value();
     }
 
-    final operation = _invalidate();
+    final operation = _invalidate(pushAlreadyEnded: pushAlreadyEnded);
     _invalidation = operation;
     return operation.whenComplete(() {
       _invalidation = null;
     });
   }
 
-  Future<void> _invalidate() async {
-    await pushNotificationService.endAuthenticatedSession();
+  Future<void> _invalidate({required bool pushAlreadyEnded}) async {
+    try {
+      if (!pushAlreadyEnded) {
+        await pushNotificationService.endAuthenticatedSession();
+      }
+    } catch (_) {
+      // Push failure must not prevent local auth clearing or login navigation.
+    }
     try {
       await AuthStorage.deleteToken();
     } catch (_) {
@@ -111,11 +120,36 @@ class AppSessionController {
     }
     apiClient.clearToken();
     AppSession.clear();
+    notificationTapNavigation.resetNavigator();
     revision.value++;
   }
 }
 
 final appSessionController = AppSessionController();
+
+final notificationTapNavigation = NotificationTapNavigation(
+  isSessionCurrent: (session) =>
+      AppSession.token == session && apiClient.token == session,
+  pageBuilder: (_) {
+    final user = AppSession.user;
+    if (user == null) return const LoginPage();
+    return NotificationCenterPage(
+      role: user['role'].toString(),
+      signedInName: (user['full_name'] ?? user['username'] ?? '').toString(),
+    );
+  },
+);
+
+PushNotificationService pushNotificationService = PushNotificationService(
+  apiClient: apiClient,
+  onNotificationOpened: notificationTapNavigation.notificationOpened,
+  onSessionEnded: notificationTapNavigation.clearSession,
+);
+
+void _authenticatedNavigationReady() {
+  final token = AppSession.token;
+  if (token != null) notificationTapNavigation.authenticated(token);
+}
 
 dynamic _decodeApiJson(String responseBody) {
   return decodeApiJson(responseBody);
@@ -187,7 +221,6 @@ class _AuthGateState extends State<AuthGate> {
       }
 
       apiClient.token = token;
-
       final response = await apiClient.get('/auth/me/');
 
       if (response.statusCode != 200) {
@@ -204,7 +237,6 @@ class _AuthGateState extends State<AuthGate> {
 
         return;
       }
-
       final data = _decodeApiMap(response.body);
       final user = _asApiMap(data['user']);
 
@@ -238,16 +270,18 @@ class _AuthGateState extends State<AuthGate> {
       }
 
       if (!mounted) return;
-
       setState(() {
         destination = nextPage;
         isLoading = false;
       });
+      if (AppSession.user != null) _authenticatedNavigationReady();
     } catch (e) {
       if (!mounted) return;
 
       setState(() {
-        errorMessage = 'Could not restore the login session.';
+        errorMessage = e is ApiNetworkException
+            ? e.message
+            : 'Could not restore the login session.';
         isLoading = false;
       });
     }
@@ -315,6 +349,8 @@ class _AuthGateState extends State<AuthGate> {
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   apiClient.onUnauthorized = appSessionController.invalidate;
+  WidgetsBinding.instance.addObserver(notificationTapNavigation);
+  unawaited(pushNotificationService.initializeTapHandling());
   runApp(const MedicalCrmApp());
   FlutterNativeSplash.remove();
 }
@@ -355,7 +391,7 @@ Future<void> confirmLogout(BuildContext context) async {
     // cannot be reached.
   }
 
-  await appSessionController.invalidate();
+  await appSessionController.invalidate(pushAlreadyEnded: true);
 }
 
 class MedicalCrmApp extends StatelessWidget {
@@ -367,6 +403,8 @@ class MedicalCrmApp extends StatelessWidget {
       valueListenable: appSessionController.revision,
       builder: (context, revision, child) => MaterialApp(
         key: ValueKey(revision),
+        navigatorKey: notificationTapNavigation.navigatorKey,
+        navigatorObservers: [notificationTapNavigation],
         title: kAppTitle,
         debugShowCheckedModeBanner: false,
         theme: buildPhiTheme(),
@@ -483,6 +521,8 @@ class _LoginPageState extends State<LoginPage> {
           ),
         );
 
+        _authenticatedNavigationReady();
+
         return;
       }
 
@@ -494,6 +534,8 @@ class _LoginPageState extends State<LoginPage> {
             builder: (_) => AdminDashboardPage(role: role, signedInName: name),
           ),
         );
+
+        _authenticatedNavigationReady();
 
         return;
       }
@@ -657,6 +699,7 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 }
+
 class NotificationButton extends StatefulWidget {
   final String role;
   final String signedInName;
@@ -709,6 +752,9 @@ class _NotificationButtonState extends State<NotificationButton> {
             builder: (_) => NotificationCenterPage(
               role: widget.role,
               signedInName: widget.signedInName,
+            ),
+            settings: const RouteSettings(
+              name: NotificationTapNavigation.routeName,
             ),
           ),
         );
@@ -1748,35 +1794,12 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
           const SizedBox(height: 16),
           if (widget.pharmacyId != null)
             LatestGiftsCard(
-            gifts: _gifts,
-            target: GiftHistoryTarget.pharmacy(
-              id: widget.pharmacyId!,
-              customerName: widget.pharmacistName,
-            ),
-            onChanged: () {
-              setState(() {
-                _gifts = loadGiftOccurrences(
-                  apiClient,
-                  GiftHistoryTarget.pharmacy(
-                    id: widget.pharmacyId!,
-                    customerName: widget.pharmacistName,
-                  ),
-                );
-              });
-            },
-            onViewAll: () async {
-              await Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => GiftHistoryPage(
-                    target: GiftHistoryTarget.pharmacy(
-                      id: widget.pharmacyId!,
-                      customerName: widget.pharmacistName,
-                    ),
-                  ),
-                ),
-              );
-              if (mounted) {
+              gifts: _gifts,
+              target: GiftHistoryTarget.pharmacy(
+                id: widget.pharmacyId!,
+                customerName: widget.pharmacistName,
+              ),
+              onChanged: () {
                 setState(() {
                   _gifts = loadGiftOccurrences(
                     apiClient,
@@ -1786,9 +1809,32 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     ),
                   );
                 });
-              }
-            },
-          ),
+              },
+              onViewAll: () async {
+                await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GiftHistoryPage(
+                      target: GiftHistoryTarget.pharmacy(
+                        id: widget.pharmacyId!,
+                        customerName: widget.pharmacistName,
+                      ),
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() {
+                    _gifts = loadGiftOccurrences(
+                      apiClient,
+                      GiftHistoryTarget.pharmacy(
+                        id: widget.pharmacyId!,
+                        customerName: widget.pharmacistName,
+                      ),
+                    );
+                  });
+                }
+              },
+            ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: widget.pharmacyId == null
@@ -2057,35 +2103,12 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
           const SizedBox(height: 16),
           if (widget.doctorId != null)
             LatestGiftsCard(
-            gifts: _gifts,
-            target: GiftHistoryTarget.doctor(
-              id: widget.doctorId!,
-              customerName: widget.doctorName,
-            ),
-            onChanged: () {
-              setState(() {
-                _gifts = loadGiftOccurrences(
-                  apiClient,
-                  GiftHistoryTarget.doctor(
-                    id: widget.doctorId!,
-                    customerName: widget.doctorName,
-                  ),
-                );
-              });
-            },
-            onViewAll: () async {
-              await Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => GiftHistoryPage(
-                    target: GiftHistoryTarget.doctor(
-                      id: widget.doctorId!,
-                      customerName: widget.doctorName,
-                    ),
-                  ),
-                ),
-              );
-              if (mounted) {
+              gifts: _gifts,
+              target: GiftHistoryTarget.doctor(
+                id: widget.doctorId!,
+                customerName: widget.doctorName,
+              ),
+              onChanged: () {
                 setState(() {
                   _gifts = loadGiftOccurrences(
                     apiClient,
@@ -2095,9 +2118,32 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     ),
                   );
                 });
-              }
-            },
-          ),
+              },
+              onViewAll: () async {
+                await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GiftHistoryPage(
+                      target: GiftHistoryTarget.doctor(
+                        id: widget.doctorId!,
+                        customerName: widget.doctorName,
+                      ),
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() {
+                    _gifts = loadGiftOccurrences(
+                      apiClient,
+                      GiftHistoryTarget.doctor(
+                        id: widget.doctorId!,
+                        customerName: widget.doctorName,
+                      ),
+                    );
+                  });
+                }
+              },
+            ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: widget.doctorId == null
@@ -3493,6 +3539,15 @@ class _AddGiftPageState extends State<AddGiftPage> {
                   value: 'every_three_months',
                   child: Text('Every 3 months'),
                 ),
+                DropdownMenuItem(
+                  value: 'every_four_months',
+                  child: Text('Every 4 months'),
+                ),
+                DropdownMenuItem(
+                  value: 'every_six_months',
+                  child: Text('Every 6 months'),
+                ),
+                DropdownMenuItem(value: 'yearly', child: Text('Every year')),
               ],
               onChanged: (value) {
                 setState(() {
@@ -3821,6 +3876,24 @@ class _GiftRemindersPageState extends State<GiftRemindersPage> {
   void _refresh() => setState(() => _reminders = _loadReminders());
 
   Future<void> _markDelivered(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Mark as delivered?'),
+        content: const Text('This gift will be recorded as delivered.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _deliveringIds.add(id));
     try {
       final response = await apiClient.patch(
@@ -3945,8 +4018,8 @@ class NotSupportiveDoctorsPage extends StatefulWidget {
   State<NotSupportiveDoctorsPage> createState() =>
       _NotSupportiveDoctorsPageState();
 }
-class _NotSupportiveDoctorsPageState
-    extends State<NotSupportiveDoctorsPage> {
+
+class _NotSupportiveDoctorsPageState extends State<NotSupportiveDoctorsPage> {
   List<Map<String, dynamic>> doctors = [];
   bool loading = true;
   String? error;
@@ -4087,6 +4160,7 @@ class _NotSupportiveDoctorsPageState
     );
   }
 }
+
 class TodayReportsPage extends StatefulWidget {
   const TodayReportsPage({super.key});
 
@@ -7279,10 +7353,9 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
           decoded['results'] is! List) {
         throw const ApiResponseFormatException();
       }
-      final loaded = _decodeApiList(
-        decoded,
-        allowWrappedResults: true,
-      ).map((row) {
+      final loaded = _decodeApiList(decoded, allowWrappedResults: true).map((
+        row,
+      ) {
         final id = _asInt(row['representative_id']);
         final completed = _asInt(row['completed_reports_count']);
         final drafts = _asInt(row['draft_reports_count']);
@@ -7585,11 +7658,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       if (responses.any((response) => response.statusCode != 200)) {
         throw Exception();
       }
-      final loadedReports = _decodeApiList(
-        _decodeApiJson(responses[0].body),
-        allowWrappedResults: true,
-      )
-          .where((row) {
+      final loadedReports =
+          _decodeApiList(
+            _decodeApiJson(responses[0].body),
+            allowWrappedResults: true,
+          ).where((row) {
             final id = _asInt(row['id']);
             final isDraft = row['is_draft'];
             final customerType = row['customer_type'];
@@ -7602,8 +7675,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
               throw const ApiResponseFormatException();
             }
             return !isDraft;
-          })
-          .toList();
+          }).toList();
       final loadedRepresentatives = _decodeApiList(
         _decodeApiJson(responses[1].body),
         allowWrappedResults: true,
@@ -8140,8 +8212,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
     final query = searchText.trim().toLowerCase();
     final filtered = leaves.where((leave) {
       final status = _adminLeaveStatus(leave);
-      final matchesStatus =
-          selectedStatus == 'All' || status == selectedStatus;
+      final matchesStatus = selectedStatus == 'All' || status == selectedStatus;
       final matchesRepresentative =
           representativeId == null ||
           _asInt(leave['representative']) == representativeId;
@@ -8151,9 +8222,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
         leave['start_date'],
         leave['end_date'],
       ].whereType<Object>().join(' ').toLowerCase();
-      return matchesStatus &&
-          matchesRepresentative &&
-          haystack.contains(query);
+      return matchesStatus && matchesRepresentative && haystack.contains(query);
     }).toList();
 
     return Scaffold(
@@ -8166,6 +8235,18 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
               onPressed: loading ? null : _add,
               icon: const Icon(Icons.add),
             ),
+          IconButton(
+            tooltip: 'Gift Recycle Bin',
+            onPressed: loading
+                ? null
+                : () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const GiftRecycleBinPage(),
+                    ),
+                  ),
+            icon: const Icon(Icons.delete_sweep_outlined),
+          ),
         ],
       ),
       body: loading
@@ -8185,8 +8266,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
                       prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
-                    onChanged: (value) =>
-                        setState(() => searchText = value),
+                    onChanged: (value) => setState(() => searchText = value),
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int?>(
@@ -8217,14 +8297,8 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
                     segments: const [
                       ButtonSegment(value: 'All', label: Text('All')),
                       ButtonSegment(value: 'Current', label: Text('Current')),
-                      ButtonSegment(
-                        value: 'Upcoming',
-                        label: Text('Upcoming'),
-                      ),
-                      ButtonSegment(
-                        value: 'Previous',
-                        label: Text('Previous'),
-                      ),
+                      ButtonSegment(value: 'Upcoming', label: Text('Upcoming')),
+                      ButtonSegment(value: 'Previous', label: Text('Previous')),
                     ],
                     selected: {selectedStatus},
                     onSelectionChanged: (selection) =>
@@ -8365,8 +8439,7 @@ class AdminLiveLeaveDetailsPage extends StatefulWidget {
       _AdminLiveLeaveDetailsPageState();
 }
 
-class _AdminLiveLeaveDetailsPageState
-    extends State<AdminLiveLeaveDetailsPage> {
+class _AdminLiveLeaveDetailsPageState extends State<AdminLiveLeaveDetailsPage> {
   Map<String, dynamic>? leave;
   bool loading = true;
   bool working = false;
@@ -8460,7 +8533,9 @@ class _AdminLiveLeaveDetailsPageState
       setState(() => working = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_exceptionMessage(exception, 'Could not delete leave.')),
+          content: Text(
+            _exceptionMessage(exception, 'Could not delete leave.'),
+          ),
         ),
       );
     }
@@ -8634,10 +8709,7 @@ class _AdminLeaveFormPageState extends State<AdminLeaveFormPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = _exceptionMessage(
-          exception,
-          'Could not load representatives.',
-        );
+        error = _exceptionMessage(exception, 'Could not load representatives.');
       });
     }
   }
@@ -8709,10 +8781,7 @@ class _AdminLeaveFormPageState extends State<AdminLeaveFormPage> {
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : error != null && representatives.isEmpty
-          ? _AdminLeaveLoadError(
-              message: error!,
-              onRetry: _loadRepresentatives,
-            )
+          ? _AdminLeaveLoadError(message: error!, onRetry: _loadRepresentatives)
           : Form(
               key: formKey,
               child: ListView(
@@ -8743,9 +8812,7 @@ class _AdminLeaveFormPageState extends State<AdminLeaveFormPage> {
                   TextFormField(
                     controller: startDateController,
                     readOnly: true,
-                    onTap: saving
-                        ? null
-                        : () => _pickDate(startDateController),
+                    onTap: saving ? null : () => _pickDate(startDateController),
                     decoration: const InputDecoration(
                       labelText: 'Start date',
                       prefixIcon: Icon(Icons.calendar_today_outlined),
@@ -9108,6 +9175,12 @@ String _giftRecurrenceLabel(Map<String, dynamic> gift) {
       return 'Monthly';
     case 'every_three_months':
       return 'Every Three Months';
+    case 'every_four_months':
+      return 'Every 4 months';
+    case 'every_six_months':
+      return 'Every 6 months';
+    case 'yearly':
+      return 'Every year';
     default:
       return 'Periodic';
   }
@@ -9360,9 +9433,7 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
       setState(() => working = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            _exceptionMessage(exception, 'Could not delete gift.'),
-          ),
+          content: Text(_exceptionMessage(exception, 'Could not delete gift.')),
         ),
       );
     }
@@ -9552,6 +9623,129 @@ class _AdminLiveGiftDetailsPageState extends State<AdminLiveGiftDetailsPage> {
       ),
     );
   }
+}
+
+class GiftRecycleBinPage extends StatefulWidget {
+  const GiftRecycleBinPage({super.key});
+
+  @override
+  State<GiftRecycleBinPage> createState() => _GiftRecycleBinPageState();
+}
+
+class _GiftRecycleBinPageState extends State<GiftRecycleBinPage> {
+  late Future<List<Map<String, dynamic>>> _gifts;
+
+  @override
+  void initState() {
+    super.initState();
+    _gifts = _load();
+  }
+
+  Future<List<Map<String, dynamic>>> _load() async {
+    final response = await apiClient.get('/gifts/?trashed=true');
+    if (response.statusCode != 200)
+      throw Exception('Could not load recycle bin.');
+    return _decodeApiList(
+      _decodeApiJson(response.body),
+      allowWrappedResults: true,
+    );
+  }
+
+  Future<bool> _confirm(String title, String message) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _restore(int id) async {
+    final response = await apiClient.patch(
+      '/gifts/$id/',
+      body: {'cancelled': false},
+    );
+    if (!mounted) return;
+    if (response.statusCode != 200) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Could not restore gift.')));
+      return;
+    }
+    setState(() => _gifts = _load());
+  }
+
+  Future<void> _delete(int id) async {
+    if (!await _confirm(
+      'Delete permanently?',
+      'This permanently deletes only this trashed undelivered gift.',
+    ))
+      return;
+    final response = await apiClient.delete('/gifts/$id/?permanent=true');
+    if (!mounted) return;
+    if (response.statusCode != 204) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not permanently delete gift.')),
+      );
+      return;
+    }
+    setState(() => _gifts = _load());
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Gift Recycle Bin')),
+    body: FutureBuilder<List<Map<String, dynamic>>>(
+      future: _gifts,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting)
+          return const Center(child: CircularProgressIndicator());
+        if (snapshot.hasError)
+          return Center(child: Text(snapshot.error.toString()));
+        final gifts = snapshot.data ?? const <Map<String, dynamic>>[];
+        if (gifts.isEmpty)
+          return const Center(child: Text('Recycle bin is empty.'));
+        return ListView.builder(
+          itemCount: gifts.length,
+          itemBuilder: (context, index) {
+            final gift = gifts[index];
+            final id = _asInt(gift['id']);
+            return ListTile(
+              title: Text(
+                '${gift['gift_type'] ?? '-'} · ${gift['customer_name'] ?? '-'}',
+              ),
+              subtitle: Text('Cancelled · ${gift['gift_date'] ?? '-'}'),
+              trailing: id == null
+                  ? null
+                  : Wrap(
+                      children: [
+                        TextButton(
+                          onPressed: () => _restore(id),
+                          child: const Text('Restore'),
+                        ),
+                        IconButton(
+                          onPressed: () => _delete(id),
+                          icon: const Icon(Icons.delete_forever),
+                        ),
+                      ],
+                    ),
+            );
+          },
+        );
+      },
+    ),
+  );
 }
 
 class AdminGiftFormPage extends StatefulWidget {
@@ -9864,6 +10058,18 @@ class _AdminGiftFormPageState extends State<AdminGiftFormPage> {
                         DropdownMenuItem(
                           value: 'every_three_months',
                           child: Text('Every Three Months'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'every_four_months',
+                          child: Text('Every 4 months'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'every_six_months',
+                          child: Text('Every 6 months'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'yearly',
+                          child: Text('Every year'),
                         ),
                       ],
                       onChanged: saving
