@@ -8,6 +8,24 @@ from .models import Notification, PushDevice
 logger = logging.getLogger(__name__)
 
 
+def _log_firebase_failure(error):
+    from firebase_admin import exceptions
+
+    # Never interpolate provider text: it may contain credentials or payloads.
+    code = getattr(error, "code", None)
+    safe_codes = {
+        "ABORTED", "ALREADY_EXISTS", "CANCELLED", "CONFLICT", "DATA_LOSS",
+        "DEADLINE_EXCEEDED", "FAILED_PRECONDITION", "INTERNAL", "INVALID_ARGUMENT",
+        "NOT_FOUND", "OUT_OF_RANGE", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED",
+        "UNAUTHENTICATED", "UNAVAILABLE", "UNKNOWN",
+    }
+    logger.warning(
+        "Firebase push failure code=%s exception=%s message=[REDACTED]",
+        code if isinstance(error, exceptions.FirebaseError) and code in safe_codes else "UNKNOWN",
+        type(error).__name__,
+    )
+
+
 def _firebase_app():
     import firebase_admin
     from firebase_admin import credentials
@@ -69,11 +87,18 @@ def send_notification_push(notification_id):
                     ),
                     app=app,
                 )
-            except messaging.UnregisteredError:
-                PushDevice.objects.filter(pk=device.pk).update(is_active=False)
-            except messaging.SenderIdMismatchError:
-                logger.error("Firebase sender/project mismatch during push delivery")
-            except Exception:
-                logger.warning("Transient Firebase push delivery failure")
-    except Exception:
-        logger.error("Firebase push dispatch could not be initialized")
+            except messaging.UnregisteredError as error:
+                _log_firebase_failure(error)
+                # An older send must not invalidate a refreshed registration.
+                PushDevice.objects.filter(
+                    pk=device.pk,
+                    user_id=device.user_id,
+                    firebase_installation_id=device.firebase_installation_id,
+                    fcm_registration_token=device.fcm_registration_token,
+                    last_seen_at=device.last_seen_at,
+                    updated_at=device.updated_at,
+                ).update(is_active=False)
+            except Exception as error:
+                _log_firebase_failure(error)
+    except Exception as error:
+        _log_firebase_failure(error)

@@ -1,4 +1,5 @@
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone as dt_timezone
+import io
 from concurrent.futures import ThreadPoolExecutor
 from unittest import skipUnless
 from unittest.mock import patch
@@ -6,6 +7,8 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+from django.core.management import call_command
 from django.urls import reverse
 from firebase_admin import exceptions as firebase_exceptions, messaging
 from rest_framework.test import APITestCase
@@ -67,6 +70,44 @@ class ReminderFixtureMixin:
         }
         values.update(kwargs)
         return CustomerEvent.objects.create(**values)
+
+
+class ReminderSchedulingTests(ReminderFixtureMixin, TestCase):
+    def setUp(self):
+        self.create_fixture()
+        self.today = date(2026, 9, 10)
+
+    @override_settings(TIME_ZONE="Asia/Damascus")
+    def test_generation_uses_damascus_local_date(self):
+        gift = self.gift(date(2026, 9, 15))
+        with patch(
+            "crm.services.timezone.now",
+            return_value=datetime(2026, 9, 14, 21, 30, tzinfo=dt_timezone.utc),
+        ):
+            self.assertEqual(generate_due_notifications(), 2)
+        self.assertTrue(Notification.objects.filter(event_date=gift.gift_date).exists())
+
+    def test_repeated_same_day_run_is_idempotent(self):
+        self.gift(date(2026, 9, 15))
+        with patch("crm.services.timezone.localdate", return_value=date(2026, 9, 8)):
+            self.assertEqual(generate_due_notifications(), 2)
+            self.assertEqual(generate_due_notifications(), 0)
+        self.assertEqual(Notification.objects.count(), 2)
+
+    def test_cancelled_gift_is_excluded_from_overdue_reminders(self):
+        self.gift(self.today - timedelta(days=1), cancelled=True)
+        self.assertEqual(generate_due_notifications(today=self.today), 0)
+        self.assertFalse(Notification.objects.exists())
+
+    def test_management_command_runs_generation_workflow(self):
+        with patch(
+            "crm.management.commands.generate_due_notifications.generate_due_notifications",
+            return_value=3,
+        ) as generate:
+            out = io.StringIO()
+            call_command("generate_due_notifications", stdout=out)
+        generate.assert_called_once_with()
+        self.assertIn("Created: 3", out.getvalue())
 
 
 class MultiStageReminderTests(ReminderFixtureMixin, TestCase):
@@ -368,6 +409,51 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
             )
             send_notification_push(notification.id)
         initialize.assert_not_called()
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_old_unregistered_send_preserves_refreshed_device(self):
+        notification = self._notification()
+        payload = {
+            "firebase_installation_id": "refresh-fid",
+            "fcm_registration_token": "refresh-token",
+            "platform": "android",
+        }
+        device = register_push_device(user=self.rep_user, validated_data=payload)
+
+        def refresh_before_old_send_fails(*args, **kwargs):
+            # Deterministically interleave registration after the send snapshot.
+            register_push_device(user=self.rep_user, validated_data=payload)
+            raise messaging.UnregisteredError("unregistered")
+
+        with patch("crm.push_notifications._firebase_app"), patch(
+            "firebase_admin.messaging.send", side_effect=refresh_before_old_send_fails
+        ) as send:
+            send_notification_push(notification.id)
+        send.assert_called_once()
+        previous_seen = device.last_seen_at
+        device.refresh_from_db()
+        self.assertGreater(device.last_seen_at, previous_seen)
+        self.assertTrue(device.is_active)
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_failure_logs_class_and_code_without_provider_message(self):
+        register_push_device(user=self.rep_user, validated_data={
+            "firebase_installation_id": "private-fid",
+            "fcm_registration_token": "private-token",
+            "platform": "android",
+        })
+        error = messaging.UnregisteredError(
+            "private-fid private-token credentials private-key Body"
+        )
+        with patch("crm.push_notifications._firebase_app"), patch(
+            "firebase_admin.messaging.send", side_effect=error
+        ), self.assertLogs("crm.push_notifications", level="WARNING") as logs:
+            send_notification_push(self._notification().id)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("code=NOT_FOUND exception=UnregisteredError message=[REDACTED]", logs.output[0])
+        self.assertNotIn(str(error), logs.output[0])
+        for private_value in ("private-fid", "private-token", "credentials", "private-key", "Body"):
+            self.assertNotIn(private_value, logs.output[0])
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
     def test_invalid_device_deactivates_but_transient_failure_does_not(self):
