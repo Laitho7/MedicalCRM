@@ -9,6 +9,7 @@ from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.urls import reverse
 from firebase_admin import exceptions as firebase_exceptions, messaging
 from rest_framework.test import APITestCase
@@ -108,6 +109,36 @@ class ReminderSchedulingTests(ReminderFixtureMixin, TestCase):
             call_command("generate_due_notifications", stdout=out)
         generate.assert_called_once_with()
         self.assertIn("Created: 3", out.getvalue())
+
+    def test_targeted_command_processes_only_selected_gift(self):
+        selected = self.gift(date(2026, 9, 15))
+        unrelated = self.gift(date(2026, 9, 1))
+        with patch(
+            "crm.management.commands.generate_due_notifications.timezone.localdate",
+            return_value=date(2026, 9, 15),
+        ), patch(
+            "crm.services.timezone.localdate",
+            return_value=date(2026, 9, 15),
+        ):
+            call_command("generate_due_notifications", gift_id=selected.pk)
+        self.assertEqual(
+            Notification.objects.filter(source_key__contains=f"gift:{selected.pk}:").count(),
+            2,
+        )
+        self.assertFalse(
+            Notification.objects.filter(source_key__contains=f"gift:{unrelated.pk}:").exists()
+        )
+
+    def test_targeted_command_rejects_missing_or_ineligible_gift(self):
+        with self.assertRaises(CommandError):
+            call_command("generate_due_notifications", gift_id=999999)
+        delivered = self.gift(date(2026, 9, 15), delivered=True)
+        with patch(
+            "crm.management.commands.generate_due_notifications.timezone.localdate",
+            return_value=date(2026, 9, 15),
+        ), self.assertRaises(CommandError):
+            call_command("generate_due_notifications", gift_id=delivered.pk)
+        self.assertFalse(Notification.objects.exists())
 
 
 class MultiStageReminderTests(ReminderFixtureMixin, TestCase):

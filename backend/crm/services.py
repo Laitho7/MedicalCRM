@@ -153,7 +153,7 @@ def _event_timing(offset):
     return f"is in {offset} days"
 
 
-def generate_due_notifications(today=None):
+def generate_due_notifications(today=None, gift_id=None):
     today = today or timezone.localdate()
     created_count = 0
 
@@ -169,6 +169,8 @@ def generate_due_notifications(today=None):
         "representative__manager",
         "representative__manager__user",
     )
+    if gift_id is not None:
+        due_gifts = due_gifts.filter(pk=gift_id)
 
     for gift in due_gifts:
         representative = gift.representative
@@ -221,6 +223,9 @@ def generate_due_notifications(today=None):
             event_date=event_date,
             source_key=source_key,
         )
+
+    if gift_id is not None:
+        return created_count
 
     events = CustomerEvent.objects.select_related(
         "doctor",
