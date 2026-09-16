@@ -78,6 +78,43 @@ class _LatestGiftsCardState extends State<LatestGiftsCard> {
     }
   }
 
+  Future<void> _cancelGift(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Move gift to Recycle Bin?'),
+        content: const Text(
+          'This gift will be cancelled and moved to the Recycle Bin. It will not be permanently deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Move to Recycle Bin'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _deliveringIds.add(id));
+    try {
+      final response = await widget.client.delete('/gifts/$id/');
+      if (response.statusCode != 204) throw const _GiftLoadException();
+      if (mounted) widget.onChanged();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not move the gift to the Recycle Bin.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _deliveringIds.remove(id));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
@@ -115,6 +152,9 @@ class _LatestGiftsCardState extends State<LatestGiftsCard> {
                       onMarkDelivered: gift.id == null
                           ? null
                           : () => _markDelivered(gift.id!),
+                      onCancel: gift.id == null || gift.delivered || gift.cancelled
+                          ? null
+                          : () => _cancelGift(gift.id!),
                     ),
                   Align(
                     alignment: Alignment.centerLeft,
@@ -634,10 +674,14 @@ class GiftOccurrenceTile extends StatelessWidget {
           ),
         ],
         if (!gift.delivered && !gift.cancelled && onCancel != null)
-          OutlinedButton.icon(
-            onPressed: delivering ? null : onCancel,
-            icon: const Icon(Icons.delete_outline),
-            label: const Text('Cancel Gift'),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton.icon(
+              onPressed: delivering ? null : onCancel,
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Cancel Gift'),
+            ),
           ),
         const Divider(),
       ],

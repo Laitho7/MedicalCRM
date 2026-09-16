@@ -193,6 +193,37 @@ void main() {
       expect(find.text('View all gifts (2)'), findsOneWidget);
     });
 
+    testWidgets('latest gift card shows cancel only for pending gifts', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LatestGiftsCard(
+              gifts: Future.value([
+                GiftOccurrence.fromJson(_gift(1, '2026-09-01', 'pending')),
+                GiftOccurrence.fromJson(
+                  _gift(2, '2026-09-01', 'delivered', delivered: true),
+                ),
+                GiftOccurrence.fromJson(
+                  _gift(3, '2026-09-01', 'cancelled', cancelled: true),
+                ),
+              ]),
+              target: const GiftHistoryTarget.doctor(
+                id: 1,
+                customerName: 'Doctor',
+              ),
+              client: _clientFor(const []),
+              onChanged: () {},
+              onViewAll: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Cancel Gift'), findsOneWidget);
+    });
+
     test('same-date sorting falls back to descending ID', () {
       final gifts = [
         GiftOccurrence.fromJson({
