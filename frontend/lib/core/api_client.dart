@@ -109,7 +109,6 @@ class ApiClient {
       final response = await request().timeout(requestTimeout);
       if (response.statusCode == 401 &&
           wasAuthenticated &&
-          requestToken != null &&
           requestGeneration != null &&
           _token == requestToken &&
           _tokenGeneration == requestGeneration &&
