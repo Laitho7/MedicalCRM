@@ -6,6 +6,7 @@ from django.conf import settings
 from .models import Notification, PushDevice
 
 logger = logging.getLogger(__name__)
+ANDROID_NOTIFICATION_CHANNEL_ID = "gift_reminders"
 
 
 def _log_firebase_failure(error):
@@ -75,18 +76,25 @@ def send_notification_push(notification_id):
             data["event_date"] = notification.event_date.isoformat()
         for device in devices:
             try:
-                # firebase-admin 7.5.0 supports FID; one destination per message.
-                messaging.send(
+                # FCM delivery requires the registration token. The Firebase
+                # Installations ID is only used to identify the device row.
+                message_id = messaging.send(
                     messaging.Message(
                         notification=messaging.Notification(
                             title=notification.title,
                             body=notification.message,
                         ),
+                        android=messaging.AndroidConfig(
+                            notification=messaging.AndroidNotification(
+                                channel_id=ANDROID_NOTIFICATION_CHANNEL_ID,
+                            )
+                        ),
                         data=data,
-                        fid=device.firebase_installation_id,
+                        token=device.fcm_registration_token,
                     ),
                     app=app,
                 )
+                logger.info("Firebase push accepted message_id=%s", message_id)
             except messaging.UnregisteredError as error:
                 _log_firebase_failure(error)
                 # An older send must not invalidate a refreshed registration.

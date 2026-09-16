@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:firebase_app_installations/firebase_app_installations.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../../core/api_client.dart';
 
@@ -11,6 +13,7 @@ const bool firebasePushEnabled = bool.fromEnvironment(
   'ENABLE_FIREBASE_PUSH',
   defaultValue: false,
 );
+const String giftRemindersChannelId = 'gift_reminders';
 
 typedef PushMessageCallback = void Function(Map<String, dynamic> data);
 
@@ -54,7 +57,13 @@ class FirebasePushProvider implements PushProvider {
 
   @override
   Stream<Map<String, dynamic>> get foregroundMessages =>
-      FirebaseMessaging.onMessage.map((message) => message.data);
+      FirebaseMessaging.onMessage.map((message) => {
+        ...message.data,
+        if (message.notification?.title != null)
+          '_notification_title': message.notification!.title!,
+        if (message.notification?.body != null)
+          '_notification_body': message.notification!.body!,
+      });
 
   @override
   Stream<Map<String, dynamic>> get openedMessages =>
@@ -93,6 +102,8 @@ class PushNotificationService {
   final PushMessageCallback? onForegroundMessage;
   final PushMessageCallback? onNotificationOpened;
   final VoidCallback? onSessionEnded;
+  final FlutterLocalNotificationsPlugin _localNotifications =
+      FlutterLocalNotificationsPlugin();
 
   Future<void>? _initialization;
   StreamSubscription<Map<String, dynamic>>? _openedSubscription;
@@ -104,6 +115,26 @@ class PushNotificationService {
   Future<void> _initialize() async {
     try {
       await (_initialization ??= provider.initialize());
+      if (platformSupported &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+        await _localNotifications.initialize(
+          const InitializationSettings(android: android),
+        );
+        await _localNotifications
+            .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin>()
+            ?.createNotificationChannel(
+              const AndroidNotificationChannel(
+                giftRemindersChannelId,
+                'Gift reminders',
+                description: 'Gift reminder notifications',
+                importance: Importance.defaultImportance,
+              ),
+            );
+      }
       _initialized = true;
     } catch (_) {
       _initialization = null;
@@ -231,8 +262,35 @@ class PushNotificationService {
     );
     _subscriptions.add(
       provider.foregroundMessages.listen((data) {
-        if (_isCurrent(generation)) onForegroundMessage?.call(data);
+        if (_isCurrent(generation)) {
+          onForegroundMessage?.call(data);
+          unawaited(_showForegroundNotification(data));
+        }
       }, onError: (_) {}),
+    );
+  }
+
+  Future<void> _showForegroundNotification(Map<String, dynamic> data) async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final title = data['_notification_title']?.toString();
+    final body = data['_notification_body']?.toString();
+    if (title == null || body == null) return;
+    await _localNotifications.show(
+      data['notification_id']?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
+      title,
+      body,
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          giftRemindersChannelId,
+          'Gift reminders',
+          channelDescription: 'Gift reminder notifications',
+          importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority,
+        ),
+      ),
+      payload: data['notification_id']?.toString(),
     );
   }
 

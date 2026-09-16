@@ -1,0 +1,4 @@
+<resources>
+    <string name="gift_reminders_channel_id">gift_reminders</string>
+    <string name="gift_reminders_channel_name">Gift reminders</string>
+</resources>

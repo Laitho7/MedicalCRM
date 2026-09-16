@@ -405,7 +405,7 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         )
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
-    def test_delivery_uses_fid_once_with_safe_payload(self):
+    def test_delivery_uses_fcm_token_once_with_safe_payload(self):
         PushDevice.objects.create(
             user=self.rep_user,
             firebase_installation_id="delivery-fid",
@@ -417,11 +417,12 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         with patch("crm.push_notifications._firebase_app"), patch(
             "firebase_admin.messaging.send"
         ) as send:
+            send.return_value = "firebase-message-id"
             send_notification_push(notification.id)
         send.assert_called_once()
         message = send.call_args.args[0]
-        self.assertEqual(message.fid, "delivery-fid")
-        self.assertIsNone(message.token)
+        self.assertEqual(message.token, "stored-token")
+        self.assertIsNone(message.fid)
         self.assertEqual(message.data["notification_id"], str(notification.id))
         self.assertEqual(message.data["event_date"], "2026-09-07")
 
