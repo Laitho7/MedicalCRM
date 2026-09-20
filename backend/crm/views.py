@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.contrib.auth import authenticate
+from django.db import transaction
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -9,6 +10,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
+from rest_framework.exceptions import APIException
 from rest_framework.views import APIView
 
 from .models import (
@@ -38,6 +40,15 @@ from .permissions import (
     get_user_role,
     scope_notification_queryset,
 )
+
+
+class StaffDeletionConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = (
+        "This staff account has related business history and cannot be deleted. "
+        "Disable the account instead."
+    )
+    default_code = "staff_deletion_conflict"
 from .serializers import (
     AreaSerializer,
     CustomerEventSerializer,
@@ -321,9 +332,21 @@ class RepresentativeDetailView(
         return queryset.none()
 
     def perform_destroy(self, instance):
-        user = instance.user
-        instance.delete()
-        user.delete()
+        if (
+            instance.doctors.exists()
+            or instance.pharmacies.exists()
+            or instance.visit_reports.exists()
+            or instance.gifts.exists()
+            or instance.customer_events.exists()
+            or instance.leaves.exists()
+            or instance.notifications.exists()
+        ):
+            raise StaffDeletionConflict()
+
+        with transaction.atomic():
+            user = instance.user
+            instance.delete()
+            user.delete()
 
 
 class AreaListCreateView(generics.ListCreateAPIView):
@@ -400,9 +423,17 @@ class ManagerDetailView(generics.RetrieveUpdateDestroyAPIView):
         return Manager.objects.select_related("user")
 
     def perform_destroy(self, instance):
-        user = instance.user
-        instance.delete()
-        user.delete()
+        if instance.representatives.exists() or instance.notifications.exists():
+            raise StaffDeletionConflict(
+                "This manager has assigned representatives or related notification "
+                "history and cannot be deleted. Reassign representatives if needed, "
+                "then disable the account instead."
+            )
+
+        with transaction.atomic():
+            user = instance.user
+            instance.delete()
+            user.delete()
 
 class DoctorListCreateView(generics.ListCreateAPIView):
     serializer_class = DoctorSerializer

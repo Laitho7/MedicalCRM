@@ -5689,7 +5689,8 @@ class _ManagerAccountDetailsPageState extends State<ManagerAccountDetailsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Reassign or unassign this manager’s representatives before deleting the account.',
+            'This manager has assigned representatives. Reassign or unassign '
+            'them, then disable the account instead of deleting it.',
           ),
         ),
       );
@@ -7106,7 +7107,7 @@ class _AdminRepresentativeFormPageState
                         ? selectedManagerId
                         : null,
                     decoration: const InputDecoration(
-                      labelText: 'Manager',
+                      labelText: 'Manager (optional)',
                       prefixIcon: Icon(Icons.supervisor_account_outlined),
                       border: OutlineInputBorder(),
                     ),
@@ -7127,8 +7128,7 @@ class _AdminRepresentativeFormPageState
                         )
                         .toList(),
                     onChanged: (value) => selectedManagerId = value,
-                    validator: (value) =>
-                        value == null ? 'Manager is required' : null,
+                    validator: (_) => null,
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<int>(

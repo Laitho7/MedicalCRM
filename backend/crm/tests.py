@@ -213,6 +213,184 @@ class RolePermissionTests(CRMAPITestCase):
                 self.client.get(reverse(route, args=[object_id])).status_code,
                 status.HTTP_404_NOT_FOUND,
             )
+
+
+class StaffLifecycleTests(CRMAPITestCase):
+    def test_disabling_staff_preserves_business_history(self):
+        gift = Gift.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            gift_type="Sample",
+            gift_date=date.today(),
+        )
+        visit = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=date.today(),
+            report="Historical visit",
+        )
+        event = CustomerEvent.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            event_type=CustomerEvent.EVENT_BIRTHDAY,
+            title="Historical event",
+            event_date=date.today(),
+        )
+        leave = RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=date.today(),
+            end_date=date.today(),
+            reason="Historical leave",
+        )
+        rep_notification = Notification.objects.create(
+            representative=self.rep,
+            title="Historical representative notification",
+            message="Keep me",
+        )
+        manager_notification = Notification.objects.create(
+            manager=self.manager,
+            title="Historical manager notification",
+            message="Keep me",
+        )
+
+        self.authenticate(self.general_user)
+        rep_response = self.client.patch(
+            reverse("representative-detail", args=[self.rep.id]),
+            {"is_active": False},
+        )
+        manager_response = self.client.patch(
+            reverse("manager-detail", args=[self.manager.id]),
+            {"is_active": False},
+        )
+
+        self.assertEqual(rep_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(manager_response.status_code, status.HTTP_200_OK)
+        self.rep.refresh_from_db()
+        self.manager.refresh_from_db()
+        self.rep_user.refresh_from_db()
+        self.manager_user.refresh_from_db()
+        self.assertFalse(self.rep.is_active)
+        self.assertFalse(self.manager.is_active)
+        self.assertFalse(self.rep_user.is_active)
+        self.assertFalse(self.manager_user.is_active)
+        self.assertEqual(self.rep.manager_id, self.manager.id)
+        self.assertTrue(Gift.objects.filter(pk=gift.pk).exists())
+        self.assertTrue(VisitReport.objects.filter(pk=visit.pk).exists())
+        self.assertTrue(CustomerEvent.objects.filter(pk=event.pk).exists())
+        self.assertTrue(RepresentativeLeave.objects.filter(pk=leave.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=rep_notification.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=manager_notification.pk).exists())
+        self.assertTrue(Doctor.objects.filter(pk=self.doctor.pk).exists())
+        self.assertTrue(Pharmacy.objects.filter(pk=self.pharmacy.pk).exists())
+
+    def test_deleting_representative_with_history_returns_conflict_and_preserves_data(self):
+        gift = Gift.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            gift_type="Sample",
+            gift_date=date.today(),
+        )
+        leave = RepresentativeLeave.objects.create(
+            representative=self.rep,
+            start_date=date.today(),
+            end_date=date.today(),
+        )
+        notification = Notification.objects.create(
+            representative=self.rep,
+            title="Keep me",
+            message="Historical notification",
+        )
+
+        self.authenticate(self.general_user)
+        response = self.client.delete(
+            reverse("representative-detail", args=[self.rep.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("Disable", response.data["detail"])
+        self.assertTrue(User.objects.filter(pk=self.rep_user.pk).exists())
+        self.assertTrue(Representative.objects.filter(pk=self.rep.pk).exists())
+        self.assertTrue(Doctor.objects.filter(pk=self.doctor.pk).exists())
+        self.assertTrue(Pharmacy.objects.filter(pk=self.pharmacy.pk).exists())
+        self.assertTrue(Gift.objects.filter(pk=gift.pk).exists())
+        self.assertTrue(RepresentativeLeave.objects.filter(pk=leave.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=notification.pk).exists())
+
+    def test_deleting_manager_with_assignments_returns_conflict_and_preserves_data(self):
+        self.authenticate(self.general_user)
+        response = self.client.delete(
+            reverse("manager-detail", args=[self.manager.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("disable", response.data["detail"].lower())
+        self.assertTrue(User.objects.filter(pk=self.manager_user.pk).exists())
+        self.assertTrue(Manager.objects.filter(pk=self.manager.pk).exists())
+        self.assertEqual(
+            Representative.objects.get(pk=self.rep.pk).manager_id,
+            self.manager.id,
+        )
+
+    def test_unused_staff_accounts_can_be_deleted(self):
+        manager_user = User.objects.create_user("unused-manager", password=self.password)
+        manager = Manager.objects.create(user=manager_user)
+        rep_user = User.objects.create_user("unused-rep", password=self.password)
+        rep = Representative.objects.create(user=rep_user)
+
+        self.authenticate(self.general_user)
+        manager_response = self.client.delete(
+            reverse("manager-detail", args=[manager.id])
+        )
+        rep_response = self.client.delete(
+            reverse("representative-detail", args=[rep.id])
+        )
+
+        self.assertEqual(manager_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(rep_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(User.objects.filter(pk=manager_user.pk).exists())
+        self.assertFalse(Manager.objects.filter(pk=manager.pk).exists())
+        self.assertFalse(User.objects.filter(pk=rep_user.pk).exists())
+        self.assertFalse(Representative.objects.filter(pk=rep.pk).exists())
+
+    def test_unassigned_representative_can_be_created_and_edited(self):
+        self.authenticate(self.general_user)
+        created = self.client.post(
+            reverse("representative-list-create"),
+            {
+                "username": "unassigned-rep",
+                "password": self.password,
+                "area": self.area.id,
+                "manager": None,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        representative_id = created.data["id"]
+        self.assertIsNone(created.data["manager"])
+
+        updated = self.client.patch(
+            reverse("representative-detail", args=[representative_id]),
+            {"manager": None},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, status.HTTP_200_OK)
+        self.assertIsNone(updated.data["manager"])
+
+    def test_manager_cannot_access_another_managers_representative_mutations(self):
+        self.authenticate(self.manager_user)
+        update = self.client.patch(
+            reverse("representative-detail", args=[self.other_rep.id]),
+            {"phone": "blocked"},
+        )
+        delete = self.client.delete(
+            reverse("representative-detail", args=[self.other_rep.id])
+        )
+        self.assertEqual(update.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(delete.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class RolePermissionCustomerTests(CRMAPITestCase):
+
     def test_manager_customer_update_allowed_but_create_delete_forbidden(self):
         self.authenticate(self.manager_user)
 
