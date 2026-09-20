@@ -5008,45 +5008,47 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 16),
-                  GridView.count(
-                    crossAxisCount: 2,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                    childAspectRatio: 1.35,
-                    children: [
-                      AdminStatisticCard(
-                        title: 'Representatives',
-                        value: '${_count('representatives_count')}',
-                        icon: Icons.badge_outlined,
-                      ),
-                      AdminStatisticCard(
-                        title: 'Doctors',
-                        value: '${_count('doctors_count')}',
-                        icon: Icons.medical_services_outlined,
-                      ),
-                      AdminStatisticCard(
-                        title: 'Pharmacies',
-                        value: '${_count('pharmacies_count')}',
-                        icon: Icons.local_pharmacy_outlined,
-                      ),
-                      AdminStatisticCard(
-                        title: 'Reports This Month',
-                        value: '${_count('monthly_reports_count')}',
-                        icon: Icons.description_outlined,
-                      ),
-                      AdminStatisticCard(
-                        title: 'Due Recurring Gifts',
-                        value: '${_count('due_recurring_gifts_count')}',
-                        icon: Icons.card_giftcard,
-                      ),
-                      AdminStatisticCard(
-                        title: 'Active / Upcoming Leaves',
-                        value: '${_count('active_or_upcoming_leaves_count')}',
-                        icon: Icons.beach_access_outlined,
-                      ),
-                    ],
+                  LayoutBuilder(
+                    builder: (context, constraints) => GridView.count(
+                      crossAxisCount: 2,
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                      childAspectRatio: constraints.maxWidth < 500 ? 1.1 : 1.35,
+                      children: [
+                        AdminStatisticCard(
+                          title: 'Representatives',
+                          value: '${_count('representatives_count')}',
+                          icon: Icons.badge_outlined,
+                        ),
+                        AdminStatisticCard(
+                          title: 'Doctors',
+                          value: '${_count('doctors_count')}',
+                          icon: Icons.medical_services_outlined,
+                        ),
+                        AdminStatisticCard(
+                          title: 'Pharmacies',
+                          value: '${_count('pharmacies_count')}',
+                          icon: Icons.local_pharmacy_outlined,
+                        ),
+                        AdminStatisticCard(
+                          title: 'Reports This Month',
+                          value: '${_count('monthly_reports_count')}',
+                          icon: Icons.description_outlined,
+                        ),
+                        AdminStatisticCard(
+                          title: 'Due Recurring Gifts',
+                          value: '${_count('due_recurring_gifts_count')}',
+                          icon: Icons.card_giftcard,
+                        ),
+                        AdminStatisticCard(
+                          title: 'Active / Upcoming Leaves',
+                          value: '${_count('active_or_upcoming_leaves_count')}',
+                          icon: Icons.beach_access_outlined,
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 24),
                   const Text(
@@ -6219,10 +6221,13 @@ class AdminStatisticCard extends StatelessWidget {
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13),
+            Flexible(
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                softWrap: true,
+                style: const TextStyle(fontSize: 13),
+              ),
             ),
           ],
         ),
