@@ -1,85 +1,17 @@
 import 'dart:async';
-import 'dart:io';
-
-import 'package:firebase_app_installations/firebase_app_installations.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../../core/api_client.dart';
+import 'firebase_push_provider_native.dart'
+    if (dart.library.html) 'firebase_push_provider_web.dart';
+import 'push_provider.dart';
+
+export 'push_provider.dart';
 
 const bool firebasePushEnabled = bool.fromEnvironment(
   'ENABLE_FIREBASE_PUSH',
   defaultValue: false,
 );
-const String giftRemindersChannelId = 'gift_reminders';
-
-typedef PushMessageCallback = void Function(Map<String, dynamic> data);
-
-abstract class PushProvider {
-  Future<void> initialize();
-  Future<bool> requestPermission();
-  Future<String> getInstallationId();
-  Future<String?> getRegistrationToken();
-  Future<Map<String, dynamic>?> getInitialMessage();
-  Stream<String> get installationIdChanges;
-  Stream<String> get registrationTokenChanges;
-  Stream<Map<String, dynamic>> get foregroundMessages;
-  Stream<Map<String, dynamic>> get openedMessages;
-}
-
-class FirebasePushProvider implements PushProvider {
-  @override
-  Future<void> initialize() => Firebase.initializeApp();
-
-  @override
-  Future<bool> requestPermission() async {
-    final settings = await FirebaseMessaging.instance.requestPermission();
-    return settings.authorizationStatus == AuthorizationStatus.authorized ||
-        settings.authorizationStatus == AuthorizationStatus.provisional;
-  }
-
-  @override
-  Future<String> getInstallationId() => FirebaseInstallations.instance.getId();
-
-  @override
-  Future<String?> getRegistrationToken() =>
-      FirebaseMessaging.instance.getToken();
-
-  @override
-  Stream<String> get installationIdChanges =>
-      FirebaseInstallations.instance.onIdChange;
-
-  @override
-  Stream<String> get registrationTokenChanges =>
-      FirebaseMessaging.instance.onTokenRefresh;
-
-  @override
-  Stream<Map<String, dynamic>> get foregroundMessages =>
-      FirebaseMessaging.onMessage.map((message) => {
-        ...message.data,
-        if (message.notification?.title != null)
-          '_notification_title': message.notification!.title!,
-        if (message.notification?.body != null)
-          '_notification_body': message.notification!.body!,
-      });
-
-  @override
-  Stream<Map<String, dynamic>> get openedMessages =>
-      FirebaseMessaging.onMessageOpenedApp.map(_openedData);
-
-  static Map<String, dynamic> _openedData(RemoteMessage message) => {
-    ...message.data,
-    if (message.messageId != null) '_message_id': message.messageId,
-  };
-
-  @override
-  Future<Map<String, dynamic>?> getInitialMessage() async {
-    final message = await FirebaseMessaging.instance.getInitialMessage();
-    return message == null ? null : _openedData(message);
-  }
-}
 
 class PushNotificationService {
   PushNotificationService({
@@ -93,7 +25,7 @@ class PushNotificationService {
   }) : provider = provider ?? FirebasePushProvider(),
        platformSupported =
            platformSupported ??
-           (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+           (kIsWeb || defaultTargetPlatform == TargetPlatform.android);
 
   final ApiClient apiClient;
   final PushProvider provider;
@@ -102,8 +34,6 @@ class PushNotificationService {
   final PushMessageCallback? onForegroundMessage;
   final PushMessageCallback? onNotificationOpened;
   final VoidCallback? onSessionEnded;
-  final FlutterLocalNotificationsPlugin _localNotifications =
-      FlutterLocalNotificationsPlugin();
 
   Future<void>? _initialization;
   StreamSubscription<Map<String, dynamic>>? _openedSubscription;
@@ -115,26 +45,6 @@ class PushNotificationService {
   Future<void> _initialize() async {
     try {
       await (_initialization ??= provider.initialize());
-      if (platformSupported &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.android &&
-          !Platform.environment.containsKey('FLUTTER_TEST')) {
-        const android = AndroidInitializationSettings('@mipmap/ic_launcher');
-        await _localNotifications.initialize(
-          const InitializationSettings(android: android),
-        );
-        await _localNotifications
-            .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>()
-            ?.createNotificationChannel(
-              const AndroidNotificationChannel(
-                giftRemindersChannelId,
-                'Gift reminders',
-                description: 'Gift reminder notifications',
-                importance: Importance.defaultImportance,
-              ),
-            );
-      }
       _initialized = true;
     } catch (_) {
       _initialization = null;
@@ -264,33 +174,9 @@ class PushNotificationService {
       provider.foregroundMessages.listen((data) {
         if (_isCurrent(generation)) {
           onForegroundMessage?.call(data);
-          unawaited(_showForegroundNotification(data));
+          unawaited(provider.showForegroundNotification(data));
         }
       }, onError: (_) {}),
-    );
-  }
-
-  Future<void> _showForegroundNotification(Map<String, dynamic> data) async {
-    if (kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        Platform.environment.containsKey('FLUTTER_TEST')) return;
-    final title = data['_notification_title']?.toString();
-    final body = data['_notification_body']?.toString();
-    if (title == null || body == null) return;
-    await _localNotifications.show(
-      data['notification_id']?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
-      title,
-      body,
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
-          giftRemindersChannelId,
-          'Gift reminders',
-          channelDescription: 'Gift reminder notifications',
-          importance: Importance.defaultImportance,
-          priority: Priority.defaultPriority,
-        ),
-      ),
-      payload: data['notification_id']?.toString(),
     );
   }
 
@@ -333,7 +219,7 @@ class PushNotificationService {
         body: {
           'firebase_installation_id': installationId,
           'fcm_registration_token': registrationToken,
-          'platform': 'android',
+          'platform': provider.platform,
         },
       );
     } catch (_) {

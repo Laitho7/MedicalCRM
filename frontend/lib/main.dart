@@ -13,6 +13,7 @@ import 'features/push_notifications/push_notification_service.dart';
 import 'features/push_notifications/notification_tap_navigation.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 
@@ -143,6 +144,9 @@ final notificationTapNavigation = NotificationTapNavigation(
 
 PushNotificationService pushNotificationService = PushNotificationService(
   apiClient: apiClient,
+  onForegroundMessage: kIsWeb
+      ? notificationTapNavigation.notificationOpened
+      : null,
   onNotificationOpened: notificationTapNavigation.notificationOpened,
   onSessionEnded: notificationTapNavigation.clearSession,
 );

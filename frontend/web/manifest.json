@@ -1,7 +1,9 @@
 {
     "name": "PHI+ CRM",
     "short_name": "PHI+ CRM",
+    "id": "/",
     "start_url": ".",
+    "scope": "/",
     "display": "standalone",
     "background_color": "#A7A9AC",
     "theme_color": "#231F20",

@@ -1,0 +1,61 @@
+/*
+ * This file is a build template. Do not replace the placeholders in source
+ * control. tool/generate_web_push_worker.dart renders this into build/web
+ * from public Firebase web configuration supplied by the release environment.
+ */
+importScripts(
+  'https://www.gstatic.com/firebasejs/__FIREBASE_WEB_SDK_VERSION__/firebase-app-compat.js',
+);
+importScripts(
+  'https://www.gstatic.com/firebasejs/__FIREBASE_WEB_SDK_VERSION__/firebase-messaging-compat.js',
+);
+
+firebase.initializeApp({
+  apiKey: '__FIREBASE_WEB_API_KEY__',
+  authDomain: '__FIREBASE_WEB_AUTH_DOMAIN__',
+  projectId: '__FIREBASE_WEB_PROJECT_ID__',
+  storageBucket: '__FIREBASE_WEB_STORAGE_BUCKET__',
+  messagingSenderId: '__FIREBASE_WEB_MESSAGING_SENDER_ID__',
+  appId: '__FIREBASE_WEB_APP_ID__',
+  measurementId: '__FIREBASE_WEB_MEASUREMENT_ID__',
+});
+
+const messaging = firebase.messaging();
+
+messaging.onBackgroundMessage((payload) => {
+  const notification = payload.notification || {};
+  const data = payload.data || {};
+  const notificationId = data.notification_id || '';
+  self.registration.showNotification(notification.title || 'PHI+ CRM', {
+    body: notification.body || '',
+    icon: new URL('icons/Icon-192.png', self.registration.scope).href,
+    badge: new URL('icons/Icon-192.png', self.registration.scope).href,
+    tag: notificationId || undefined,
+    data: data,
+  });
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const target = new URL('./', self.registration.scope);
+  if (data.notification_id) {
+    target.searchParams.set('notification_id', data.notification_id);
+  }
+  if (data.notification_type) {
+    target.searchParams.set('notification_type', data.notification_type);
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(
+      (clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client && 'navigate' in client) {
+            return client.navigate(target.href).then(() => client.focus());
+          }
+        }
+        return self.clients.openWindow(target.href);
+      },
+    ),
+  );
+});

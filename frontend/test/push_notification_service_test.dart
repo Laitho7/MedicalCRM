@@ -8,6 +8,7 @@ import 'package:frontend/core/api_client.dart';
 import 'package:frontend/features/push_notifications/push_notification_service.dart';
 
 class FakePushProvider implements PushProvider {
+  String platformValue = 'android';
   bool permissionGranted = true;
   bool failInitialize = false;
   bool failTokenLookup = false;
@@ -18,6 +19,9 @@ class FakePushProvider implements PushProvider {
   String installationId = 'fid-one';
   String? token = 'token-one';
   Future<Map<String, dynamic>?>? initialMessage;
+
+  @override
+  String get platform => platformValue;
 
   @override
   Future<Map<String, dynamic>?> getInitialMessage() async =>
@@ -67,6 +71,9 @@ class FakePushProvider implements PushProvider {
 
   @override
   Stream<Map<String, dynamic>> get openedMessages => openedController.stream;
+
+  @override
+  Future<void> showForegroundNotification(Map<String, dynamic> data) async {}
 
   Future<void> close() async {
     await installationController.close();
@@ -259,6 +266,66 @@ void main() {
       await provider.close();
     },
   );
+
+  test(
+    'web provider lifecycle initializes and registers the web platform',
+    () async {
+      final requests = <http.Request>[];
+      final provider = FakePushProvider()..platformValue = 'web';
+      final client = ApiClient(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response('{"success":true}', 200);
+        }),
+      )..token = 'web-auth-token';
+      final service = PushNotificationService(
+        apiClient: client,
+        provider: provider,
+        enabled: true,
+        platformSupported: true,
+      );
+
+      await service.startAuthenticatedSession();
+      expect(provider.initializeCalls, 1);
+      expect(jsonDecode(requests.single.body), {
+        'firebase_installation_id': 'fid-one',
+        'fcm_registration_token': 'token-one',
+        'platform': 'web',
+      });
+
+      await service.endAuthenticatedSession();
+      expect(requests.last.url.path, '/api/push/devices/unregister/');
+      expect(jsonDecode(requests.last.body), {
+        'firebase_installation_id': 'fid-one',
+      });
+      await provider.close();
+    },
+  );
+
+  test('web token refresh re-registers the replacement token', () async {
+    final bodies = <Map<String, dynamic>>[];
+    final provider = FakePushProvider()..platformValue = 'web';
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((request) async {
+          bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response('{}', 200);
+        }),
+      ),
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+    );
+
+    await service.startAuthenticatedSession();
+    provider.tokenController.add('web-token-rotated');
+    await Future<void>.delayed(Duration.zero);
+
+    expect(bodies.last['platform'], 'web');
+    expect(bodies.last['fcm_registration_token'], 'web-token-rotated');
+    await service.dispose();
+    await provider.close();
+  });
 
   test(
     'permission denial and initialization failure do not register',
