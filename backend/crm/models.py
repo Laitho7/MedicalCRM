@@ -14,6 +14,8 @@ RATING_CHOICES = [
     ("C", "C"),
 ]
 
+CUSTOMER_PHONE_MAX_LENGTH = 50
+
 
 # =========================================================
 # Area
@@ -122,7 +124,7 @@ class Doctor(models.Model):
 
     name = models.CharField(max_length=150)
     specialty = models.CharField(max_length=150, blank=True, null=True)
-    phone = models.CharField(max_length=30, blank=True, null=True)
+    phone = models.CharField(max_length=CUSTOMER_PHONE_MAX_LENGTH, blank=True, null=True)
     address = models.TextField(blank=True, null=True)
 
     rating = models.CharField(
@@ -147,7 +149,7 @@ class Doctor(models.Model):
         null=True,
     )
 
-    is_supportive = models.BooleanField(default=False)
+    is_supportive = models.BooleanField(default=None, null=True)
 
     interested_in_social_media = models.BooleanField(default=False)
 
@@ -182,7 +184,7 @@ class Pharmacy(models.Model):
     )
 
     phone = models.CharField(
-        max_length=30,
+        max_length=CUSTOMER_PHONE_MAX_LENGTH,
         blank=True,
         null=True,
     )
@@ -202,7 +204,7 @@ class Pharmacy(models.Model):
     )
     address = models.TextField(blank=True, null=True)
 
-    is_supportive = models.BooleanField(default=False)
+    is_supportive = models.BooleanField(default=None, null=True)
 
     interested_in_social_media = models.BooleanField(default=False)
 

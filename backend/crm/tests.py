@@ -510,6 +510,31 @@ class CustomerValidationTests(CRMAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertIsNone(response.data["not_supportive_reason"])
 
+    def test_omitted_support_status_is_not_specified_for_both_customers(self):
+        self.authenticate(self.general_user)
+
+        doctor = self.client.post(
+            reverse("doctor-list-create"),
+            {
+                "name": "Unspecified Doctor",
+                "representative": self.rep.id,
+                "area": self.area.id,
+            },
+        )
+        pharmacy = self.client.post(
+            reverse("pharmacy-list-create"),
+            {
+                "name": "Unspecified Pharmacy",
+                "representative": self.rep.id,
+                "area": self.area.id,
+            },
+        )
+
+        self.assertEqual(doctor.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(pharmacy.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(doctor.data["is_supportive"])
+        self.assertIsNone(pharmacy.data["is_supportive"])
+
     def test_manager_cannot_create_customer_for_another_team(self):
         self.authenticate(self.manager_user)
         response = self.client.post(

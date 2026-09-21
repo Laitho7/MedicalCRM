@@ -78,6 +78,12 @@ def _boolean(value):
     raise ValueError("Enter true/false, yes/no, y/n, or 1/0.")
 
 
+def _support_status(value):
+    if value is None or _text(value) == "":
+        return None
+    return _boolean(value)
+
+
 def _error(sheet, row, column, message):
     return {"sheet": sheet, "row": row, "column": column, "message": str(message)}
 
@@ -279,11 +285,15 @@ class CustomerWorkbookImport:
         data["rating"] = data.get("rating") or "B"
         for field in ("is_supportive", "interested_in_social_media"):
             try:
-                data[field] = _boolean(raw.get(field))
+                data[field] = (
+                    _support_status(raw.get(field))
+                    if field == "is_supportive"
+                    else _boolean(raw.get(field))
+                )
             except ValueError as exc:
                 record["errors"].append(_error(sheet, row_number, field, exc))
-                data[field] = False
-        if data["is_supportive"]:
+                data[field] = None
+        if data["is_supportive"] is True:
             data["not_supportive_reason"] = None
 
         for field in config["required"]:

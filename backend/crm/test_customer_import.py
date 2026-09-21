@@ -13,7 +13,7 @@ from openpyxl import Workbook
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Area, Doctor, Manager, Pharmacy, Representative
+from .models import Area, Doctor, Manager, Pharmacy, Representative, CUSTOMER_PHONE_MAX_LENGTH
 from .customer_import import (
     CUSTOMER_IMPORT_ADVISORY_LOCK_KEY,
     acquire_customer_import_lock,
@@ -147,6 +147,75 @@ class CustomerImportTests(APITestCase):
         self.assertEqual(response.data["rows"]["doctors"][0]["source_row"], 2)
         self.assertEqual(response.data["rows"]["doctors"][0]["status"], "ready")
         self.assertEqual((Area.objects.count(), Pharmacy.objects.count(), Doctor.objects.count()), before)
+
+    def test_customer_phone_at_bound_is_preserved_and_over_bound_is_rejected(self):
+        phone = "9" * CUSTOMER_PHONE_MAX_LENGTH
+        pharmacy, doctor = self.valid_rows()
+        pharmacy[2] = phone
+        doctor[2] = phone
+        response = self.post("customer-import-preview", self.upload([pharmacy], [doctor]))
+        self.assertTrue(response.data["can_import"])
+        self.assertEqual(response.data["errors"], [])
+
+        pharmacy[0] = "Too Long Pharmacy"
+        pharmacy[2] = "9" * (CUSTOMER_PHONE_MAX_LENGTH + 1)
+        response = self.post("customer-import-preview", self.upload([pharmacy]))
+        self.assertFalse(response.data["can_import"])
+        self.assertTrue(any(error["column"] == "phone" for error in response.data["errors"]))
+
+    def test_customer_phone_is_preserved_exactly_on_commit(self):
+        phone = "+963 11 123456 ext. 123456789012345678901234"
+        self.assertLessEqual(len(phone), CUSTOMER_PHONE_MAX_LENGTH)
+        pharmacy, _ = self.valid_rows()
+        pharmacy[0] = "Exact Phone Pharmacy"
+        pharmacy[2] = phone
+        response = self.post("customer-import-commit", self.upload([pharmacy]))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Pharmacy.objects.get(name=pharmacy[0]).phone, phone)
+
+    def test_omitted_support_columns_preview_as_not_specified(self):
+        pharmacy = ["Unspecified Pharmacy", "Pat", "123", "A", "New Area", "Street", "repone"]
+        doctor = ["Unspecified Doctor", "Cardiology", "456", "B", "New Area", "Clinic", "REPONE", None, None]
+        pharmacy_headers = ["name", "pharmacist_name", "phone", "rating", "area", "address", "representative_username"]
+        doctor_headers = ["name", "specialty", "phone", "rating", "area", "address", "representative_username", "nearest_pharmacy_name", "nearest_pharmacy_area"]
+        before = (Area.objects.count(), Pharmacy.objects.count(), Doctor.objects.count())
+
+        response = self.post(
+            "customer-import-preview",
+            self.upload(
+                [pharmacy],
+                [doctor],
+                pharmacy_headers=pharmacy_headers,
+                doctor_headers=doctor_headers,
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["can_import"])
+        self.assertEqual(response.data["summary"]["pharmacies"]["ready"], 1)
+        self.assertEqual(response.data["summary"]["doctors"]["ready"], 1)
+        self.assertEqual(response.data["errors"], [])
+        self.assertEqual((Area.objects.count(), Pharmacy.objects.count(), Doctor.objects.count()), before)
+
+    def test_omitted_support_columns_commit_as_null(self):
+        pharmacy = ["Unspecified Pharmacy", "Pat", "123", "A", "New Area", "Street", "repone"]
+        doctor = ["Unspecified Doctor", "Cardiology", "456", "B", "New Area", "Clinic", "REPONE", "Unspecified Pharmacy", "New Area"]
+        pharmacy_headers = ["name", "pharmacist_name", "phone", "rating", "area", "address", "representative_username"]
+        doctor_headers = ["name", "specialty", "phone", "rating", "area", "address", "representative_username", "nearest_pharmacy_name", "nearest_pharmacy_area"]
+
+        response = self.post(
+            "customer-import-commit",
+            self.upload(
+                [pharmacy],
+                [doctor],
+                pharmacy_headers=pharmacy_headers,
+                doctor_headers=doctor_headers,
+            ),
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(Pharmacy.objects.get(name="Unspecified Pharmacy").is_supportive)
+        self.assertIsNone(Doctor.objects.get(name="Unspecified Doctor").is_supportive)
 
     def test_valid_commit_creates_area_pharmacy_then_linked_doctor(self):
         pharmacy, doctor = self.valid_rows()

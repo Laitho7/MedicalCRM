@@ -7,6 +7,7 @@ from rest_framework import serializers
 
 from .models import (
     Area,
+    CUSTOMER_PHONE_MAX_LENGTH,
     CustomerEvent,
     Doctor,
     Gift,
@@ -445,6 +446,12 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         return instance
 
 class DoctorSerializer(serializers.ModelSerializer):
+    phone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=CUSTOMER_PHONE_MAX_LENGTH,
+    )
     nearest_pharmacy_name = serializers.CharField(source="nearest_pharmacy.name", read_only=True)
     representative_name = serializers.SerializerMethodField()
 
@@ -513,7 +520,7 @@ class DoctorSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
         is_supportive = attrs.get(
             "is_supportive",
-            getattr(self.instance, "is_supportive", False),
+            getattr(self.instance, "is_supportive", None),
         )
 
         reason = attrs.get(
@@ -521,7 +528,7 @@ class DoctorSerializer(serializers.ModelSerializer):
             getattr(self.instance, "not_supportive_reason", None),
         )
 
-        if not is_supportive and not reason:
+        if is_supportive is False and not reason:
             raise serializers.ValidationError(
                 {
                     "not_supportive_reason": (
@@ -531,12 +538,18 @@ class DoctorSerializer(serializers.ModelSerializer):
                 }
             )
 
-        if is_supportive:
+        if is_supportive is True:
             attrs["not_supportive_reason"] = None
 
         return attrs    
 
 class PharmacySerializer(serializers.ModelSerializer):
+    phone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=CUSTOMER_PHONE_MAX_LENGTH,
+    )
     representative_name = serializers.SerializerMethodField()
 
     area_name = serializers.CharField(
@@ -602,7 +615,7 @@ class PharmacySerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
         is_supportive = attrs.get(
             "is_supportive",
-            getattr(self.instance, "is_supportive", False),
+            getattr(self.instance, "is_supportive", None),
         )
 
         reason = attrs.get(
@@ -610,7 +623,7 @@ class PharmacySerializer(serializers.ModelSerializer):
             getattr(self.instance, "not_supportive_reason", None),
         )
 
-        if not is_supportive and not reason:
+        if is_supportive is False and not reason:
             raise serializers.ValidationError(
                 {
                     "not_supportive_reason": (
@@ -620,7 +633,7 @@ class PharmacySerializer(serializers.ModelSerializer):
                 }
             )
 
-        if is_supportive:
+        if is_supportive is True:
             attrs["not_supportive_reason"] = None
 
         return attrs    
