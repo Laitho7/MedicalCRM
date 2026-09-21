@@ -18,9 +18,6 @@ void main() {
         if (request.method == 'GET' && request.url.path.endsWith('/managers/')) {
           return http.Response('[]', 200);
         }
-        if (request.method == 'GET' && request.url.path.endsWith('/areas/')) {
-          return http.Response('[{"id": 1, "name": "Aleppo"}]', 200);
-        }
         if (request.method == 'POST' &&
             request.url.path.endsWith('/representatives/')) {
           submitted = jsonDecode(request.body) as Map<String, dynamic>;
@@ -46,16 +43,14 @@ void main() {
     await tester.enterText(fields.at(2), 'unassigned-rep');
     await tester.enterText(fields.at(3), 'safe-password');
     await tester.enterText(fields.at(5), '0500000000');
-    await tester.tapAt(const Offset(400, 580));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Aleppo').last);
-    await tester.pumpAndSettle();
+    await tester.enterText(fields.at(6), '  Kafr Sousa  ');
     await tester.drag(find.byType(ListView), const Offset(0, -400));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save Representative'));
     await tester.pumpAndSettle();
 
     expect(submitted?['manager'], isNull);
+    expect(submitted?['area_name'], 'Kafr Sousa');
     expect(find.byType(AddAdminRepresentativePage), findsNothing);
   });
 

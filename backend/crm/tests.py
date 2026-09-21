@@ -215,6 +215,52 @@ class RolePermissionTests(CRMAPITestCase):
             )
 
 
+class RepresentativeAreaTests(CRMAPITestCase):
+    def test_representative_area_name_is_trimmed_and_reused_case_insensitively(self):
+        self.authenticate(self.general_user)
+
+        created = self.client.post(
+            reverse("representative-list-create"),
+            {
+                "username": "area-name-rep",
+                "password": self.password,
+                "first_name": "Area",
+                "last_name": "Name",
+                "phone": "0500000000",
+                "area_name": "  Kafr Sousa  ",
+            },
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(created.data["area_name"], "Kafr Sousa")
+        area = Area.objects.get(name="Kafr Sousa")
+
+        reused = self.client.post(
+            reverse("representative-list-create"),
+            {
+                "username": "area-name-rep-two",
+                "password": self.password,
+                "first_name": "Area",
+                "last_name": "Name Two",
+                "phone": "0500000001",
+                "area_name": "  kAfR sOuSa  ",
+            },
+        )
+        self.assertEqual(reused.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(reused.data["area"], area.id)
+        self.assertEqual(Area.objects.filter(name__iexact="Kafr Sousa").count(), 1)
+
+        updated = self.client.patch(
+            reverse("representative-detail", args=[self.rep.id]),
+            {"area_name": "  central  "},
+        )
+        self.assertEqual(updated.status_code, status.HTTP_200_OK)
+        self.assertEqual(updated.data["area"], self.area.id)
+        self.assertEqual(
+            Representative.objects.get(pk=self.rep.pk).area_id,
+            self.area.id,
+        )
+
+
 class StaffLifecycleTests(CRMAPITestCase):
     def test_disabling_staff_preserves_business_history(self):
         gift = Gift.objects.create(

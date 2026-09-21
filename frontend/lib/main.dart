@@ -20,6 +20,7 @@ const kAppTitle = 'PHI+ CRM';
 const kCompanyName = 'PHI PLUS Cosmetic Industry';
 const kBrandCharcoal = Color(0xFF231F20);
 const kBrandSilver = Color(0xFFA7A9AC);
+const kCustomerPhoneMaxLength = 50;
 
 ThemeData buildPhiTheme() {
   const colorScheme = ColorScheme(
@@ -1671,9 +1672,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
 
               final pharmacy = snapshot.data!;
 
-              final supportive = pharmacy['is_supportive'] == true
-                  ? 'Yes'
-                  : 'No';
+              final supportive = _supportStatusLabel(pharmacy['is_supportive']);
 
               final socialMedia = pharmacy['interested_in_social_media'] == true
                   ? 'Yes'
@@ -1973,7 +1972,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
 
               final doctor = snapshot.data!;
 
-              final supportive = doctor['is_supportive'] == true ? 'Yes' : 'No';
+              final supportive = _supportStatusLabel(doctor['is_supportive']);
 
               final socialMedia = doctor['interested_in_social_media'] == true
                   ? 'Yes'
@@ -3608,7 +3607,7 @@ class EditDoctorInfoPage extends StatefulWidget {
 
 class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
   String rating = 'A+';
-  bool supportive = false;
+  bool? supportive;
   bool socialMediaInterested = false;
 
   final phoneController = TextEditingController();
@@ -3659,7 +3658,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
           rating = backendRating!;
         }
 
-        supportive = doctor['is_supportive'] == true;
+        supportive = _supportStatusValue(doctor['is_supportive']);
 
         socialMediaInterested = doctor['interested_in_social_media'] == true;
 
@@ -3688,7 +3687,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
 
     final reason = reasonController.text.trim();
 
-    if (!supportive && reason.isEmpty) {
+    if (supportive == false && reason.isEmpty) {
       setState(() {
         saveError = 'Reason is required when the doctor is not supportive.';
       });
@@ -3708,7 +3707,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
           'rating': rating,
           'is_supportive': supportive,
           'interested_in_social_media': socialMediaInterested,
-          'not_supportive_reason': supportive ? null : reason,
+          'not_supportive_reason': supportive == true ? null : reason,
         },
       );
 
@@ -3774,6 +3773,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
 
             TextField(
               controller: phoneController,
+              maxLength: kCustomerPhoneMaxLength,
               decoration: const InputDecoration(
                 labelText: 'Phone',
                 border: OutlineInputBorder(),
@@ -3801,14 +3801,18 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
               },
             ),
             const SizedBox(height: 16),
-            SwitchListTile(
-              value: supportive,
+            DropdownButtonFormField<String>(
+              initialValue: _supportStatusSelection(supportive),
+              decoration: const InputDecoration(
+                labelText: 'Support status',
+                border: OutlineInputBorder(),
+              ),
+              items: _supportStatusItems,
               onChanged: (value) {
                 setState(() {
-                  supportive = value;
+                  supportive = _supportStatusValue(value);
                 });
               },
-              title: const Text('Supportive'),
             ),
             SwitchListTile(
               value: socialMediaInterested,
@@ -4266,7 +4270,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
   final phoneController = TextEditingController();
   final reasonController = TextEditingController();
   String rating = 'A';
-  bool supportive = true;
+  bool? supportive;
   bool socialMediaInterested = false;
   bool isLoading = true;
   String? loadError;
@@ -4310,7 +4314,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
             backendRating == 'C') {
           rating = backendRating!;
         }
-        supportive = pharmacy['is_supportive'] == true;
+        supportive = _supportStatusValue(pharmacy['is_supportive']);
         socialMediaInterested = pharmacy['interested_in_social_media'] == true;
         phoneController.text = pharmacy['phone']?.toString() ?? '';
         reasonController.text =
@@ -4331,7 +4335,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
     if (widget.pharmacyId == null) return;
 
     final reason = reasonController.text.trim();
-    if (!supportive && reason.isEmpty) {
+    if (supportive == false && reason.isEmpty) {
       setState(() {
         saveError = 'Reason is required when the pharmacy is not supportive.';
       });
@@ -4351,7 +4355,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
           'rating': rating,
           'is_supportive': supportive,
           'interested_in_social_media': socialMediaInterested,
-          'not_supportive_reason': supportive ? null : reason,
+          'not_supportive_reason': supportive == true ? null : reason,
         },
       );
       if (!mounted) return;
@@ -4414,6 +4418,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
             const SizedBox(height: 16),
             TextField(
               controller: phoneController,
+              maxLength: kCustomerPhoneMaxLength,
               decoration: const InputDecoration(
                 labelText: 'Phone',
                 border: OutlineInputBorder(),
@@ -4439,14 +4444,18 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
               },
             ),
             const SizedBox(height: 16),
-            SwitchListTile(
-              value: supportive,
+            DropdownButtonFormField<String>(
+              initialValue: _supportStatusSelection(supportive),
+              decoration: const InputDecoration(
+                labelText: 'Support status',
+                border: OutlineInputBorder(),
+              ),
+              items: _supportStatusItems,
               onChanged: (value) {
                 setState(() {
-                  supportive = value;
+                  supportive = _supportStatusValue(value);
                 });
               },
-              title: const Text('Supportive'),
             ),
             SwitchListTile(
               value: socialMediaInterested,
@@ -6849,10 +6858,9 @@ class _AdminRepresentativeFormPageState
   late final TextEditingController passwordController;
   late final TextEditingController emailController;
   late final TextEditingController phoneController;
+  late final TextEditingController areaController;
   List<Map<String, dynamic>> managers = [];
-  List<Map<String, dynamic>> areas = [];
   int? selectedManagerId;
-  int? selectedAreaId;
   bool isActive = true;
   bool isLoadingOptions = true;
   bool isSaving = false;
@@ -6882,8 +6890,10 @@ class _AdminRepresentativeFormPageState
     phoneController = TextEditingController(
       text: representative?['phone']?.toString() ?? '',
     );
+    areaController = TextEditingController(
+      text: representative?['area_name']?.toString() ?? '',
+    );
     selectedManagerId = _asInt(representative?['manager']);
-    selectedAreaId = _asInt(representative?['area']);
     isActive = representative?['is_active'] != false;
     _loadOptions();
   }
@@ -6896,6 +6906,7 @@ class _AdminRepresentativeFormPageState
     passwordController.dispose();
     emailController.dispose();
     phoneController.dispose();
+    areaController.dispose();
     super.dispose();
   }
 
@@ -6905,10 +6916,7 @@ class _AdminRepresentativeFormPageState
       optionsError = null;
     });
     try {
-      final responses = await Future.wait([
-        apiClient.get('/managers/'),
-        apiClient.get('/areas/'),
-      ]);
+      final responses = await Future.wait([apiClient.get('/managers/')]);
       if (responses.any((response) => response.statusCode != 200)) {
         throw Exception();
       }
@@ -6916,21 +6924,16 @@ class _AdminRepresentativeFormPageState
         _decodeApiJson(responses[0].body),
         allowWrappedResults: true,
       ).where((manager) => manager['role'] == 'manager').toList();
-      final areaItems = _decodeApiList(
-        _decodeApiJson(responses[1].body),
-        allowWrappedResults: true,
-      );
       if (!mounted) return;
       setState(() {
         managers = managerItems;
-        areas = areaItems;
         isLoadingOptions = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         isLoadingOptions = false;
-        optionsError = 'Could not load managers and areas.';
+        optionsError = 'Could not load managers.';
       });
     }
   }
@@ -6948,7 +6951,7 @@ class _AdminRepresentativeFormPageState
       'email': emailController.text.trim(),
       'phone': phoneController.text.trim(),
       'manager': selectedManagerId,
-      'area': selectedAreaId,
+      'area_name': areaController.text.trim(),
       'is_active': isActive,
     };
     if (passwordController.text.isNotEmpty) {
@@ -7136,29 +7139,17 @@ class _AdminRepresentativeFormPageState
                     validator: (_) => null,
                   ),
                   const SizedBox(height: 16),
-                  DropdownButtonFormField<int>(
-                    initialValue:
-                        areas.any(
-                          (area) => _asInt(area['id']) == selectedAreaId,
-                        )
-                        ? selectedAreaId
-                        : null,
+                  TextFormField(
+                    controller: areaController,
+                    textCapitalization: TextCapitalization.words,
                     decoration: const InputDecoration(
                       labelText: 'Assigned area',
                       prefixIcon: Icon(Icons.location_on_outlined),
                       border: OutlineInputBorder(),
                     ),
-                    items: areas
-                        .map(
-                          (area) => DropdownMenuItem<int>(
-                            value: _asInt(area['id']),
-                            child: Text(area['name']?.toString() ?? ''),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (value) => selectedAreaId = value,
-                    validator: (value) =>
-                        value == null ? 'Area is required' : null,
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Area is required'
+                        : null,
                   ),
                   const SizedBox(height: 8),
                   SwitchListTile(
@@ -10410,7 +10401,7 @@ class AdminEntityCard extends StatelessWidget {
             area.isEmpty ? 'Not provided' : area,
             rep.isEmpty ? 'Unassigned' : rep,
             'Rating: ${_entityValue(entity['rating'])}',
-            entity['is_supportive'] == true ? 'Supportive' : 'Not supportive',
+            _supportStatusLabel(entity['is_supportive']),
           ].join(' • '),
         ),
         trailing: const Icon(Icons.arrow_forward_ios, size: 16),
@@ -10588,14 +10579,14 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
       ),
       if (doctor)
         MapEntry('Nearest Pharmacy', _entityValue(e['nearest_pharmacy_name'])),
-      MapEntry('Supportive', e['is_supportive'] == true ? 'Yes' : 'No'),
+      MapEntry('Supportive', _supportStatusLabel(e['is_supportive'])),
       MapEntry(
         'Social Media Interest',
         e['interested_in_social_media'] == true
             ? 'Interested'
             : 'Not interested',
       ),
-      if (e['is_supportive'] != true)
+      if (e['is_supportive'] == false)
         MapEntry('Reason', _entityValue(e['not_supportive_reason'])),
     ];
     return ListView(
@@ -10651,7 +10642,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
   late final TextEditingController name, secondary, phone, address, reason;
   String type = 'Doctor', rating = 'A';
   int? areaId, representativeId, nearestPharmacyId;
-  bool supportive = true, social = false, loading = true, saving = false;
+  bool? supportive;
+  bool social = false, loading = true, saving = false;
   String? loadError, saveError;
   List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [];
   bool get editing => widget.entity != null;
@@ -10679,7 +10671,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     areaId = _asInt(e?['area']);
     representativeId = _asInt(e?['representative']);
     nearestPharmacyId = _asInt(e?['nearest_pharmacy']);
-    supportive = e?['is_supportive'] != false;
+    supportive = _supportStatusValue(e?['is_supportive']);
     social = e?['interested_in_social_media'] == true;
     _loadOptions();
   }
@@ -10750,7 +10742,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       'representative': representativeId,
       'is_supportive': supportive,
       'interested_in_social_media': social,
-      'not_supportive_reason': supportive ? null : reason.text.trim(),
+      'not_supportive_reason': supportive == true ? null : reason.text.trim(),
     };
     if (doctor) {
       body['specialty'] = secondary.text.trim();
@@ -10791,9 +10783,11 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     String label, {
     bool required = false,
     int lines = 1,
+    int? maxLength,
   }) => TextFormField(
     controller: c,
     maxLines: lines,
+    maxLength: maxLength,
     decoration: InputDecoration(
       labelText: label,
       border: const OutlineInputBorder(),
@@ -10844,7 +10838,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 const SizedBox(height: 16),
                 field(secondary, doctor ? 'Specialty' : 'Pharmacist name'),
                 const SizedBox(height: 16),
-                field(phone, 'Phone'),
+                field(phone, 'Phone', maxLength: kCustomerPhoneMaxLength),
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   initialValue: rating,
@@ -10934,18 +10928,21 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Supportive'),
-                  value: supportive,
+                DropdownButtonFormField<String>(
+                  initialValue: _supportStatusSelection(supportive),
+                  decoration: const InputDecoration(
+                    labelText: 'Support status',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _supportStatusItems,
                   onChanged: saving
                       ? null
                       : (v) => setState(() {
-                          supportive = v;
-                          if (v) reason.clear();
+                          supportive = _supportStatusValue(v);
+                          if (supportive == true) reason.clear();
                         }),
                 ),
-                if (!supportive) ...[
+                if (supportive == false) ...[
                   const SizedBox(height: 8),
                   field(
                     reason,
@@ -10988,6 +10985,36 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
 String _entityValue(dynamic value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? 'Not provided' : text;
+}
+
+const _supportStatusItems = [
+  DropdownMenuItem<String>(value: 'supportive', child: Text('Supportive')),
+  DropdownMenuItem<String>(
+    value: 'not_supportive',
+    child: Text('Not supportive'),
+  ),
+  DropdownMenuItem<String>(
+    value: 'not_specified',
+    child: Text('Not specified'),
+  ),
+];
+
+bool? _supportStatusValue(dynamic value) {
+  if (value == true || value == 'supportive') return true;
+  if (value == false || value == 'not_supportive') return false;
+  return null;
+}
+
+String _supportStatusSelection(bool? value) {
+  if (value == true) return 'supportive';
+  if (value == false) return 'not_supportive';
+  return 'not_specified';
+}
+
+String _supportStatusLabel(dynamic value) {
+  if (value == true) return 'Supportive';
+  if (value == false) return 'Not supportive';
+  return 'Not specified';
 }
 
 class DraftReportsPage extends StatefulWidget {

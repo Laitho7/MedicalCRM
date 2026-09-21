@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -259,6 +260,23 @@ class ManagerSerializer(serializers.ModelSerializer):
 
         return instance
 
+class RepresentativeAreaNameField(serializers.CharField):
+    """Expose the assigned area's name while accepting it on write."""
+
+    def get_attribute(self, instance):
+        return instance.area.name if instance.area else None
+
+
+def _area_for_representative_name(value):
+    normalized_name = value.strip()
+    return (
+        Area.objects
+        .annotate(normalized_name=Lower(Trim("name")))
+        .filter(normalized_name__iexact=normalized_name)
+        .first()
+    ) or Area.objects.create(name=normalized_name)
+
+
 class RepresentativeSerializer(serializers.ModelSerializer):
     user_id = serializers.IntegerField(
         source="user.id",
@@ -290,10 +308,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     manager_name = serializers.SerializerMethodField()
 
-    area_name = serializers.CharField(
-        source="area.name",
-        read_only=True,
-    )
+    area_name = RepresentativeAreaNameField(required=False, allow_blank=False)
 
     password = serializers.CharField(
         write_only=True,
@@ -332,6 +347,9 @@ class RepresentativeSerializer(serializers.ModelSerializer):
             or obj.manager.user.username
         )
 
+    def validate_area_name(self, value):
+        return value.strip()
+
     def validate_manager(self, value):
         if value and value.role != "manager":
             raise serializers.ValidationError(
@@ -344,6 +362,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         user_data = validated_data.pop("user")
         password = validated_data.pop("password", None)
+        area_name = validated_data.pop("area_name", None)
 
         if not password:
             raise serializers.ValidationError(
@@ -378,6 +397,8 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         )
 
         try:
+            if area_name is not None:
+                validated_data["area"] = _area_for_representative_name(area_name)
             representative = Representative.objects.create(
                 user=user,
                 **validated_data,
@@ -391,6 +412,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         user_data = validated_data.pop("user", {})
         password = validated_data.pop("password", None)
+        area_name = validated_data.pop("area_name", None)
 
         user = instance.user
 
@@ -437,6 +459,9 @@ class RepresentativeSerializer(serializers.ModelSerializer):
             user.is_active = validated_data["is_active"]
 
         user.save()
+
+        if area_name is not None:
+            validated_data["area"] = _area_for_representative_name(area_name)
 
         for field, value in validated_data.items():
             setattr(instance, field, value)
