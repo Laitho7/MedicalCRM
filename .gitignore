@@ -29,6 +29,7 @@ backend/staticfiles/
 
 **/.dart_tool/
 **/build/
+**/.render/
 
 # =========================
 # IDE / OS

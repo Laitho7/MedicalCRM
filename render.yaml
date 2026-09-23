@@ -1,0 +1,101 @@
+services:
+  - type: static
+    name: phi-plus-pwa
+    rootDir: frontend
+    buildCommand: bash render-build.sh
+    staticPublishPath: build/web
+    envVars:
+      - key: API_BASE_URL
+        sync: false
+      - key: ENABLE_FIREBASE_PUSH
+        sync: false
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: FIREBASE_WEB_APP_ID
+        sync: false
+      - key: FIREBASE_WEB_MESSAGING_SENDER_ID
+        sync: false
+      - key: FIREBASE_WEB_PROJECT_ID
+        sync: false
+      - key: FIREBASE_WEB_AUTH_DOMAIN
+        sync: false
+      - key: FIREBASE_WEB_STORAGE_BUCKET
+        sync: false
+      - key: FIREBASE_WEB_MEASUREMENT_ID
+        sync: false
+      - key: FIREBASE_WEB_VAPID_KEY
+        sync: false
+      - key: FIREBASE_WEB_SDK_VERSION
+        sync: false
+
+  - type: web
+    name: phi-plus-api
+    runtime: python
+    rootDir: backend
+    buildCommand: ./build.sh
+    startCommand: gunicorn config.wsgi:application
+    envVars:
+      - key: DEBUG
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: phi-plus-postgres
+          property: connectionString
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: USE_X_FORWARDED_PROTO
+        sync: false
+      - key: SECURE_SSL_REDIRECT
+        sync: false
+      - key: SESSION_COOKIE_SECURE
+        sync: false
+      - key: CSRF_COOKIE_SECURE
+        sync: false
+      - key: SECURE_HSTS_SECONDS
+        sync: false
+      - key: SECURE_HSTS_INCLUDE_SUBDOMAINS
+        sync: false
+      - key: SECURE_HSTS_PRELOAD
+        sync: false
+      - key: FIREBASE_PUSH_ENABLED
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+
+  - type: cron
+    name: phi-plus-daily-notifications
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    schedule: "0 7 * * *"
+    startCommand: python manage.py generate_due_notifications
+    envVars:
+      - key: DEBUG
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: phi-plus-postgres
+          property: connectionString
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: FIREBASE_PUSH_ENABLED
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+
+databases:
+  - name: phi-plus-postgres
+    databaseName: medicalcrm
+    user: medicalcrm
