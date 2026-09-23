@@ -1,8 +1,36 @@
-# PHI+ CRM Render production deployment
+# PHI+ CRM Render deployment
 
-`render.yaml` describes exactly one Static Site, one Django Web Service, one
-managed PostgreSQL database, and one daily Cron Job. It contains names and
-environment-variable keys only; values must be entered in Render.
+Use `render.staging.yaml` for an isolated staging Blueprint and
+`render.yaml` for the production Blueprint. Validate staging successfully
+before creating the production Blueprint in Render.
+
+## Staging Blueprint
+
+`render.staging.yaml` declares exactly three resources:
+
+- `phi-plus-pwa-staging`, a free Static Site
+- `phi-plus-api-staging`, a free Django Web Service
+- `phi-plus-postgres-staging`, a free Render Postgres database
+
+It declares no Cron Job. The staging API uses a separately provisioned
+Postgres connection and sets `DB_ENGINE=postgresql`, so a missing database
+reference fails closed instead of selecting SQLite. The staging frontend and
+API both disable Firebase push, and the Blueprint contains no Firebase web,
+VAPID, project, or service-account values. Render generates the staging
+`SECRET_KEY` with `generateValue: true`.
+
+The staging API build uses the existing `./build.sh` sequence. That script
+does not run migrations; apply reviewed migrations as a separate, controlled
+staging operation before application validation. Do not run the scheduler.
+
+## Production Blueprint
+
+`render.yaml` declares exactly one Static Site, one Django Web Service, one
+managed PostgreSQL database, and one daily Cron Job. Its API and Cron Job
+`DATABASE_URL` values are explicitly sourced from `phi-plus-postgres`, and
+both set `DB_ENGINE=postgresql` as a fail-closed guard against SQLite fallback.
+It contains names and environment-variable keys only; secret values must be
+entered in Render.
 
 ## Service settings
 
@@ -14,7 +42,9 @@ environment-variable keys only; values must be entered in Render.
 
 The Static Site build downloads and uses Flutter `3.44.4` (Dart `3.12.2`),
 matching the verified project SDK. It invokes that downloaded SDK's `flutter`
-and `dart` binaries directly.
+and `dart` binaries directly. Production requires Firebase web values and
+push enabled; staging reuses the script with push disabled and no Firebase
+values.
 
 The cron schedule is `0 7 * * *` (07:00 UTC, 10:00 Asia/Damascus). It is the
 only scheduler. Do not also create a Render Cron Job, host cron, Task
@@ -26,10 +56,11 @@ after a `SELECT 1` database check, or `{"status":"unavailable"}` with HTTP
 
 ## Environment variables
 
-Set the backend keys from `render.yaml`. Set `DATABASE_URL` only from the
-managed PostgreSQL connection string. Do not set `DB_ENGINE`, `DB_NAME`,
-`DB_USER`, `DB_PASSWORD`, or `DB_HOST` on the production Web Service; leaving
-`DATABASE_URL` empty would allow the application to select SQLite.
+Set the production backend keys from `render.yaml`. `DATABASE_URL` is wired
+only from the managed PostgreSQL connection string, and `DB_ENGINE` is fixed
+to `postgresql`; do not set `DB_NAME`, `DB_USER`, `DB_PASSWORD`, or `DB_HOST`.
+If the database reference is broken, the application must fail rather than
+fall back to SQLite.
 
 The Static Site requires these keys:
 
@@ -56,23 +87,26 @@ Static Site.
 
 ## Safe deployment order
 
-1. Create a staging Static Site, Web Service, PostgreSQL database, and exactly
-   one staging Cron Job. Use staging HTTPS origins and non-production secrets.
-2. Verify `/healthz`, then rehearse `python manage.py migrate` against the
-   staging PostgreSQL URL. Confirm the service has `DATABASE_URL` and does not
-   contain production `DB_*` overrides.
+1. Create the staging Blueprint from `render.staging.yaml`; it has no Cron Job
+   and must use only its staging HTTPS origins and staging Postgres.
+2. Verify `/healthz`, then apply reviewed migrations against the staging
+   PostgreSQL URL. Confirm `DATABASE_URL` is present, `DB_ENGINE=postgresql`,
+   and Firebase push remains disabled.
 3. Perform a PostgreSQL backup and restore rehearsal. Verify row counts and
    application smoke tests against the restored staging database without
-   changing production data.
-4. Validate web push with the staging Firebase Web app and VAPID key. Confirm
-   one scheduler only, idempotent notification source keys, and no duplicate
-   sends.
-5. For final cutover, create/restore the production managed PostgreSQL
-   database, set `DATABASE_URL` from that database, run the reviewed migration
-   command once as a controlled deployment operation, and verify `/healthz`.
+   changing production data or sending notifications.
+4. Validate the staging application without enabling a scheduler or Firebase
+   push. Confirm notification code paths remain disabled.
+5. **PRODUCTION CUTOVER — DELIBERATE DATA OPERATION:** Only after staging
+   validation, take the final SQLite backup, create/restore the production
+   managed PostgreSQL database, and set `DATABASE_URL` from that database.
+   Deliberately run the reviewed production migrations and import the approved
+   SQLite data. Verify the imported data and `/healthz` before enabling
+   production traffic or the scheduler. This is not an automatic Blueprint
+   migration step.
 6. Deploy the API, then the Static Site with the final API origin and Firebase
-   build values. Enable the single production Cron Job only after API and
-   database checks pass.
+   build values. Enable the single production Cron Job only after production
+   migrations, data import, traffic checks, and database checks pass.
 
 Never run migrations in `backend/build.sh`, never run the scheduler locally
 against a production URL, and never deploy with an empty `DATABASE_URL`.

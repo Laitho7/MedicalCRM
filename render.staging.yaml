@@ -1,0 +1,54 @@
+services:
+  - type: web
+    runtime: static
+    name: phi-plus-pwa-staging
+    rootDir: frontend
+    buildCommand: bash render-build.sh
+    staticPublishPath: build/web
+    envVars:
+      - key: API_BASE_URL
+        value: https://phi-plus-api-staging.onrender.com/api
+      - key: ENABLE_FIREBASE_PUSH
+        value: "false"
+
+  - type: web
+    name: phi-plus-api-staging
+    runtime: python
+    rootDir: backend
+    buildCommand: ./build.sh
+    preDeployCommand: python manage.py migrate --noinput
+    startCommand: gunicorn config.wsgi:application
+    plan: free
+    envVars:
+      - key: DEBUG
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: phi-plus-postgres-staging
+          property: connectionString
+      - key: DB_ENGINE
+        value: postgresql
+      - key: ALLOWED_HOSTS
+        value: phi-plus-api-staging.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://phi-plus-pwa-staging.onrender.com
+      - key: CSRF_TRUSTED_ORIGINS
+        value: https://phi-plus-pwa-staging.onrender.com
+      - key: USE_X_FORWARDED_PROTO
+        value: "true"
+      - key: SECURE_SSL_REDIRECT
+        value: "true"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: CSRF_COOKIE_SECURE
+        value: "true"
+      - key: FIREBASE_PUSH_ENABLED
+        value: "false"
+
+databases:
+  - name: phi-plus-postgres-staging
+    databaseName: medicalcrm_staging
+    user: medicalcrm_staging
+    plan: free
