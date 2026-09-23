@@ -1,8 +1,42 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("com.google.gms.google-services")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val releaseSigningRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+
+val releaseKeyPropertiesFile = rootProject.file("key.properties")
+val releaseKeyProperties = Properties()
+if (releaseSigningRequested) {
+    if (!releaseKeyPropertiesFile.isFile) {
+        throw GradleException(
+            "Release signing requires frontend/android/key.properties. " +
+                "Create it from the local protected signing configuration."
+        )
+    }
+    releaseKeyPropertiesFile.inputStream().use { releaseKeyProperties.load(it) }
+
+    val requiredReleaseSigningProperties = listOf(
+        "storePassword",
+        "keyPassword",
+        "keyAlias",
+        "storeFile",
+    )
+    val missingReleaseSigningProperties = requiredReleaseSigningProperties.filter {
+        releaseKeyProperties.getProperty(it).isNullOrBlank()
+    }
+    if (missingReleaseSigningProperties.isNotEmpty()) {
+        throw GradleException(
+            "key.properties is missing required release signing entries: " +
+                missingReleaseSigningProperties.joinToString(", ")
+        )
+    }
 }
 
 android {
@@ -28,9 +62,14 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (releaseSigningRequested) {
+                signingConfig = signingConfigs.create("release") {
+                    storeFile = file(releaseKeyProperties.getProperty("storeFile"))
+                    storePassword = releaseKeyProperties.getProperty("storePassword")
+                    keyAlias = releaseKeyProperties.getProperty("keyAlias")
+                    keyPassword = releaseKeyProperties.getProperty("keyPassword")
+                }
+            }
         }
     }
 }
