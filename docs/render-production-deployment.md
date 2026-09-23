@@ -40,8 +40,10 @@ Create the production infrastructure initially from
 
 It declares no Cron Job. The API keeps the explicit `DATABASE_URL` reference
 to `phi-plus-postgres` and `DB_ENGINE=postgresql` fail-closed guard. Production
-secret values remain `sync: false` and must be entered in Render; no secrets
-belong in the repository.
+secret values remain managed by Render, and no secrets belong in the
+repository. The bootstrap deliberately sets Firebase push disabled, omits all
+Firebase web/service-account values, and uses only the final production API
+and PWA origins for its non-secret values.
 
 The bootstrap Blueprint is only for provisioning the paid PWA, API, and
 Postgres resources. Do not enable production traffic or the scheduler until
@@ -67,9 +69,11 @@ entered in Render.
 
 The Static Site build downloads and uses Flutter `3.44.4` (Dart `3.12.2`),
 matching the verified project SDK. It invokes that downloaded SDK's `flutter`
-and `dart` binaries directly. Production requires Firebase web values and
-push enabled; staging reuses the script with push disabled and no Firebase
-values.
+and `dart` binaries directly. The bootstrap uses the same build script with
+push disabled, so it does not require Firebase web values or generate a push
+worker. Firebase web values, VAPID, the backend Firebase project, and the
+service-account secret are added only after the cutover verification approves
+production push.
 
 The cron schedule is `0 7 * * *` (07:00 UTC, 10:00 Asia/Damascus). It is the
 only scheduler. Do not also create a Render Cron Job, host cron, Task
@@ -130,10 +134,15 @@ Static Site.
    migrations and import the approved SQLite data. Verify the imported data
    and `/healthz` before enabling production traffic. This is not an
    automatic Blueprint migration step.
-6. Deploy the API, then the Static Site with the final API origin and Firebase
-   build values. Verify production login, API behavior, Android APK behavior,
-   and iPhone PWA behavior while the scheduler is still absent.
-7. **FINAL SCHEDULER STEP:** After all production data and traffic checks pass,
+6. Deploy the API, then the Static Site with the final API origin while push
+   remains disabled. Verify production login, API behavior, Android APK
+   behavior, and iPhone PWA behavior while the scheduler is still absent.
+7. **FIREBASE/PUSH ENABLEMENT:** Only after cutover data, traffic, and device
+   verification pass, add the approved Firebase web values, VAPID key, backend
+   Firebase project, and service-account secret. Set both push flags to true,
+   rebuild the PWA, and verify push delivery deliberately.
+8. **FINAL SCHEDULER STEP:** After Firebase/push verification and all production
+   data and traffic checks pass,
    synchronize the existing production Blueprint against `render.yaml`. Review
    the Render change preview and proceed only if the only new resource is
    `phi-plus-daily-notifications`; the existing PWA, API, and Postgres names

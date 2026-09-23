@@ -7,27 +7,9 @@ services:
     staticPublishPath: build/web
     envVars:
       - key: API_BASE_URL
-        sync: false
+        value: https://phi-plus-api.onrender.com/api
       - key: ENABLE_FIREBASE_PUSH
-        sync: false
-      - key: FIREBASE_WEB_API_KEY
-        sync: false
-      - key: FIREBASE_WEB_APP_ID
-        sync: false
-      - key: FIREBASE_WEB_MESSAGING_SENDER_ID
-        sync: false
-      - key: FIREBASE_WEB_PROJECT_ID
-        sync: false
-      - key: FIREBASE_WEB_AUTH_DOMAIN
-        sync: false
-      - key: FIREBASE_WEB_STORAGE_BUCKET
-        sync: false
-      - key: FIREBASE_WEB_MEASUREMENT_ID
-        sync: false
-      - key: FIREBASE_WEB_VAPID_KEY
-        sync: false
-      - key: FIREBASE_WEB_SDK_VERSION
-        sync: false
+        value: "false"
 
   - type: web
     name: phi-plus-api
@@ -38,9 +20,9 @@ services:
     plan: 0.5c-512mb
     envVars:
       - key: DEBUG
-        sync: false
+        value: "false"
       - key: SECRET_KEY
-        sync: false
+        generateValue: true
       - key: DATABASE_URL
         fromDatabase:
           name: phi-plus-postgres
@@ -48,31 +30,27 @@ services:
       - key: DB_ENGINE
         value: postgresql
       - key: ALLOWED_HOSTS
-        sync: false
+        value: phi-plus-api.onrender.com
       - key: CORS_ALLOWED_ORIGINS
-        sync: false
+        value: https://phi-plus-pwa.onrender.com
       - key: CSRF_TRUSTED_ORIGINS
-        sync: false
+        value: https://phi-plus-pwa.onrender.com
       - key: USE_X_FORWARDED_PROTO
-        sync: false
+        value: "true"
       - key: SECURE_SSL_REDIRECT
-        sync: false
+        value: "true"
       - key: SESSION_COOKIE_SECURE
-        sync: false
+        value: "true"
       - key: CSRF_COOKIE_SECURE
-        sync: false
+        value: "true"
       - key: SECURE_HSTS_SECONDS
-        sync: false
+        value: "0"
       - key: SECURE_HSTS_INCLUDE_SUBDOMAINS
-        sync: false
+        value: "false"
       - key: SECURE_HSTS_PRELOAD
-        sync: false
+        value: "false"
       - key: FIREBASE_PUSH_ENABLED
-        sync: false
-      - key: FIREBASE_PROJECT_ID
-        sync: false
-      - key: FIREBASE_SERVICE_ACCOUNT_JSON
-        sync: false
+        value: "false"
 
 databases:
   - name: phi-plus-postgres
