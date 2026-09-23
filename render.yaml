@@ -1,5 +1,6 @@
 services:
-  - type: static
+  - type: web
+    runtime: static
     name: phi-plus-pwa
     rootDir: frontend
     buildCommand: bash render-build.sh
