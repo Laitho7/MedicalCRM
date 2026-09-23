@@ -1,8 +1,10 @@
 # PHI+ CRM Render deployment
 
-Use `render.staging.yaml` for an isolated staging Blueprint and
-`render.yaml` for the production Blueprint. Validate staging successfully
-before creating the production Blueprint in Render.
+Use `render.staging.yaml` for an isolated staging Blueprint,
+`render.production-bootstrap.yaml` to provision production infrastructure
+before the data cutover, and `render.yaml` only for the final production
+configuration including the notification Cron Job. Validate staging
+successfully before creating the production bootstrap Blueprint in Render.
 
 ## Staging Blueprint
 
@@ -27,7 +29,26 @@ starts. Do not use this start command pattern for production; production
 migrations and data import remain deliberate cutover actions. Do not run the
 scheduler.
 
-## Production Blueprint
+## Production bootstrap Blueprint
+
+Create the production infrastructure initially from
+`render.production-bootstrap.yaml`. It declares exactly three resources:
+
+- `phi-plus-pwa`, the production Static Site
+- `phi-plus-api`, the paid Django Web Service on `0.5c-512mb`
+- `phi-plus-postgres`, the paid Render Postgres database on `0.1c-256mb`
+
+It declares no Cron Job. The API keeps the explicit `DATABASE_URL` reference
+to `phi-plus-postgres` and `DB_ENGINE=postgresql` fail-closed guard. Production
+secret values remain `sync: false` and must be entered in Render; no secrets
+belong in the repository.
+
+The bootstrap Blueprint is only for provisioning the paid PWA, API, and
+Postgres resources. Do not enable production traffic or the scheduler until
+the deliberate migration, SQLite data import, and verification steps below
+are complete.
+
+## Production Blueprint and final Cron step
 
 `render.yaml` declares exactly one Static Site, one Django Web Service, one
 managed PostgreSQL database, and one daily Cron Job. Its API and Cron Job
@@ -102,15 +123,24 @@ Static Site.
 4. Validate the staging application without enabling a scheduler or Firebase
    push. Confirm notification code paths remain disabled.
 5. **PRODUCTION CUTOVER — DELIBERATE DATA OPERATION:** Only after staging
-   validation, take the final SQLite backup, create/restore the production
-   managed PostgreSQL database, and set `DATABASE_URL` from that database.
-   Deliberately run the reviewed production migrations and import the approved
-   SQLite data. Verify the imported data and `/healthz` before enabling
-   production traffic or the scheduler. This is not an automatic Blueprint
-   migration step.
+   validation, create the production resources from
+   `render.production-bootstrap.yaml`, take the final SQLite backup,
+   confirm the provisioned production PostgreSQL database is empty, and set
+   `DATABASE_URL` from that database. Deliberately run the reviewed production
+   migrations and import the approved SQLite data. Verify the imported data
+   and `/healthz` before enabling production traffic. This is not an
+   automatic Blueprint migration step.
 6. Deploy the API, then the Static Site with the final API origin and Firebase
-   build values. Enable the single production Cron Job only after production
-   migrations, data import, traffic checks, and database checks pass.
+   build values. Verify production login, API behavior, Android APK behavior,
+   and iPhone PWA behavior while the scheduler is still absent.
+7. **FINAL SCHEDULER STEP:** After all production data and traffic checks pass,
+   synchronize the existing production Blueprint against `render.yaml`. Review
+   the Render change preview and proceed only if the only new resource is
+   `phi-plus-daily-notifications`; the existing PWA, API, and Postgres names
+   must match the bootstrap resources. Enter the Cron secret values when
+   prompted, confirm its `DATABASE_URL` references `phi-plus-postgres`, and
+   then allow its `0 7 * * *` UTC schedule to run. Do not perform this sync
+   before the data cutover and verification are complete.
 
 Never run migrations in `backend/build.sh`, never run the scheduler locally
 against a production URL, and never deploy with an empty `DATABASE_URL`.
