@@ -19,9 +19,13 @@ API both disable Firebase push, and the Blueprint contains no Firebase web,
 VAPID, project, or service-account values. Render generates the staging
 `SECRET_KEY` with `generateValue: true`.
 
-The staging API build uses the existing `./build.sh` sequence. That script
-does not run migrations; apply reviewed migrations as a separate, controlled
-staging operation before application validation. Do not run the scheduler.
+The staging API build uses the existing `./build.sh` sequence. Because free
+Render services do not support `preDeployCommand`, the staging start command
+runs `python manage.py migrate --noinput && gunicorn config.wsgi:application`.
+This bootstraps the brand-new staging database immediately before Django
+starts. Do not use this start command pattern for production; production
+migrations and data import remain deliberate cutover actions. Do not run the
+scheduler.
 
 ## Production Blueprint
 

@@ -16,8 +16,7 @@ services:
     runtime: python
     rootDir: backend
     buildCommand: ./build.sh
-    preDeployCommand: python manage.py migrate --noinput
-    startCommand: gunicorn config.wsgi:application
+    startCommand: python manage.py migrate --noinput && gunicorn config.wsgi:application
     plan: free
     envVars:
       - key: DEBUG
