@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
+from django.test import SimpleTestCase
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.authtoken.models import Token
@@ -24,6 +25,11 @@ from .models import (
 from .services import generate_due_notifications
 from .serializers import GiftSerializer
 from .permissions import NotificationAccessPermission
+
+
+class SchemaCompatibilityTests(SimpleTestCase):
+    def test_area_name_supports_cutover_values(self):
+        self.assertEqual(Area._meta.get_field("name").max_length, 255)
 
 
 class CRMAPITestCase(APITestCase):
