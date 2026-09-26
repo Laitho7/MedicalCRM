@@ -427,6 +427,36 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         self.assertEqual(message.data["event_date"], "2026-09-07")
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_web_delivery_uses_worker_link_without_web_notification_duplicate(self):
+        PushDevice.objects.create(
+            user=self.rep_user,
+            firebase_installation_id="web-delivery-fid",
+            fcm_registration_token="web-stored-token",
+            platform=PushDevice.PLATFORM_WEB,
+            last_seen_at="2026-09-07T00:00:00Z",
+        )
+        notification = self._notification()
+        with patch("crm.push_notifications._firebase_app"), patch(
+            "firebase_admin.messaging.send"
+        ) as send:
+            send.return_value = "firebase-web-message-id"
+            send_notification_push(notification.id)
+
+        send.assert_called_once()
+        message = send.call_args.args[0]
+        self.assertEqual(message.token, "web-stored-token")
+        self.assertIsNotNone(message.notification)
+        self.assertIsNone(message.android)
+        self.assertIsNotNone(message.webpush)
+        self.assertIsNone(message.webpush.notification)
+        self.assertEqual(
+            message.webpush.fcm_options.link,
+            "https://phi-plus-pwa.onrender.com/",
+        )
+        self.assertEqual(message.data["notification_id"], str(notification.id))
+        self.assertEqual(message.data["event_date"], "2026-09-07")
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
     def test_no_device_and_inactive_account_are_noops(self):
         notification = self._notification()
         with patch("crm.push_notifications._firebase_app") as initialize:

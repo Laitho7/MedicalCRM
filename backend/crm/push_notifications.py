@@ -7,9 +7,10 @@ from .models import Notification, PushDevice
 
 logger = logging.getLogger(__name__)
 ANDROID_NOTIFICATION_CHANNEL_ID = "gift_reminders"
+WEB_PUSH_CLICK_LINK = "https://phi-plus-pwa.onrender.com/"
 
 
-def _log_firebase_failure(error):
+def _log_firebase_failure(error, platform="unknown"):
     from firebase_admin import exceptions
 
     # Never interpolate provider text: it may contain credentials or payloads.
@@ -21,7 +22,8 @@ def _log_firebase_failure(error):
         "UNAUTHENTICATED", "UNAVAILABLE", "UNKNOWN",
     }
     logger.warning(
-        "Firebase push failure code=%s exception=%s message=[REDACTED]",
+        "Firebase push failure platform=%s code=%s exception=%s message=[REDACTED]",
+        platform,
         code if isinstance(error, exceptions.FirebaseError) and code in safe_codes else "UNKNOWN",
         type(error).__name__,
     )
@@ -78,25 +80,40 @@ def send_notification_push(notification_id):
             try:
                 # FCM delivery requires the registration token. The Firebase
                 # Installations ID is only used to identify the device row.
-                message_id = messaging.send(
-                    messaging.Message(
-                        notification=messaging.Notification(
-                            title=notification.title,
-                            body=notification.message,
-                        ),
-                        android=messaging.AndroidConfig(
-                            notification=messaging.AndroidNotification(
-                                channel_id=ANDROID_NOTIFICATION_CHANNEL_ID,
-                            )
-                        ),
-                        data=data,
-                        token=device.fcm_registration_token,
+                message_kwargs = {
+                    "notification": messaging.Notification(
+                        title=notification.title,
+                        body=notification.message,
                     ),
+                    "data": data,
+                    "token": device.fcm_registration_token,
+                }
+                if device.platform == PushDevice.PLATFORM_ANDROID:
+                    message_kwargs["android"] = messaging.AndroidConfig(
+                        notification=messaging.AndroidNotification(
+                            channel_id=ANDROID_NOTIFICATION_CHANNEL_ID,
+                        )
+                    )
+                elif device.platform == PushDevice.PLATFORM_WEB:
+                    # Keep the top-level notification for the existing worker.
+                    # Do not set WebpushConfig.notification: the worker's
+                    # onBackgroundMessage handler already calls showNotification.
+                    message_kwargs["webpush"] = messaging.WebpushConfig(
+                        fcm_options=messaging.WebpushFCMOptions(
+                            link=WEB_PUSH_CLICK_LINK,
+                        )
+                    )
+
+                messaging.send(
+                    messaging.Message(**message_kwargs),
                     app=app,
                 )
-                logger.info("Firebase push accepted message_id=%s", message_id)
+                logger.info(
+                    "Firebase push accepted platform=%s",
+                    device.platform,
+                )
             except messaging.UnregisteredError as error:
-                _log_firebase_failure(error)
+                _log_firebase_failure(error, device.platform)
                 # An older send must not invalidate a refreshed registration.
                 PushDevice.objects.filter(
                     pk=device.pk,
@@ -107,6 +124,6 @@ def send_notification_push(notification_id):
                     updated_at=device.updated_at,
                 ).update(is_active=False)
             except Exception as error:
-                _log_firebase_failure(error)
+                _log_firebase_failure(error, device.platform)
     except Exception as error:
         _log_firebase_failure(error)
