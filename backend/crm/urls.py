@@ -19,6 +19,8 @@ from .views import (
     RepresentativeListCreateView,
     VisitReportDetailView,
     VisitReportListCreateView,
+    VisitReportMetadataView,
+    VisitReportStateView,
     DueGiftReminderListView,
     GiftDetailView,
     GiftListCreateView,
@@ -136,6 +138,11 @@ path(
     name="report-list-create",
 ),
 path(
+    "reports/metadata/",
+    VisitReportMetadataView.as_view(),
+    name="report-metadata",
+),
+path(
     "reports/drafts/",
     DraftReportListView.as_view(),
     name="draft-report-list",
@@ -144,6 +151,11 @@ path(
     "reports/<int:pk>/",
     VisitReportDetailView.as_view(),
     name="report-detail",
+),
+path(
+    "reports/<int:pk>/state/",
+    VisitReportStateView.as_view(),
+    name="report-state",
 ),
 path(
     "gifts/",

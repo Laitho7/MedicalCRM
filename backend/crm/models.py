@@ -23,6 +23,8 @@ CUSTOMER_PHONE_MAX_LENGTH = 50
 
 class Area(models.Model):
     name = models.CharField(max_length=255, unique=True)
+    # Optional until existing free-form area names are explicitly mapped.
+    governorate = models.CharField(max_length=255, blank=True, null=True)
 
     def __str__(self):
         return self.name
@@ -288,6 +290,30 @@ class VisitReport(models.Model):
         report_type = "Draft" if self.is_draft else "Report"
 
         return f"{report_type}: {customer_name} - {self.visit_date}"
+
+
+class VisitReportUserState(models.Model):
+    report = models.ForeignKey(
+        VisitReport,
+        on_delete=models.CASCADE,
+        related_name="user_states",
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="visit_report_states",
+    )
+    is_read = models.BooleanField(default=False)
+    is_bookmarked = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["report", "user"],
+                name="unique_visit_report_user_state",
+            ),
+        ]
 
 
 # =========================================================

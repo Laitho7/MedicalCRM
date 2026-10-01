@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase
+from django.utils import timezone
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.authtoken.models import Token
@@ -30,6 +31,7 @@ from .permissions import NotificationAccessPermission
 class SchemaCompatibilityTests(SimpleTestCase):
     def test_area_name_supports_cutover_values(self):
         self.assertEqual(Area._meta.get_field("name").max_length, 255)
+        self.assertTrue(Area._meta.get_field("governorate").null)
 
 
 class CRMAPITestCase(APITestCase):
@@ -96,6 +98,55 @@ class CRMAPITestCase(APITestCase):
 
     def authenticate(self, user):
         self.client.force_authenticate(user=user)
+
+
+class ReportManagementTests(CRMAPITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.area.governorate = "Damascus"
+        cls.area.save(update_fields=["governorate"])
+        today = timezone.localdate()
+        cls.recent_report = VisitReport.objects.create(
+            doctor=cls.doctor, representative=cls.rep, visit_date=today, report="Recent report"
+        )
+        cls.old_report = VisitReport.objects.create(
+            doctor=cls.doctor, representative=cls.rep, visit_date=today - timedelta(days=7), report="Older report"
+        )
+        VisitReport.objects.create(
+            doctor=cls.other_doctor, representative=cls.other_rep, visit_date=today, report="Other manager report"
+        )
+
+    def test_recent_and_all_reports_are_scoped_and_ordered(self):
+        self.authenticate(self.manager_user)
+        recent = self.client.get(reverse("report-list-create"), {"view": "recent"})
+        self.assertEqual(recent.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in recent.data], [self.recent_report.id])
+        all_reports = self.client.get(reverse("report-list-create"), {"view": "all"})
+        self.assertEqual([row["id"] for row in all_reports.data], [self.recent_report.id, self.old_report.id])
+
+    def test_state_is_private_and_opening_does_not_mark_read(self):
+        self.authenticate(self.manager_user)
+        detail = self.client.get(reverse("report-detail", args=[self.recent_report.id]))
+        self.assertFalse(detail.data["is_read"])
+        self.assertFalse(detail.data["is_bookmarked"])
+        state = self.client.patch(
+            reverse("report-state", args=[self.recent_report.id]),
+            {"is_read": True, "is_bookmarked": True}, format="json"
+        )
+        self.assertEqual(state.status_code, status.HTTP_200_OK)
+        bookmarked = self.client.get(reverse("report-list-create"), {"view": "bookmarked"})
+        self.assertEqual(bookmarked.data[0]["id"], self.recent_report.id)
+        self.authenticate(self.general_user)
+        other_user_view = self.client.get(reverse("report-detail", args=[self.recent_report.id]))
+        self.assertFalse(other_user_view.data["is_read"])
+        self.assertFalse(other_user_view.data["is_bookmarked"])
+
+    def test_metadata_reports_governorate_today_counts(self):
+        self.authenticate(self.manager_user)
+        response = self.client.get(reverse("report-metadata"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["governorates"], [{"name": "Damascus", "today_count": 1}])
 
 
 class AuthenticationTests(CRMAPITestCase):

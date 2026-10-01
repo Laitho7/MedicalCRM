@@ -7636,6 +7636,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   bool isLoading = true;
   String? errorMessage;
   String selectedType = 'All';
+  String selectedView = 'recent';
+  String? selectedGovernorate;
+  List<Map<String, dynamic>> governorates = [];
+  int unreadCount = 0;
+  int bookmarkedCount = 0;
   int? selectedRepresentativeId;
   String searchText = '';
 
@@ -7652,8 +7657,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     });
     try {
       final responses = await Future.wait([
-        apiClient.get('/reports/'),
+        apiClient.get('/reports/?view=$selectedView${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}'),
         apiClient.get('/representatives/'),
+        apiClient.get('/reports/metadata/'),
       ]);
       if (responses.any((response) => response.statusCode != 200)) {
         throw Exception();
@@ -7680,10 +7686,15 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         _decodeApiJson(responses[1].body),
         allowWrappedResults: true,
       );
+      final metadata = _asApiMap(_decodeApiJson(responses[2].body));
+      final loadedGovernorates = _decodeApiList(metadata['governorates']);
       if (!mounted) return;
       setState(() {
         reports = loadedReports;
         representatives = loadedRepresentatives;
+        governorates = loadedGovernorates;
+        unreadCount = _asInt(metadata['unread_count']) ?? 0;
+        bookmarkedCount = _asInt(metadata['bookmarked_count']) ?? 0;
         if (selectedRepresentativeId != null &&
             !representatives.any(
               (row) => _asInt(row['id']) == selectedRepresentativeId,
@@ -7696,7 +7707,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       if (!mounted) return;
       setState(() {
         isLoading = false;
-        errorMessage = 'Could not load recent reports.';
+        errorMessage = 'Could not load reports.';
       });
     }
   }
@@ -7722,11 +7733,35 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     }).toList();
   }
 
+  Future<void> _updateState(Map<String, dynamic> report, {
+    bool? isRead,
+    bool? isBookmarked,
+  }) async {
+    final id = _asInt(report['id']);
+    if (id == null) return;
+    final response = await apiClient.patch(
+      '/reports/$id/state/',
+      body: {
+        if (isRead != null) 'is_read': isRead,
+        if (isBookmarked != null) 'is_bookmarked': isBookmarked,
+      },
+    );
+    if (response.statusCode != 200) throw Exception();
+    if (isRead != null) report['is_read'] = isRead;
+    if (isBookmarked != null) report['is_bookmarked'] = isBookmarked;
+    if (mounted) {
+      setState(() {
+        unreadCount += isRead == true ? -1 : isRead == false ? 1 : 0;
+        bookmarkedCount += isBookmarked == true ? 1 : isBookmarked == false ? -1 : 0;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final filtered = filteredReports;
     return Scaffold(
-      appBar: AppBar(title: const Text('Recent Reports')),
+      appBar: AppBar(title: const Text('Reports')),
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
@@ -7757,6 +7792,19 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       border: OutlineInputBorder(),
                     ),
                     onChanged: (value) => setState(() => searchText = value),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(value: 'recent', label: Text('Recent Reports')),
+                      ButtonSegment(value: 'all', label: Text('All Reports')),
+                      ButtonSegment(value: 'bookmarked', label: Text('Bookmarked ($bookmarkedCount)')),
+                    ],
+                    selected: {selectedView},
+                    onSelectionChanged: (selection) {
+                      setState(() => selectedView = selection.first);
+                      _loadReports();
+                    },
                   ),
                   const SizedBox(height: 12),
                   SegmentedButton<String>(
@@ -7801,9 +7849,28 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     onChanged: (value) =>
                         setState(() => selectedRepresentativeId = value),
                   ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedGovernorate,
+                    decoration: const InputDecoration(
+                      labelText: 'Governorate',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('All Governorates')),
+                      ...governorates.map((row) => DropdownMenuItem<String?>(
+                        value: row['name']?.toString(),
+                        child: Text('${row['name']} · today ${row['today_count'] ?? 0}'),
+                      )),
+                    ],
+                    onChanged: (value) {
+                      setState(() => selectedGovernorate = value);
+                      _loadReports();
+                    },
+                  ),
                   const SizedBox(height: 20),
                   Text(
-                    '${filtered.length} Reports',
+                    '$unreadCount unread · ${filtered.length} Reports',
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -7823,6 +7890,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     ...filtered.map(
                       (report) => _AdminRecentReportCard(
                         report: report,
+                        onStateChanged: ({bool? isRead, bool? isBookmarked}) =>
+                            _updateState(report, isRead: isRead, isBookmarked: isBookmarked),
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -7843,7 +7912,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
 class _AdminRecentReportCard extends StatelessWidget {
   final Map<String, dynamic> report;
   final VoidCallback onTap;
-  const _AdminRecentReportCard({required this.report, required this.onTap});
+  final Future<void> Function({bool? isRead, bool? isBookmarked}) onStateChanged;
+  const _AdminRecentReportCard({required this.report, required this.onTap, required this.onStateChanged});
 
   @override
   Widget build(BuildContext context) {
@@ -7851,8 +7921,11 @@ class _AdminRecentReportCard extends StatelessWidget {
     final customer = report['customer_name']?.toString().trim() ?? '';
     final representative =
         report['representative_name']?.toString().trim() ?? '';
+    final isRead = report['is_read'] == true;
+    final isBookmarked = report['is_bookmarked'] == true;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
+      color: isRead ? null : Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.35),
       child: ListTile(
         onTap: onTap,
         contentPadding: const EdgeInsets.all(16),
@@ -7865,9 +7938,9 @@ class _AdminRecentReportCard extends StatelessWidget {
                 : Icons.description_outlined,
           ),
         ),
-        title: Text(
-          customer.isEmpty ? 'Unknown customer' : customer,
-          style: const TextStyle(fontWeight: FontWeight.bold),
+          title: Text(
+            customer.isEmpty ? 'Unknown customer' : customer,
+            style: TextStyle(fontWeight: isRead ? FontWeight.normal : FontWeight.bold),
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -7885,7 +7958,16 @@ class _AdminRecentReportCard extends StatelessWidget {
             ),
           ],
         ),
-        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+         trailing: PopupMenuButton<String>(
+           onSelected: (value) => onStateChanged(
+             isRead: value == 'read' ? true : value == 'unread' ? false : null,
+             isBookmarked: value == 'bookmark' ? !isBookmarked : value == 'unbookmark' ? false : null,
+           ),
+           itemBuilder: (_) => [
+             PopupMenuItem(value: isRead ? 'unread' : 'read', child: Text(isRead ? 'Mark as unread' : 'Mark as read')),
+             PopupMenuItem(value: isBookmarked ? 'unbookmark' : 'bookmark', child: Text(isBookmarked ? 'Remove bookmark' : 'Bookmark')),
+           ],
+         ),
       ),
     );
   }
@@ -7956,6 +8038,23 @@ class _AdminRecentReportDetailsPageState
     }
   }
 
+  Future<void> _updateState({bool? isRead, bool? isBookmarked}) async {
+    final current = report;
+    if (current == null) return;
+    final response = await apiClient.patch(
+      '/reports/${widget.reportId}/state/',
+      body: {
+        if (isRead != null) 'is_read': isRead,
+        if (isBookmarked != null) 'is_bookmarked': isBookmarked,
+      },
+    );
+    if (response.statusCode != 200) throw Exception();
+    setState(() {
+      if (isRead != null) current['is_read'] = isRead;
+      if (isBookmarked != null) current['is_bookmarked'] = isBookmarked;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -8018,6 +8117,31 @@ class _AdminRecentReportDetailsPageState
                       ],
                     ),
                   ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.tonal(
+                      onPressed: () => _updateState(
+                        isRead: report!['is_read'] == true ? false : true,
+                      ),
+                      child: Text(report!['is_read'] == true
+                          ? 'Mark as unread'
+                          : 'Mark as read'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _updateState(
+                        isBookmarked: report!['is_bookmarked'] != true,
+                      ),
+                      icon: Icon(report!['is_bookmarked'] == true
+                          ? Icons.bookmark
+                          : Icons.bookmark_border),
+                      label: Text(report!['is_bookmarked'] == true
+                          ? 'Remove bookmark'
+                          : 'Bookmark'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 const Text(

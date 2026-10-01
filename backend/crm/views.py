@@ -24,6 +24,7 @@ from .models import (
     Representative,
     RepresentativeLeave,
     VisitReport,
+    VisitReportUserState,
 )
 from .permissions import (
     CustomerEventAccessPermission,
@@ -650,7 +651,9 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
 
         queryset = VisitReport.objects.select_related(
             "doctor",
+            "doctor__area",
             "pharmacy",
+            "pharmacy__area",
             "representative",
             "representative__user",
             "representative__manager",
@@ -662,6 +665,35 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             queryset = queryset.filter(doctor_id=doctor_id)
         if pharmacy_id:
             queryset = queryset.filter(pharmacy_id=pharmacy_id)
+
+        report_view = self.request.query_params.get("view")
+        if report_view in {"recent", "all", "bookmarked"}:
+            queryset = queryset.filter(is_draft=False)
+        if report_view == "recent":
+            queryset = queryset.filter(
+                visit_date__gte=timezone.localdate() - timedelta(days=6),
+                visit_date__lte=timezone.localdate(),
+            )
+        elif report_view == "bookmarked":
+            queryset = queryset.filter(
+                user_states__user=user,
+                user_states__is_bookmarked=True,
+            )
+
+        governorate = self.request.query_params.get("governorate")
+        if governorate:
+            if governorate == "Unspecified":
+                queryset = queryset.filter(
+                    Q(doctor__area__governorate__isnull=True)
+                    | Q(doctor__area__governorate="")
+                    | Q(pharmacy__area__governorate__isnull=True)
+                    | Q(pharmacy__area__governorate="")
+                )
+            else:
+                queryset = queryset.filter(
+                    Q(doctor__area__governorate=governorate)
+                    | Q(pharmacy__area__governorate=governorate)
+                )
 
         if role == "general_manager":
             return queryset
@@ -691,7 +723,9 @@ class VisitReportDetailView(
 
         queryset = VisitReport.objects.select_related(
             "doctor",
+            "doctor__area",
             "pharmacy",
+            "pharmacy__area",
             "representative",
             "representative__user",
             "representative__manager",
@@ -711,6 +745,74 @@ class VisitReportDetailView(
             )
 
         return queryset.none()
+
+
+def _manager_report_queryset(user):
+    role = get_user_role(user)
+    queryset = VisitReport.objects.filter(is_draft=False).select_related(
+        "doctor__area",
+        "pharmacy__area",
+        "representative__user",
+        "representative__manager",
+    )
+    if role == "general_manager":
+        return queryset
+    if role == "manager":
+        return queryset.filter(representative__manager=user.manager_profile)
+    return queryset.none()
+
+
+class VisitReportMetadataView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        queryset = _manager_report_queryset(request.user)
+        if not queryset.exists():
+            return Response({"unread_count": 0, "bookmarked_count": 0, "governorates": []})
+        states = VisitReportUserState.objects.filter(
+            user=request.user,
+            report__in=queryset,
+        )
+        today = timezone.localdate()
+        today_reports = queryset.filter(visit_date=today)
+        counts = {}
+        for report in queryset:
+            area = report.doctor.area if report.doctor else report.pharmacy.area
+            name = area.governorate if area and area.governorate else None
+            counts[name or "Unspecified"] = 0
+        for report in today_reports:
+            area = report.doctor.area if report.doctor else report.pharmacy.area
+            name = area.governorate if area and area.governorate else None
+            key = name or "Unspecified"
+            counts[key] = counts.get(key, 0) + 1
+        return Response({
+            "unread_count": queryset.exclude(user_states__user=request.user, user_states__is_read=True).count(),
+            "bookmarked_count": states.filter(is_bookmarked=True, report__in=queryset).count(),
+            "governorates": [
+                {"name": name, "today_count": count}
+                for name, count in sorted(counts.items(), key=lambda item: item[0].casefold())
+            ],
+        })
+
+
+class VisitReportStateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_report(self, request, pk):
+        return get_object_or_404(_manager_report_queryset(request.user), pk=pk)
+
+    def patch(self, request, pk):
+        report = self._get_report(request, pk)
+        state, _ = VisitReportUserState.objects.get_or_create(
+            report=report,
+            user=request.user,
+        )
+        if "is_read" in request.data:
+            state.is_read = bool(request.data["is_read"])
+        if "is_bookmarked" in request.data:
+            state.is_bookmarked = bool(request.data["is_bookmarked"])
+        state.save(update_fields=["is_read", "is_bookmarked", "updated_at"])
+        return Response({"is_read": state.is_read, "is_bookmarked": state.is_bookmarked})
 
 class DraftReportListView(generics.ListAPIView):
     serializer_class = VisitReportSerializer

@@ -101,6 +101,7 @@ class AreaSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "governorate",
         ]
 
 
@@ -677,6 +678,9 @@ class VisitReportSerializer(serializers.ModelSerializer):
     representative_name = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     customer_type = serializers.SerializerMethodField()
+    governorate = serializers.SerializerMethodField()
+    is_read = serializers.SerializerMethodField()
+    is_bookmarked = serializers.SerializerMethodField()
 
     class Meta:
         model = VisitReport
@@ -688,6 +692,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "pharmacy_name",
             "customer_name",
             "customer_type",
+            "governorate",
             "representative",
             "representative_name",
             "visit_date",
@@ -695,6 +700,8 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "is_draft",
             "created_at",
             "updated_at",
+            "is_read",
+            "is_bookmarked",
         ]
 
         read_only_fields = [
@@ -726,6 +733,28 @@ class VisitReportSerializer(serializers.ModelSerializer):
             return "pharmacy"
 
         return None
+
+    def get_governorate(self, obj):
+        area = obj.doctor.area if obj.doctor else obj.pharmacy.area if obj.pharmacy else None
+        return area.governorate if area and area.governorate else None
+
+    def _user_state(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return None
+        state = next(iter(getattr(obj, "user_states", []).all()), None)
+        if state is not None and state.user_id == user.id:
+            return state
+        return obj.user_states.filter(user=user).first()
+
+    def get_is_read(self, obj):
+        state = self._user_state(obj)
+        return bool(state and state.is_read)
+
+    def get_is_bookmarked(self, obj):
+        state = self._user_state(obj)
+        return bool(state and state.is_bookmarked)
 
     def validate(self, attrs):
         request = self.context.get("request")
