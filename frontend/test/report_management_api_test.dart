@@ -1,7 +1,8 @@
 import 'dart:convert';
 
 import 'package:frontend/core/api_client.dart';
-import 'package:frontend/main.dart' show representativeSelectionLabel;
+import 'package:frontend/main.dart'
+    show AdminRecentReportsPage, representativeSelectionLabel, apiClient;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -52,4 +53,102 @@ void main() {
       'is_bookmarked': true,
     });
   });
+
+  testWidgets(
+    'details read toggle synchronizes parent card and unread count in both directions',
+    (tester) async {
+      var isRead = false;
+      final stateRequests = <bool>[];
+      final client = ApiClient(
+        client: _Client((incoming) async {
+          final path = incoming.url.path;
+          if (incoming.method == 'PATCH') {
+            final body = jsonDecode((incoming as http.Request).body)
+                as Map<String, dynamic>;
+            isRead = body['is_read'] as bool;
+            stateRequests.add(isRead);
+            return _response({'is_read': isRead, 'is_bookmarked': false});
+          }
+          if (path == '/api/reports/42/') {
+            return _response({
+              'id': 42,
+              'doctor': 7,
+              'pharmacy': null,
+              'customer_name': 'Customer',
+              'customer_type': 'doctor',
+              'representative': 3,
+              'representative_name': 'Alaa Alashkar',
+              'governorate': 'Damascus',
+              'visit_date': '2026-10-01',
+              'report': 'Report body',
+              'is_draft': false,
+              'is_read': isRead,
+              'is_bookmarked': false,
+            });
+          }
+          if (path == '/api/reports/') {
+            return _response([
+              {
+                'id': 42,
+                'customer_name': 'Customer',
+                'customer_type': 'doctor',
+                'representative': 3,
+                'representative_name': 'Alaa Alashkar',
+                'governorate': 'Damascus',
+                'visit_date': '2026-10-01',
+                'report': 'Report body',
+                'is_draft': false,
+                'is_read': isRead,
+                'is_bookmarked': false,
+              },
+            ]);
+          }
+          if (path == '/api/representatives/') {
+            return _response([
+              {
+                'id': 3,
+                'full_name': 'Alaa Alashkar',
+                'unread_report_count': isRead ? 0 : 1,
+              },
+            ]);
+          }
+          if (path == '/api/reports/metadata/') {
+            return _response({
+              'unread_count': isRead ? 0 : 1,
+              'bookmarked_count': 0,
+              'governorates': [
+                {'name': 'Damascus', 'unread_count': isRead ? 0 : 1},
+              ],
+            });
+          }
+          throw StateError('Unexpected request: $path');
+        }),
+      )..token = 'manager-token';
+      apiClient = client;
+
+      await tester.pumpWidget(
+        const MaterialApp(home: AdminRecentReportsPage()),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Customer'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Mark as read'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark as unread'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0 unread'), findsOneWidget);
+
+      await tester.tap(find.text('Customer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mark as unread'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mark as read'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 unread'), findsOneWidget);
+      expect(stateRequests, [true, false]);
+    },
+  );
 }

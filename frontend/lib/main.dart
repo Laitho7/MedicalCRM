@@ -7744,6 +7744,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   }) async {
     final id = _asInt(report['id']);
     if (id == null) return;
+    final wasRead = report['is_read'] == true;
+    final wasBookmarked = report['is_bookmarked'] == true;
     final response = await apiClient.patch(
       '/reports/$id/state/',
       body: {
@@ -7756,8 +7758,12 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     if (isBookmarked != null) report['is_bookmarked'] = isBookmarked;
     if (mounted) {
       setState(() {
-        unreadCount += isRead == true ? -1 : isRead == false ? 1 : 0;
-        bookmarkedCount += isBookmarked == true ? 1 : isBookmarked == false ? -1 : 0;
+        if (isRead != null && wasRead != isRead) {
+          unreadCount += isRead ? -1 : 1;
+        }
+        if (isBookmarked != null && wasBookmarked != isBookmarked) {
+          bookmarkedCount += isBookmarked ? 1 : -1;
+        }
       });
     }
   }
@@ -7902,6 +7908,14 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                           MaterialPageRoute(
                             builder: (_) => AdminRecentReportDetailsPage(
                               reportId: _asInt(report['id'])!,
+                              onStateChanged: ({
+                                bool? isRead,
+                                bool? isBookmarked,
+                              }) => _updateState(
+                                report,
+                                isRead: isRead,
+                                isBookmarked: isBookmarked,
+                              ),
                             ),
                           ),
                         ),
@@ -7996,7 +8010,14 @@ class _AdminRecentReportCard extends StatelessWidget {
 
 class AdminRecentReportDetailsPage extends StatefulWidget {
   final int reportId;
-  const AdminRecentReportDetailsPage({super.key, required this.reportId});
+  final Future<void> Function({bool? isRead, bool? isBookmarked})
+  onStateChanged;
+
+  const AdminRecentReportDetailsPage({
+    super.key,
+    required this.reportId,
+    required this.onStateChanged,
+  });
 
   @override
   State<AdminRecentReportDetailsPage> createState() =>
@@ -8062,18 +8083,22 @@ class _AdminRecentReportDetailsPageState
   Future<void> _updateState({bool? isRead, bool? isBookmarked}) async {
     final current = report;
     if (current == null) return;
-    final response = await apiClient.patch(
-      '/reports/${widget.reportId}/state/',
-      body: {
-        if (isRead != null) 'is_read': isRead,
-        if (isBookmarked != null) 'is_bookmarked': isBookmarked,
-      },
-    );
-    if (response.statusCode != 200) throw Exception();
-    setState(() {
-      if (isRead != null) current['is_read'] = isRead;
-      if (isBookmarked != null) current['is_bookmarked'] = isBookmarked;
-    });
+    try {
+      await widget.onStateChanged(
+        isRead: isRead,
+        isBookmarked: isBookmarked,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (isRead != null) current['is_read'] = isRead;
+        if (isBookmarked != null) current['is_bookmarked'] = isBookmarked;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update report state.')),
+      );
+    }
   }
 
   @override
