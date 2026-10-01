@@ -805,8 +805,6 @@ class VisitReportMetadataView(APIView):
             user=request.user,
             report__in=queryset,
         )
-        today = timezone.localdate()
-        today_reports = queryset.filter(visit_date=today)
         role = get_user_role(request.user)
         if role == "general_manager":
             visible_governorates = list(REPORT_GOVERNORATES)
@@ -824,7 +822,16 @@ class VisitReportMetadataView(APIView):
             )
 
         counts = {name: 0 for name in visible_governorates}
+        read_report_ids = set(
+            VisitReportUserState.objects.filter(
+                user=request.user,
+                report__in=queryset,
+                is_read=True,
+            ).values_list("report_id", flat=True)
+        )
         for report in queryset:
+            if report.id in read_report_ids:
+                continue
             representative = report.representative
             if representative is None:
                 representative = (
@@ -840,24 +847,7 @@ class VisitReportMetadataView(APIView):
                 else None
             )
             if governorate in counts:
-                counts[governorate] = 0
-        for report in today_reports:
-            representative = report.representative
-            if representative is None:
-                representative = (
-                    report.doctor.representative
-                    if report.doctor
-                    else report.pharmacy.representative
-                    if report.pharmacy
-                    else None
-                )
-            key = (
-                representative.governorate
-                if representative and representative.governorate
-                else None
-            )
-            if key in counts:
-                counts[key] += 1
+                counts[governorate] += 1
         return Response({
             "unread_count": queryset.exclude(
                 user_states__user=request.user,
@@ -865,7 +855,7 @@ class VisitReportMetadataView(APIView):
             ).count(),
             "bookmarked_count": states.filter(is_bookmarked=True, report__in=queryset).count(),
             "governorates": [
-                {"name": name, "today_count": count}
+                {"name": name, "unread_count": count}
                 for name, count in counts.items()
             ],
         })

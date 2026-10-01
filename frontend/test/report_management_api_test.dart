@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:frontend/core/api_client.dart';
+import 'package:frontend/main.dart' show representativeSelectionLabel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -18,6 +19,16 @@ http.StreamedResponse _response(Object body) => http.StreamedResponse(
     );
 
 void main() {
+  test('representative selection keeps zero unread counts visible', () {
+    expect(
+      representativeSelectionLabel({
+        'full_name': 'Alaa Alashkar',
+        'unread_report_count': 0,
+      }),
+      'Alaa Alashkar · 0 unread',
+    );
+  });
+
   test('report state action is a private read/bookmark PATCH', () async {
     late http.BaseRequest request;
     final client = ApiClient(

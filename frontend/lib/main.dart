@@ -6175,6 +6175,11 @@ String _managerDisplayName(Map<String, dynamic> item) {
   return name.isEmpty ? item['username']?.toString() ?? 'Manager' : name;
 }
 
+String representativeSelectionLabel(Map<String, dynamic> item) {
+  final unread = _asInt(item['unread_report_count']) ?? 0;
+  return '${_representativeDisplayName(item)} · $unread unread';
+}
+
 String _representativeDisplayName(Map<String, dynamic> item) {
   final name = item['full_name']?.toString().trim() ?? '';
   return name.isEmpty ? item['username']?.toString() ?? 'Representative' : name;
@@ -7841,7 +7846,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         (representative) => DropdownMenuItem<int?>(
                           value: _asInt(representative['id']),
                           child: Text(
-                            _representativeDisplayName(representative),
+                            representativeSelectionLabel(representative),
                           ),
                         ),
                       ),
@@ -7860,7 +7865,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       const DropdownMenuItem<String?>(value: null, child: Text('All Governorates')),
                       ...governorates.map((row) => DropdownMenuItem<String?>(
                         value: row['name']?.toString(),
-                        child: Text('${row['name']} · today ${row['today_count'] ?? 0}'),
+                        child: Text('${row['name']} · unread ${row['unread_count'] ?? 0}'),
                       )),
                     ],
                     onChanged: (value) {

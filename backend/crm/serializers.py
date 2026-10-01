@@ -308,6 +308,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
 
     full_name = serializers.SerializerMethodField()
     manager_name = serializers.SerializerMethodField()
+    unread_report_count = serializers.SerializerMethodField()
 
     area_name = RepresentativeAreaNameField(required=False, allow_blank=False)
 
@@ -330,6 +331,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
             "email",
             "manager",
             "manager_name",
+            "unread_report_count",
             "area",
             "area_name",
             "phone",
@@ -348,6 +350,20 @@ class RepresentativeSerializer(serializers.ModelSerializer):
             obj.manager.user.get_full_name()
             or obj.manager.user.username
         )
+
+    def get_unread_report_count(self, obj):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        role = get_user_role_for_serializer(user)
+        if role not in {"manager", "general_manager"}:
+            return 0
+        return VisitReport.objects.filter(
+            representative=obj,
+            is_draft=False,
+        ).exclude(
+            user_states__user=user,
+            user_states__is_read=True,
+        ).count()
 
     def validate_area_name(self, value):
         return value.strip()

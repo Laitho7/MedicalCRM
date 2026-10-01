@@ -142,11 +142,32 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertFalse(other_user_view.data["is_read"])
         self.assertFalse(other_user_view.data["is_bookmarked"])
 
-    def test_metadata_reports_governorate_today_counts(self):
+    def test_representative_unread_counts_are_personal_and_cross_tab(self):
+        self.authenticate(self.manager_user)
+        representatives = self.client.get(reverse("representative-list-create"))
+        self.assertEqual(representatives.status_code, status.HTTP_200_OK)
+        self.assertEqual(representatives.data[0]["unread_report_count"], 2)
+
+        self.client.patch(
+            reverse("report-state", args=[self.recent_report.id]),
+            {"is_read": True},
+            format="json",
+        )
+        representatives = self.client.get(reverse("representative-list-create"))
+        self.assertEqual(representatives.data[0]["unread_report_count"], 1)
+
+        self.authenticate(self.general_user)
+        representatives = self.client.get(reverse("representative-list-create"))
+        manager_rep = next(
+            row for row in representatives.data if row["id"] == self.rep.id
+        )
+        self.assertEqual(manager_rep["unread_report_count"], 2)
+
+    def test_metadata_reports_governorate_unread_counts(self):
         self.authenticate(self.manager_user)
         response = self.client.get(reverse("report-metadata"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data["governorates"], [{"name": "Damascus", "today_count": 1}])
+        self.assertEqual(response.data["governorates"], [{"name": "Damascus", "unread_count": 2}])
 
         by_representative = self.client.get(
             reverse("report-list-create"),
@@ -164,11 +185,11 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertEqual(
             general_metadata.data["governorates"],
             [
-                {"name": "Damascus", "today_count": 1},
-                {"name": "Aleppo", "today_count": 0},
-                {"name": "Homs", "today_count": 0},
-                {"name": "Latakia", "today_count": 0},
-                {"name": "Tartus", "today_count": 0},
+                {"name": "Damascus", "unread_count": 2},
+                {"name": "Aleppo", "unread_count": 0},
+                {"name": "Homs", "unread_count": 0},
+                {"name": "Latakia", "unread_count": 0},
+                {"name": "Tartus", "unread_count": 0},
             ],
         )
 
