@@ -787,20 +787,43 @@ def _manager_report_queryset(user):
     return queryset.none()
 
 
+REPORT_GOVERNORATES = (
+    "Damascus",
+    "Aleppo",
+    "Homs",
+    "Latakia",
+    "Tartus",
+)
+
+
 class VisitReportMetadataView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         queryset = _manager_report_queryset(request.user)
-        if not queryset.exists():
-            return Response({"unread_count": 0, "bookmarked_count": 0, "governorates": []})
         states = VisitReportUserState.objects.filter(
             user=request.user,
             report__in=queryset,
         )
         today = timezone.localdate()
         today_reports = queryset.filter(visit_date=today)
-        counts = {}
+        role = get_user_role(request.user)
+        if role == "general_manager":
+            visible_governorates = list(REPORT_GOVERNORATES)
+        else:
+            visible_governorates = list(
+                Representative.objects.filter(
+                    manager=request.user.manager_profile,
+                    governorate__in=REPORT_GOVERNORATES,
+                )
+                .values_list("governorate", flat=True)
+                .distinct()
+            )
+            visible_governorates.sort(
+                key=lambda value: REPORT_GOVERNORATES.index(value)
+            )
+
+        counts = {name: 0 for name in visible_governorates}
         for report in queryset:
             representative = report.representative
             if representative is None:
@@ -811,7 +834,13 @@ class VisitReportMetadataView(APIView):
                     if report.pharmacy
                     else None
                 )
-            counts[representative.governorate if representative and representative.governorate else "Unspecified"] = 0
+            governorate = (
+                representative.governorate
+                if representative and representative.governorate
+                else None
+            )
+            if governorate in counts:
+                counts[governorate] = 0
         for report in today_reports:
             representative = report.representative
             if representative is None:
@@ -822,14 +851,22 @@ class VisitReportMetadataView(APIView):
                     if report.pharmacy
                     else None
                 )
-            key = representative.governorate if representative and representative.governorate else "Unspecified"
-            counts[key] = counts.get(key, 0) + 1
+            key = (
+                representative.governorate
+                if representative and representative.governorate
+                else None
+            )
+            if key in counts:
+                counts[key] += 1
         return Response({
-            "unread_count": queryset.exclude(user_states__user=request.user, user_states__is_read=True).count(),
+            "unread_count": queryset.exclude(
+                user_states__user=request.user,
+                user_states__is_read=True,
+            ).count(),
             "bookmarked_count": states.filter(is_bookmarked=True, report__in=queryset).count(),
             "governorates": [
                 {"name": name, "today_count": count}
-                for name, count in sorted(counts.items(), key=lambda item: item[0].casefold())
+                for name, count in counts.items()
             ],
         })
 

@@ -159,6 +159,19 @@ class ReportManagementTests(CRMAPITestCase):
         )
         self.assertEqual(area_governorate_must_not_leak.data, [])
 
+        self.authenticate(self.general_user)
+        general_metadata = self.client.get(reverse("report-metadata"))
+        self.assertEqual(
+            general_metadata.data["governorates"],
+            [
+                {"name": "Damascus", "today_count": 1},
+                {"name": "Aleppo", "today_count": 0},
+                {"name": "Homs", "today_count": 0},
+                {"name": "Latakia", "today_count": 0},
+                {"name": "Tartus", "today_count": 0},
+            ],
+        )
+
 
 class AuthenticationTests(CRMAPITestCase):
     def test_login_returns_token_and_role(self):
