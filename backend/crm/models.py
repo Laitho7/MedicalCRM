@@ -77,6 +77,20 @@ class Manager(models.Model):
 # =========================================================
 
 class Representative(models.Model):
+    GOVERNORATE_DAMASCUS = "Damascus"
+    GOVERNORATE_ALEPPO = "Aleppo"
+    GOVERNORATE_LATakia = "Latakia"
+    GOVERNORATE_TARTUS = "Tartus"
+    GOVERNORATE_HOMS = "Homs"
+
+    GOVERNORATE_CHOICES = [
+        (GOVERNORATE_DAMASCUS, "Damascus"),
+        (GOVERNORATE_ALEPPO, "Aleppo"),
+        (GOVERNORATE_LATakia, "Latakia"),
+        (GOVERNORATE_TARTUS, "Tartus"),
+        (GOVERNORATE_HOMS, "Homs"),
+    ]
+
     user = models.OneToOneField(
         User,
         on_delete=models.CASCADE,
@@ -106,6 +120,13 @@ class Representative(models.Model):
     )
 
     is_active = models.BooleanField(default=True)
+
+    governorate = models.CharField(
+        max_length=20,
+        choices=GOVERNORATE_CHOICES,
+        blank=True,
+        null=True,
+    )
 
     def __str__(self):
         return self.user.get_full_name() or self.user.username

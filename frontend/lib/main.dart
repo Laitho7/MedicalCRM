@@ -7938,9 +7938,11 @@ class _AdminRecentReportCard extends StatelessWidget {
                 : Icons.description_outlined,
           ),
         ),
-          title: Text(
-            customer.isEmpty ? 'Unknown customer' : customer,
-            style: TextStyle(fontWeight: isRead ? FontWeight.normal : FontWeight.bold),
+        title: Text(
+          customer.isEmpty ? 'Unknown customer' : customer,
+          style: TextStyle(
+            fontWeight: isRead ? FontWeight.normal : FontWeight.bold,
+          ),
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -7950,6 +7952,8 @@ class _AdminRecentReportCard extends StatelessWidget {
               '$type • ${representative.isEmpty ? 'Unassigned' : representative}',
             ),
             Text(_reportValue(report['visit_date'])),
+            if (_reportValue(report['governorate']).isNotEmpty)
+              Text('Governorate: ${_reportValue(report['governorate'])}'),
             const SizedBox(height: 6),
             Text(
               _reportValue(report['report']),
@@ -7958,16 +7962,28 @@ class _AdminRecentReportCard extends StatelessWidget {
             ),
           ],
         ),
-         trailing: PopupMenuButton<String>(
-           onSelected: (value) => onStateChanged(
-             isRead: value == 'read' ? true : value == 'unread' ? false : null,
-             isBookmarked: value == 'bookmark' ? !isBookmarked : value == 'unbookmark' ? false : null,
-           ),
-           itemBuilder: (_) => [
-             PopupMenuItem(value: isRead ? 'unread' : 'read', child: Text(isRead ? 'Mark as unread' : 'Mark as read')),
-             PopupMenuItem(value: isBookmarked ? 'unbookmark' : 'bookmark', child: Text(isBookmarked ? 'Remove bookmark' : 'Bookmark')),
-           ],
-         ),
+        trailing: PopupMenuButton<String>(
+          onSelected: (value) => onStateChanged(
+            isRead: value == 'read' ? true : value == 'unread' ? false : null,
+            isBookmarked: value == 'bookmark'
+                ? !isBookmarked
+                : value == 'unbookmark'
+                ? false
+                : null,
+          ),
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              value: isRead ? 'unread' : 'read',
+              child: Text(isRead ? 'Mark as unread' : 'Mark as read'),
+            ),
+            PopupMenuItem(
+              value: isBookmarked ? 'unbookmark' : 'bookmark',
+              child: Text(
+                isBookmarked ? 'Remove bookmark' : 'Bookmark',
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -8098,6 +8114,13 @@ class _AdminRecentReportDetailsPageState
                           value: report!['representative'] == null
                               ? 'Unassigned'
                               : _reportValue(report!['representative_name']),
+                        ),
+                        const Divider(),
+                        _AdminInfoRow(
+                          label: 'Governorate',
+                          value: _reportValue(report!['governorate']).isEmpty
+                              ? 'Unspecified'
+                              : _reportValue(report!['governorate']),
                         ),
                         const Divider(),
                         _AdminInfoRow(

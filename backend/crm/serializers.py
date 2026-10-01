@@ -334,6 +334,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
             "area_name",
             "phone",
             "is_active",
+            "governorate",
         ]
 
     def get_full_name(self, obj):
@@ -735,8 +736,16 @@ class VisitReportSerializer(serializers.ModelSerializer):
         return None
 
     def get_governorate(self, obj):
-        area = obj.doctor.area if obj.doctor else obj.pharmacy.area if obj.pharmacy else None
-        return area.governorate if area and area.governorate else None
+        representative = obj.representative
+        if representative is None:
+            representative = (
+                obj.doctor.representative
+                if obj.doctor
+                else obj.pharmacy.representative
+                if obj.pharmacy
+                else None
+            )
+        return representative.governorate if representative else None
 
     def _user_state(self, obj):
         request = self.context.get("request")

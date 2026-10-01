@@ -104,8 +104,8 @@ class ReportManagementTests(CRMAPITestCase):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        cls.area.governorate = "Damascus"
-        cls.area.save(update_fields=["governorate"])
+        cls.rep.governorate = "Damascus"
+        cls.rep.save(update_fields=["governorate"])
         today = timezone.localdate()
         cls.recent_report = VisitReport.objects.create(
             doctor=cls.doctor, representative=cls.rep, visit_date=today, report="Recent report"
@@ -147,6 +147,17 @@ class ReportManagementTests(CRMAPITestCase):
         response = self.client.get(reverse("report-metadata"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["governorates"], [{"name": "Damascus", "today_count": 1}])
+
+        by_representative = self.client.get(
+            reverse("report-list-create"),
+            {"view": "recent", "governorate": "Damascus"},
+        )
+        self.assertEqual([row["id"] for row in by_representative.data], [self.recent_report.id])
+        area_governorate_must_not_leak = self.client.get(
+            reverse("report-list-create"),
+            {"view": "recent", "governorate": "Homs"},
+        )
+        self.assertEqual(area_governorate_must_not_leak.data, [])
 
 
 class AuthenticationTests(CRMAPITestCase):

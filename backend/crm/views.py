@@ -651,9 +651,9 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
 
         queryset = VisitReport.objects.select_related(
             "doctor",
-            "doctor__area",
+            "doctor__representative",
             "pharmacy",
-            "pharmacy__area",
+            "pharmacy__representative",
             "representative",
             "representative__user",
             "representative__manager",
@@ -684,15 +684,40 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
         if governorate:
             if governorate == "Unspecified":
                 queryset = queryset.filter(
-                    Q(doctor__area__governorate__isnull=True)
-                    | Q(doctor__area__governorate="")
-                    | Q(pharmacy__area__governorate__isnull=True)
-                    | Q(pharmacy__area__governorate="")
+                    Q(representative__isnull=False, representative__governorate__isnull=True)
+                    | Q(representative__isnull=False, representative__governorate="")
+                    | Q(
+                        representative__isnull=True,
+                        doctor__isnull=False,
+                        doctor__representative__governorate__isnull=True,
+                    )
+                    | Q(
+                        representative__isnull=True,
+                        doctor__isnull=False,
+                        doctor__representative__governorate="",
+                    )
+                    | Q(
+                        representative__isnull=True,
+                        pharmacy__isnull=False,
+                        pharmacy__representative__governorate__isnull=True,
+                    )
+                    | Q(
+                        representative__isnull=True,
+                        pharmacy__isnull=False,
+                        pharmacy__representative__governorate="",
+                    )
                 )
             else:
                 queryset = queryset.filter(
-                    Q(doctor__area__governorate=governorate)
-                    | Q(pharmacy__area__governorate=governorate)
+                    Q(representative__governorate=governorate)
+                    | Q(
+                        representative__isnull=True,
+                        doctor__representative__governorate=governorate,
+                    )
+                    | Q(
+                        representative__isnull=True,
+                        pharmacy__representative__governorate=governorate,
+                    )
                 )
 
         if role == "general_manager":
@@ -723,9 +748,9 @@ class VisitReportDetailView(
 
         queryset = VisitReport.objects.select_related(
             "doctor",
-            "doctor__area",
+            "doctor__representative",
             "pharmacy",
-            "pharmacy__area",
+            "pharmacy__representative",
             "representative",
             "representative__user",
             "representative__manager",
@@ -750,8 +775,8 @@ class VisitReportDetailView(
 def _manager_report_queryset(user):
     role = get_user_role(user)
     queryset = VisitReport.objects.filter(is_draft=False).select_related(
-        "doctor__area",
-        "pharmacy__area",
+        "doctor__representative",
+        "pharmacy__representative",
         "representative__user",
         "representative__manager",
     )
@@ -777,13 +802,27 @@ class VisitReportMetadataView(APIView):
         today_reports = queryset.filter(visit_date=today)
         counts = {}
         for report in queryset:
-            area = report.doctor.area if report.doctor else report.pharmacy.area
-            name = area.governorate if area and area.governorate else None
-            counts[name or "Unspecified"] = 0
+            representative = report.representative
+            if representative is None:
+                representative = (
+                    report.doctor.representative
+                    if report.doctor
+                    else report.pharmacy.representative
+                    if report.pharmacy
+                    else None
+                )
+            counts[representative.governorate if representative and representative.governorate else "Unspecified"] = 0
         for report in today_reports:
-            area = report.doctor.area if report.doctor else report.pharmacy.area
-            name = area.governorate if area and area.governorate else None
-            key = name or "Unspecified"
+            representative = report.representative
+            if representative is None:
+                representative = (
+                    report.doctor.representative
+                    if report.doctor
+                    else report.pharmacy.representative
+                    if report.pharmacy
+                    else None
+                )
+            key = representative.governorate if representative and representative.governorate else "Unspecified"
             counts[key] = counts.get(key, 0) + 1
         return Response({
             "unread_count": queryset.exclude(user_states__user=request.user, user_states__is_read=True).count(),
