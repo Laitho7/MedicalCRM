@@ -67,6 +67,40 @@ Future<void> _pumpHistory(
 }
 
 void main() {
+  testWidgets('report previews show Read more only after two lines', (tester) async {
+    final report = CompletedVisitReport(
+      id: 1,
+      visitDate: DateTime(2026, 9, 7),
+      createdAt: null,
+      text: 'A short report',
+      customerName: 'Doctor',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReportHistoryListTile(report: report, onTap: () {}),
+        ),
+      ),
+    );
+    expect(find.text('Read more…'), findsNothing);
+
+    final longReport = CompletedVisitReport(
+      id: 2,
+      visitDate: DateTime(2026, 9, 7),
+      createdAt: null,
+      text: List.filled(30, 'A detailed report entry').join(' '),
+      customerName: 'Doctor',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReportHistoryListTile(report: longReport, onTap: () {}),
+        ),
+      ),
+    );
+    expect(find.text('Read more…'), findsOneWidget);
+  });
+
   group('latest reports cards', () {
     final unorderedBody = jsonEncode([
       _report(1, '2026-08-01', 'older'),

@@ -5194,7 +5194,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => const AdminRecentReportsPage(),
+                            builder: (_) => AdminRecentReportsPage(role: role),
                         ),
                       );
                     },
@@ -7629,7 +7629,9 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
 }
 
 class AdminRecentReportsPage extends StatefulWidget {
-  const AdminRecentReportsPage({super.key});
+  const AdminRecentReportsPage({super.key, this.role = 'manager'});
+
+  final String role;
 
   @override
   State<AdminRecentReportsPage> createState() => _AdminRecentReportsPageState();
@@ -7768,6 +7770,50 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     }
   }
 
+  Future<bool> _deleteReport(Map<String, dynamic> report) async {
+    if (!await showDeleteReportDialog(context)) return false;
+    final id = _asInt(report['id']);
+    if (id == null) return false;
+    try {
+      final response = await apiClient.delete('/reports/$id/');
+      if (response.statusCode != 204 && response.statusCode != 200) {
+        throw Exception(_apiErrorMessage(response.body, 'Could not delete report.'));
+      }
+      if (!mounted) return true;
+      setState(() {
+        reports.removeWhere((item) => _asInt(item['id']) == id);
+        if (report['is_read'] != true) {
+          unreadCount = unreadCount > 0 ? unreadCount - 1 : 0;
+          final governorate = report['governorate']?.toString();
+          for (final row in governorates) {
+            if (row['name']?.toString() == governorate) {
+              final count = _asInt(row['unread_count']) ?? 0;
+              row['unread_count'] = count > 0 ? count - 1 : 0;
+            }
+          }
+          final representativeId = _asInt(report['representative']);
+          for (final row in representatives) {
+            if (_asInt(row['id']) == representativeId) {
+              final count = _asInt(row['unread_report_count']) ?? 0;
+              row['unread_report_count'] = count > 0 ? count - 1 : 0;
+            }
+          }
+        }
+        if (report['is_bookmarked'] == true && bookmarkedCount > 0) {
+          bookmarkedCount--;
+        }
+      });
+      return true;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+      return false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final filtered = filteredReports;
@@ -7901,6 +7947,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     ...filtered.map(
                       (report) => _AdminRecentReportCard(
                         report: report,
+                        onDelete: widget.role == 'representative'
+                            ? null
+                            : () => _deleteReport(report),
                         onStateChanged: ({bool? isRead, bool? isBookmarked}) =>
                             _updateState(report, isRead: isRead, isBookmarked: isBookmarked),
                         onTap: () => Navigator.push(
@@ -7916,6 +7965,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                 isRead: isRead,
                                 isBookmarked: isBookmarked,
                               ),
+                              onDelete: widget.role == 'representative'
+                                  ? null
+                                  : () => _deleteReport(report),
                             ),
                           ),
                         ),
@@ -7932,7 +7984,8 @@ class _AdminRecentReportCard extends StatelessWidget {
   final Map<String, dynamic> report;
   final VoidCallback onTap;
   final Future<void> Function({bool? isRead, bool? isBookmarked}) onStateChanged;
-  const _AdminRecentReportCard({required this.report, required this.onTap, required this.onStateChanged});
+  final Future<bool> Function()? onDelete;
+  const _AdminRecentReportCard({required this.report, required this.onTap, required this.onStateChanged, this.onDelete});
 
   @override
   Widget build(BuildContext context) {
@@ -7974,22 +8027,24 @@ class _AdminRecentReportCard extends StatelessWidget {
             if (_reportValue(report['governorate']).isNotEmpty)
               Text('Governorate: ${_reportValue(report['governorate'])}'),
             const SizedBox(height: 6),
-            Text(
-              _reportValue(report['report']),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
+             ReportPreviewText(text: _reportValue(report['report'])),
           ],
         ),
-        trailing: PopupMenuButton<String>(
-          onSelected: (value) => onStateChanged(
-            isRead: value == 'read' ? true : value == 'unread' ? false : null,
-            isBookmarked: value == 'bookmark'
-                ? !isBookmarked
-                : value == 'unbookmark'
-                ? false
-                : null,
-          ),
+         trailing: PopupMenuButton<String>(
+           onSelected: (value) async {
+             if (value == 'delete') {
+               await onDelete!();
+             } else {
+               await onStateChanged(
+                 isRead: value == 'read' ? true : value == 'unread' ? false : null,
+                 isBookmarked: value == 'bookmark'
+                     ? !isBookmarked
+                     : value == 'unbookmark'
+                     ? false
+                     : null,
+               );
+             }
+           },
           itemBuilder: (_) => [
             PopupMenuItem(
               value: isRead ? 'unread' : 'read',
@@ -8001,6 +8056,11 @@ class _AdminRecentReportCard extends StatelessWidget {
                 isBookmarked ? 'Remove bookmark' : 'Bookmark',
               ),
             ),
+            if (onDelete != null)
+              const PopupMenuItem(
+                value: 'delete',
+                child: Text('Delete report'),
+              ),
           ],
         ),
       ),
@@ -8012,11 +8072,13 @@ class AdminRecentReportDetailsPage extends StatefulWidget {
   final int reportId;
   final Future<void> Function({bool? isRead, bool? isBookmarked})
   onStateChanged;
+  final Future<bool> Function()? onDelete;
 
   const AdminRecentReportDetailsPage({
     super.key,
     required this.reportId,
     required this.onStateChanged,
+    this.onDelete,
   });
 
   @override
@@ -8099,6 +8161,11 @@ class _AdminRecentReportDetailsPageState
         const SnackBar(content: Text('Could not update report state.')),
       );
     }
+  }
+
+  Future<void> _deleteReport() async {
+    final deleted = await widget.onDelete?.call() ?? false;
+    if (deleted && mounted) Navigator.of(context).pop();
   }
 
   @override
@@ -8194,6 +8261,12 @@ class _AdminRecentReportDetailsPageState
                           ? 'Remove bookmark'
                           : 'Bookmark'),
                     ),
+                    if (widget.onDelete != null)
+                      OutlinedButton.icon(
+                        onPressed: _deleteReport,
+                        icon: const Icon(Icons.delete_outline),
+                        label: const Text('Delete report'),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -8215,6 +8288,64 @@ class _AdminRecentReportDetailsPageState
             ),
     );
   }
+}
+
+class ReportPreviewText extends StatelessWidget {
+  const ReportPreviewText({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: Directionality.of(context),
+          maxLines: 2,
+        )..layout(maxWidth: constraints.maxWidth);
+        final continues = painter.didExceedMaxLines;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (continues)
+              Text(
+                'Read more…',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+Future<bool> showDeleteReportDialog(BuildContext context) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Delete report?'),
+          content: const Text(
+            'This report will be permanently deleted and cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 }
 
 class _DraftReportException implements Exception {

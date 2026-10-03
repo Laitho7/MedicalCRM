@@ -278,11 +278,45 @@ class ReportHistoryListTile extends StatelessWidget {
     title: Text(reportDateText(report.visitDate)),
     subtitle: Padding(
       padding: const EdgeInsets.only(top: 6),
-      child: Text(report.text, maxLines: 3, overflow: TextOverflow.ellipsis),
+      child: _HistoryReportPreview(text: report.text),
     ),
     trailing: const Icon(Icons.open_in_new),
     onTap: onTap,
   );
+}
+
+class _HistoryReportPreview extends StatelessWidget {
+  const _HistoryReportPreview({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: Directionality.of(context),
+          maxLines: 2,
+        )..layout(maxWidth: constraints.maxWidth);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (painter.didExceedMaxLines)
+              Text(
+                'Read more…',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 Future<DateTimeRange?> _showDateRange(

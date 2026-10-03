@@ -22,6 +22,7 @@ from .models import (
     Representative,
     RepresentativeLeave,
     VisitReport,
+    VisitReportUserState,
 )
 from .services import generate_due_notifications
 from .serializers import GiftSerializer
@@ -192,6 +193,43 @@ class ReportManagementTests(CRMAPITestCase):
                 {"name": "Tartus", "unread_count": 0},
             ],
         )
+
+    def test_manager_can_delete_team_report_and_cascade_private_state(self):
+        state = VisitReportUserState.objects.create(
+            report=self.recent_report,
+            user=self.manager_user,
+            is_read=True,
+            is_bookmarked=True,
+        )
+        self.authenticate(self.manager_user)
+        response = self.client.delete(
+            reverse("report-detail", args=[self.recent_report.id])
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(VisitReport.objects.filter(pk=self.recent_report.id).exists())
+        self.assertFalse(VisitReportUserState.objects.filter(pk=state.pk).exists())
+
+    def test_general_manager_can_delete_any_report(self):
+        self.authenticate(self.general_user)
+        response = self.client.delete(
+            reverse("report-detail", args=[self.recent_report.id])
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_manager_cannot_delete_other_team_report(self):
+        other = VisitReport.objects.get(report="Other manager report")
+        self.authenticate(self.manager_user)
+        response = self.client.delete(reverse("report-detail", args=[other.id]))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(VisitReport.objects.filter(pk=other.id).exists())
+
+    def test_representative_cannot_delete_report(self):
+        self.authenticate(self.rep_user)
+        response = self.client.delete(
+            reverse("report-detail", args=[self.recent_report.id])
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(VisitReport.objects.filter(pk=self.recent_report.id).exists())
 
 
 class AuthenticationTests(CRMAPITestCase):
