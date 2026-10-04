@@ -1753,6 +1753,11 @@ class DashboardSummaryView(APIView):
                 visit_date=today,
             ).count(),
 
+            "reports_last_7_days_count": completed_reports.filter(
+                visit_date__gte=today - timedelta(days=6),
+                visit_date__lte=today,
+            ).count(),
+
             "monthly_reports_count": completed_reports.filter(
                 visit_date__gte=month_start,
                 visit_date__lte=today,

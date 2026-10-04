@@ -1695,6 +1695,79 @@ class NotificationTests(CRMAPITestCase):
         )
 
 
+class RepresentativeSelfServiceTests(CRMAPITestCase):
+    def test_representative_can_create_and_edit_own_customers_without_assignment_input(self):
+        self.authenticate(self.rep_user)
+        for route, model, name in [
+            ("doctor-list-create", Doctor, "Self-service doctor"),
+            ("pharmacy-list-create", Pharmacy, "Self-service pharmacy"),
+        ]:
+            response = self.client.post(
+                reverse(route),
+                {"name": name, "area": self.area.id, "phone": "555", "rating": "A"},
+                format="json",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            customer = model.objects.get(id=response.data["id"])
+            self.assertEqual(customer.representative_id, self.rep.id)
+            detail = route.replace("list-create", "detail")
+            updated = self.client.patch(
+                reverse(detail, args=[customer.id]),
+                {"name": f"Updated {name}", "address": "New address", "area": self.other_area.id},
+                format="json",
+            )
+            self.assertEqual(updated.status_code, status.HTTP_200_OK)
+            customer.refresh_from_db()
+            self.assertEqual(customer.name, f"Updated {name}")
+            self.assertEqual(customer.representative_id, self.rep.id)
+
+    def test_representative_cannot_read_or_modify_another_representatives_customer(self):
+        self.authenticate(self.rep_user)
+        for route, detail, customer in [
+            ("doctor-list-create", "doctor-detail", self.other_doctor),
+            ("pharmacy-list-create", "pharmacy-detail", self.other_pharmacy),
+        ]:
+            listed = self.client.get(reverse(route))
+            self.assertEqual(listed.status_code, status.HTTP_200_OK)
+            self.assertNotIn(customer.id, [row["id"] for row in listed.data])
+            self.assertEqual(self.client.get(reverse(detail, args=[customer.id])).status_code, 404)
+            self.assertEqual(
+                self.client.patch(reverse(detail, args=[customer.id]), {"name": "Nope"}).status_code,
+                status.HTTP_404_NOT_FOUND,
+            )
+            self.assertIn(
+                self.client.delete(reverse(detail, args=[customer.id])).status_code,
+                {status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND},
+            )
+
+    def test_representative_dashboard_reports_last_seven_days_is_personal_and_excludes_drafts(self):
+        today = date(2026, 10, 4)
+        VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep,
+            visit_date=today, report="today",
+        )
+        VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep,
+            visit_date=today - timedelta(days=6), report="boundary",
+        )
+        VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep,
+            visit_date=today - timedelta(days=7), report="old",
+        )
+        VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep,
+            visit_date=today, report="draft", is_draft=True,
+        )
+        VisitReport.objects.create(
+            doctor=self.other_doctor, representative=self.other_rep,
+            visit_date=today, report="other",
+        )
+        self.authenticate(self.rep_user)
+        with patch("crm.views.timezone.localdate", return_value=today):
+            response = self.client.get(reverse("dashboard-summary"))
+        self.assertEqual(response.data["reports_last_7_days_count"], 2)
+
+
 class DashboardTests(CRMAPITestCase):
     def test_due_recurring_gift_count_uses_occurrence_gift_date(self):
         today = date(2026, 8, 15)

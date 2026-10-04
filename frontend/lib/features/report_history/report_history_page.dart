@@ -268,17 +268,25 @@ class ReportHistoryListTile extends StatelessWidget {
     super.key,
     required this.report,
     required this.onTap,
+    this.customerLabel,
   });
 
   final CompletedVisitReport report;
   final VoidCallback onTap;
+  final String? customerLabel;
 
   @override
   Widget build(BuildContext context) => ListTile(
-    title: Text(reportDateText(report.visitDate)),
+    title: Text(customerLabel ?? reportDateText(report.visitDate)),
     subtitle: Padding(
       padding: const EdgeInsets.only(top: 6),
-      child: _HistoryReportPreview(text: report.text),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (customerLabel != null) Text(reportDateText(report.visitDate)),
+          _HistoryReportPreview(text: report.text),
+        ],
+      ),
     ),
     trailing: const Icon(Icons.open_in_new),
     onTap: onTap,
@@ -339,4 +347,116 @@ String _filterLabel(ReportHistoryFilter filter) => switch (filter) {
 
 class _ReportLoadException implements Exception {
   const _ReportLoadException();
+}
+
+class MyReportsPage extends StatefulWidget {
+  MyReportsPage({super.key, ApiClient? client})
+    : client = client ?? apiClient;
+
+  final ApiClient client;
+
+  @override
+  State<MyReportsPage> createState() => _MyReportsPageState();
+}
+
+class _MyReportsPageState extends State<MyReportsPage> {
+  late Future<List<CompletedVisitReport>> _reports;
+
+  @override
+  void initState() {
+    super.initState();
+    _reports = _load();
+  }
+
+  Future<List<CompletedVisitReport>> _load() async {
+    final response = await widget.client.get('/reports/?view=all');
+    if (response.statusCode != 200) throw const _ReportLoadException();
+    return parseCompletedReportsBody(response.body);
+  }
+
+  void _retry() => setState(() => _reports = _load());
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('My Reports')),
+    body: FutureBuilder<List<CompletedVisitReport>>(
+      future: _reports,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Could not load your reports.'),
+                const SizedBox(height: 12),
+                FilledButton(onPressed: _retry, child: const Text('Retry')),
+              ],
+            ),
+          );
+        }
+        final reports = snapshot.data ?? const <CompletedVisitReport>[];
+        if (reports.isEmpty) {
+          return const Center(child: Text('No submitted reports yet.'));
+        }
+        return RefreshIndicator(
+          onRefresh: () async => _retry(),
+          child: ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: reports.length,
+            itemBuilder: (context, index) {
+              final report = reports[index];
+              final type = report.customerType == 'pharmacy'
+                  ? 'Pharmacy'
+                  : 'Doctor';
+              return Card(
+                child: ReportHistoryListTile(
+                  report: report,
+                  onTap: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MyReportDetailPage(report: report),
+                    ),
+                  ),
+                  customerLabel:
+                      '${report.customerName ?? 'Unknown customer'} • $type',
+                ),
+              );
+            },
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class MyReportDetailPage extends StatelessWidget {
+  const MyReportDetailPage({super.key, required this.report});
+
+  final CompletedVisitReport report;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Report Details')),
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            report.customerName ?? 'Unknown customer',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${report.customerType == 'pharmacy' ? 'Pharmacy' : 'Doctor'} • ${reportDateText(report.visitDate)}',
+          ),
+          const Divider(height: 32),
+          Text(report.text, style: const TextStyle(fontSize: 16)),
+        ],
+      ),
+    ),
+  );
 }

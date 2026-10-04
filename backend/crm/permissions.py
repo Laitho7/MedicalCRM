@@ -114,7 +114,7 @@ class DoctorAccessPermission(BasePermission):
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
 
         if role == "representative":
-            return request.method in SAFE_METHODS or request.method == "PATCH"
+            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH"]
 
         return False
 
@@ -155,7 +155,7 @@ class PharmacyAccessPermission(BasePermission):
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
 
         if role == "representative":
-            return request.method in SAFE_METHODS or request.method == "PATCH"
+            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH"]
 
         return False
 

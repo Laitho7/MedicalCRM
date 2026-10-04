@@ -557,10 +557,11 @@ class DoctorSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         request = self.context.get("request")
         if request and get_user_role_for_serializer(request.user) == "representative":
-            allowed = {"rating", "phone", "is_supportive", "interested_in_social_media", "not_supportive_reason"}
-            forbidden = set(request.data) - allowed
-            if forbidden:
-                raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
+            if "representative" in request.data:
+                raise serializers.ValidationError({
+                    "representative": "The assigned representative is set automatically."
+                })
+            attrs["representative"] = request.user.representative_profile
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", None),
@@ -652,10 +653,11 @@ class PharmacySerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         request = self.context.get("request")
         if request and get_user_role_for_serializer(request.user) == "representative":
-            allowed = {"rating", "phone", "is_supportive", "interested_in_social_media", "not_supportive_reason"}
-            forbidden = set(request.data) - allowed
-            if forbidden:
-                raise serializers.ValidationError({field: "Representatives cannot edit this field." for field in forbidden})
+            if "representative" in request.data:
+                raise serializers.ValidationError({
+                    "representative": "The assigned representative is set automatically."
+                })
+            attrs["representative"] = request.user.representative_profile
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", None),

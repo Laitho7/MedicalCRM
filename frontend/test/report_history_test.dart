@@ -33,6 +33,8 @@ Map<String, dynamic> _report(
   'representative': 3,
   'visit_date': date,
   'report': text,
+  'customer_name': id == 2 ? 'Pharmacy Two' : 'Doctor One',
+  'customer_type': id == 2 ? 'pharmacy' : 'doctor',
   'is_draft': draft,
   'created_at': createdAt ?? '${date}T09:00:00Z',
   'updated_at': createdAt ?? '${date}T09:00:00Z',
@@ -67,7 +69,34 @@ Future<void> _pumpHistory(
 }
 
 void main() {
-  testWidgets('report previews show Read more only after two lines', (tester) async {
+  testWidgets(
+    'My Reports shows only completed reports newest first and opens details',
+    (tester) async {
+      final client = ApiClient(
+        client: _HistoryClient(
+          (request) async => _jsonResponse(200, [
+            _report(1, '2026-09-01', 'older'),
+            _report(2, '2026-09-07', 'newest'),
+            _report(3, '2026-09-08', 'draft', draft: true),
+          ]),
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(home: MyReportsPage(client: client)));
+      await tester.pumpAndSettle();
+      expect(find.text('Pharmacy Two • Pharmacy'), findsOneWidget);
+      expect(find.text('Doctor One • Doctor'), findsOneWidget);
+      expect(find.text('newest'), findsOneWidget);
+      expect(find.text('draft'), findsNothing);
+      await tester.tap(find.text('Pharmacy Two • Pharmacy'));
+      await tester.pumpAndSettle();
+      expect(find.text('Report Details'), findsOneWidget);
+      expect(find.text('newest'), findsOneWidget);
+    },
+  );
+
+  testWidgets('report previews show Read more only after two lines', (
+    tester,
+  ) async {
     final report = CompletedVisitReport(
       id: 1,
       visitDate: DateTime(2026, 9, 7),

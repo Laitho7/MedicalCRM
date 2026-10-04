@@ -37,6 +37,7 @@ class CompletedVisitReport {
     required this.createdAt,
     required this.text,
     required this.customerName,
+    this.customerType,
   });
 
   final int? id;
@@ -44,6 +45,7 @@ class CompletedVisitReport {
   final DateTime? createdAt;
   final String text;
   final String? customerName;
+  final String? customerType;
 
   factory CompletedVisitReport.fromJson(Map<String, dynamic> data) {
     final rawDate = data['visit_date'];
@@ -66,12 +68,17 @@ class CompletedVisitReport {
     if (rawCustomerName != null && rawCustomerName is! String) {
       throw const ApiResponseFormatException();
     }
+    final rawCustomerType = data['customer_type'];
+    if (rawCustomerType != null && rawCustomerType is! String) {
+      throw const ApiResponseFormatException();
+    }
     return CompletedVisitReport(
       id: apiInt(data['id']),
       visitDate: DateTime(visitDate.year, visitDate.month, visitDate.day),
       createdAt: createdAt,
       text: text,
       customerName: rawCustomerName as String?,
+      customerType: rawCustomerType as String?,
     );
   }
 }

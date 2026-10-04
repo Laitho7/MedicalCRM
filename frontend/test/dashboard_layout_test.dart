@@ -8,6 +8,10 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('representative seven-day dashboard count parses the API field', () {
+    expect(parseReportsLast7DaysCount({'reports_last_7_days_count': 4}), 4);
+  });
+
   testWidgets('dashboard overview cards fit a narrow phone layout', (
     tester,
   ) async {

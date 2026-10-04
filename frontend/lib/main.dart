@@ -188,6 +188,14 @@ int? _asInt(dynamic value) {
   return apiInt(value);
 }
 
+int parseReportsLast7DaysCount(Map<String, dynamic> data) {
+  final value = data['reports_last_7_days_count'];
+  if (value is num) return value.toInt();
+  final parsed = int.tryParse('$value');
+  if (parsed == null) throw const ApiResponseFormatException();
+  return parsed;
+}
+
 int _requiredApiInt(dynamic value) {
   return requiredApiInt(value);
 }
@@ -1200,33 +1208,36 @@ class _DoctorListPageState extends State<DoctorListPage> {
   List<Map<String, dynamic>> apiPharmacies = [];
   bool isLoadingPharmacies = true;
   String? pharmaciesError;
-  int? todayReportsCount;
-  bool isLoadingTodayReports = true;
+  int? reportsLast7DaysCount;
+  bool isLoadingReportsLast7Days = true;
 
   @override
   void initState() {
     super.initState();
     _loadDoctors();
     _loadPharmacies();
-    _loadTodayReportsCount();
+    _loadReportsLast7DaysCount();
   }
 
-  Future<void> _loadTodayReportsCount() async {
-    if (mounted) setState(() => isLoadingTodayReports = true);
+  Future<void> _loadReportsLast7DaysCount() async {
+    if (mounted) setState(() => isLoadingReportsLast7Days = true);
     try {
-      final response = await apiClient.get('/dashboard/today-reports/');
+      final response = await apiClient.get('/dashboard/');
       if (response.statusCode != 200) throw Exception();
-      final data = _decodeApiListBody(response.body);
+      final data = _decodeApiJson(response.body);
+      if (data is! Map) {
+        throw const ApiResponseFormatException();
+      }
       if (!mounted) return;
       setState(() {
-        todayReportsCount = data.length;
-        isLoadingTodayReports = false;
+        reportsLast7DaysCount = parseReportsLast7DaysCount(_asApiMap(data));
+        isLoadingReportsLast7Days = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        todayReportsCount = null;
-        isLoadingTodayReports = false;
+        reportsLast7DaysCount = null;
+        isLoadingReportsLast7Days = false;
       });
     }
   }
@@ -1345,6 +1356,36 @@ class _DoctorListPageState extends State<DoctorListPage> {
           NotificationButton(
             role: 'representative',
             signedInName: widget.representativeName,
+          ),
+          IconButton(
+            tooltip: 'My Reports',
+            icon: const Icon(Icons.assignment_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => MyReportsPage()),
+            ),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Add customer',
+            icon: const Icon(Icons.add),
+            onSelected: (value) async {
+              final saved = await Navigator.push<bool>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => _AdminEntityFormPage(
+                    entityType: value,
+                    representativeOnly: true,
+                  ),
+                ),
+              );
+              if (saved == true && mounted) {
+                await Future.wait([_loadDoctors(), _loadPharmacies()]);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'Doctor', child: Text('Add Doctor')),
+              PopupMenuItem(value: 'Pharmacy', child: Text('Add Pharmacy')),
+            ],
           ),
           PopupMenuButton<String>(
             tooltip: 'More options',
@@ -1507,27 +1548,26 @@ class _DoctorListPageState extends State<DoctorListPage> {
             Card(
               child: ListTile(
                 leading: const Icon(Icons.today),
-                title: const Text('Today Reports'),
-                subtitle: const Text('Completed reports today'),
-                trailing: isLoadingTodayReports
+                title: const Text('Reports in the last 7 days'),
+                subtitle: const Text('Your submitted reports, including today'),
+                trailing: isLoadingReportsLast7Days
                     ? const SizedBox(
                         width: 22,
                         height: 22,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : Text(
-                        todayReportsCount?.toString() ?? '—',
+                        reportsLast7DaysCount?.toString() ?? '—',
                         style: const TextStyle(
                           fontSize: 24,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                 onTap: () async {
-                  await Navigator.push(
+                  Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const TodayReportsPage()),
+                    MaterialPageRoute(builder: (_) => MyReportsPage()),
                   );
-                  _loadTodayReportsCount();
                 },
               ),
             ),
@@ -1574,7 +1614,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
                                 ),
                         ),
                       );
-                      _loadTodayReportsCount();
+                      _loadReportsLast7DaysCount();
                     },
                   );
                 },
@@ -1731,9 +1771,9 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     final saved = await Navigator.push<bool>(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => EditPharmacistInfoPage(
+                        builder: (_) => RepresentativeEntityEditPage(
+                          entityType: 'Pharmacy',
                           pharmacyId: widget.pharmacyId,
-                          pharmacistName: widget.pharmacistName,
                         ),
                       ),
                     );
@@ -2033,9 +2073,9 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
               final updated = await Navigator.push<bool>(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => EditDoctorInfoPage(
+                  builder: (_) => RepresentativeEntityEditPage(
+                    entityType: 'Doctor',
                     doctorId: widget.doctorId,
-                    doctorName: widget.doctorName,
                   ),
                 ),
               );
@@ -5194,7 +5234,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) => AdminRecentReportsPage(role: role),
+                          builder: (_) => AdminRecentReportsPage(role: role),
                         ),
                       );
                     },
@@ -7664,7 +7704,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     });
     try {
       final responses = await Future.wait([
-        apiClient.get('/reports/?view=$selectedView${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}'),
+        apiClient.get(
+          '/reports/?view=$selectedView${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}',
+        ),
         apiClient.get('/representatives/'),
         apiClient.get('/reports/metadata/'),
       ]);
@@ -7740,7 +7782,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     }).toList();
   }
 
-  Future<void> _updateState(Map<String, dynamic> report, {
+  Future<void> _updateState(
+    Map<String, dynamic> report, {
     bool? isRead,
     bool? isBookmarked,
   }) async {
@@ -7777,7 +7820,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     try {
       final response = await apiClient.delete('/reports/$id/');
       if (response.statusCode != 204 && response.statusCode != 200) {
-        throw Exception(_apiErrorMessage(response.body, 'Could not delete report.'));
+        throw Exception(
+          _apiErrorMessage(response.body, 'Could not delete report.'),
+        );
       }
       if (!mounted) return true;
       setState(() {
@@ -7807,7 +7852,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))),
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
         );
       }
       return false;
@@ -7853,9 +7900,15 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                   const SizedBox(height: 12),
                   SegmentedButton<String>(
                     segments: [
-                      ButtonSegment(value: 'recent', label: Text('Recent Reports')),
+                      ButtonSegment(
+                        value: 'recent',
+                        label: Text('Recent Reports'),
+                      ),
                       ButtonSegment(value: 'all', label: Text('All Reports')),
-                      ButtonSegment(value: 'bookmarked', label: Text('Bookmarked ($bookmarkedCount)')),
+                      ButtonSegment(
+                        value: 'bookmarked',
+                        label: Text('Bookmarked ($bookmarkedCount)'),
+                      ),
                     ],
                     selected: {selectedView},
                     onSelectionChanged: (selection) {
@@ -7914,11 +7967,18 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       border: OutlineInputBorder(),
                     ),
                     items: [
-                      const DropdownMenuItem<String?>(value: null, child: Text('All Governorates')),
-                      ...governorates.map((row) => DropdownMenuItem<String?>(
-                        value: row['name']?.toString(),
-                        child: Text('${row['name']} · unread ${row['unread_count'] ?? 0}'),
-                      )),
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('All Governorates'),
+                      ),
+                      ...governorates.map(
+                        (row) => DropdownMenuItem<String?>(
+                          value: row['name']?.toString(),
+                          child: Text(
+                            '${row['name']} · unread ${row['unread_count'] ?? 0}',
+                          ),
+                        ),
+                      ),
                     ],
                     onChanged: (value) {
                       setState(() => selectedGovernorate = value);
@@ -7951,20 +8011,23 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                             ? null
                             : () => _deleteReport(report),
                         onStateChanged: ({bool? isRead, bool? isBookmarked}) =>
-                            _updateState(report, isRead: isRead, isBookmarked: isBookmarked),
+                            _updateState(
+                              report,
+                              isRead: isRead,
+                              isBookmarked: isBookmarked,
+                            ),
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(
                             builder: (_) => AdminRecentReportDetailsPage(
                               reportId: _asInt(report['id'])!,
-                              onStateChanged: ({
-                                bool? isRead,
-                                bool? isBookmarked,
-                              }) => _updateState(
-                                report,
-                                isRead: isRead,
-                                isBookmarked: isBookmarked,
-                              ),
+                              onStateChanged:
+                                  ({bool? isRead, bool? isBookmarked}) =>
+                                      _updateState(
+                                        report,
+                                        isRead: isRead,
+                                        isBookmarked: isBookmarked,
+                                      ),
                               onDelete: widget.role == 'representative'
                                   ? null
                                   : () => _deleteReport(report),
@@ -7983,9 +8046,15 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
 class _AdminRecentReportCard extends StatelessWidget {
   final Map<String, dynamic> report;
   final VoidCallback onTap;
-  final Future<void> Function({bool? isRead, bool? isBookmarked}) onStateChanged;
+  final Future<void> Function({bool? isRead, bool? isBookmarked})
+  onStateChanged;
   final Future<bool> Function()? onDelete;
-  const _AdminRecentReportCard({required this.report, required this.onTap, required this.onStateChanged, this.onDelete});
+  const _AdminRecentReportCard({
+    required this.report,
+    required this.onTap,
+    required this.onStateChanged,
+    this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -7997,7 +8066,11 @@ class _AdminRecentReportCard extends StatelessWidget {
     final isBookmarked = report['is_bookmarked'] == true;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      color: isRead ? null : Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.35),
+      color: isRead
+          ? null
+          : Theme.of(
+              context,
+            ).colorScheme.primaryContainer.withValues(alpha: 0.35),
       child: ListTile(
         onTap: onTap,
         contentPadding: const EdgeInsets.all(16),
@@ -8027,24 +8100,28 @@ class _AdminRecentReportCard extends StatelessWidget {
             if (_reportValue(report['governorate']).isNotEmpty)
               Text('Governorate: ${_reportValue(report['governorate'])}'),
             const SizedBox(height: 6),
-             ReportPreviewText(text: _reportValue(report['report'])),
+            ReportPreviewText(text: _reportValue(report['report'])),
           ],
         ),
-         trailing: PopupMenuButton<String>(
-           onSelected: (value) async {
-             if (value == 'delete') {
-               await onDelete!();
-             } else {
-               await onStateChanged(
-                 isRead: value == 'read' ? true : value == 'unread' ? false : null,
-                 isBookmarked: value == 'bookmark'
-                     ? !isBookmarked
-                     : value == 'unbookmark'
-                     ? false
-                     : null,
-               );
-             }
-           },
+        trailing: PopupMenuButton<String>(
+          onSelected: (value) async {
+            if (value == 'delete') {
+              await onDelete!();
+            } else {
+              await onStateChanged(
+                isRead: value == 'read'
+                    ? true
+                    : value == 'unread'
+                    ? false
+                    : null,
+                isBookmarked: value == 'bookmark'
+                    ? !isBookmarked
+                    : value == 'unbookmark'
+                    ? false
+                    : null,
+              );
+            }
+          },
           itemBuilder: (_) => [
             PopupMenuItem(
               value: isRead ? 'unread' : 'read',
@@ -8052,9 +8129,7 @@ class _AdminRecentReportCard extends StatelessWidget {
             ),
             PopupMenuItem(
               value: isBookmarked ? 'unbookmark' : 'bookmark',
-              child: Text(
-                isBookmarked ? 'Remove bookmark' : 'Bookmark',
-              ),
+              child: Text(isBookmarked ? 'Remove bookmark' : 'Bookmark'),
             ),
             if (onDelete != null)
               const PopupMenuItem(
@@ -8146,10 +8221,7 @@ class _AdminRecentReportDetailsPageState
     final current = report;
     if (current == null) return;
     try {
-      await widget.onStateChanged(
-        isRead: isRead,
-        isBookmarked: isBookmarked,
-      );
+      await widget.onStateChanged(isRead: isRead, isBookmarked: isBookmarked);
       if (!mounted) return;
       setState(() {
         if (isRead != null) current['is_read'] = isRead;
@@ -8246,20 +8318,26 @@ class _AdminRecentReportDetailsPageState
                       onPressed: () => _updateState(
                         isRead: report!['is_read'] == true ? false : true,
                       ),
-                      child: Text(report!['is_read'] == true
-                          ? 'Mark as unread'
-                          : 'Mark as read'),
+                      child: Text(
+                        report!['is_read'] == true
+                            ? 'Mark as unread'
+                            : 'Mark as read',
+                      ),
                     ),
                     OutlinedButton.icon(
                       onPressed: () => _updateState(
                         isBookmarked: report!['is_bookmarked'] != true,
                       ),
-                      icon: Icon(report!['is_bookmarked'] == true
-                          ? Icons.bookmark
-                          : Icons.bookmark_border),
-                      label: Text(report!['is_bookmarked'] == true
-                          ? 'Remove bookmark'
-                          : 'Bookmark'),
+                      icon: Icon(
+                        report!['is_bookmarked'] == true
+                            ? Icons.bookmark
+                            : Icons.bookmark_border,
+                      ),
+                      label: Text(
+                        report!['is_bookmarked'] == true
+                            ? 'Remove bookmark'
+                            : 'Bookmark',
+                      ),
                     ),
                     if (widget.onDelete != null)
                       OutlinedButton.icon(
@@ -10922,6 +11000,60 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
   }
 }
 
+class RepresentativeEntityEditPage extends StatefulWidget {
+  final String entityType;
+  final int? doctorId;
+  final int? pharmacyId;
+
+  const RepresentativeEntityEditPage({
+    super.key,
+    required this.entityType,
+    this.doctorId,
+    this.pharmacyId,
+  });
+
+  @override
+  State<RepresentativeEntityEditPage> createState() =>
+      _RepresentativeEntityEditPageState();
+}
+
+class _RepresentativeEntityEditPageState
+    extends State<RepresentativeEntityEditPage> {
+  late Future<Map<String, dynamic>> _entity;
+
+  @override
+  void initState() {
+    super.initState();
+    final base = widget.entityType == 'Doctor' ? 'doctors' : 'pharmacies';
+    final id = widget.doctorId ?? widget.pharmacyId;
+    _entity = apiClient.get('/$base/$id/').then((response) {
+      if (response.statusCode != 200) throw Exception();
+      return _decodeApiMap(response.body);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
+    future: _entity,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.waiting) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (snapshot.hasError || !snapshot.hasData) {
+        return Scaffold(
+          appBar: AppBar(title: Text('Edit ${widget.entityType}')),
+          body: const Center(child: Text('Could not load customer details.')),
+        );
+      }
+      return _AdminEntityFormPage(
+        entityType: widget.entityType,
+        entity: snapshot.data,
+        representativeOnly: true,
+      );
+    },
+  );
+}
+
 class AddAdminEntityPage extends StatelessWidget {
   const AddAdminEntityPage({super.key});
   @override
@@ -10931,20 +11063,30 @@ class AddAdminEntityPage extends StatelessWidget {
 class EditAdminEntityPage extends StatelessWidget {
   final String entityType;
   final Map<String, dynamic> entity;
+  final bool representativeOnly;
   const EditAdminEntityPage({
     super.key,
     required this.entityType,
     required this.entity,
+    this.representativeOnly = false,
   });
   @override
-  Widget build(BuildContext context) =>
-      _AdminEntityFormPage(entityType: entityType, entity: entity);
+  Widget build(BuildContext context) => _AdminEntityFormPage(
+    entityType: entityType,
+    entity: entity,
+    representativeOnly: representativeOnly,
+  );
 }
 
 class _AdminEntityFormPage extends StatefulWidget {
   final String? entityType;
   final Map<String, dynamic>? entity;
-  const _AdminEntityFormPage({this.entityType, this.entity});
+  final bool representativeOnly;
+  const _AdminEntityFormPage({
+    this.entityType,
+    this.entity,
+    this.representativeOnly = false,
+  });
   @override
   State<_AdminEntityFormPage> createState() => _AdminEntityFormPageState();
 }
@@ -11005,7 +11147,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     });
     try {
       final calls = [
-        apiClient.get('/representatives/'),
+        if (!widget.representativeOnly) apiClient.get('/representatives/'),
         apiClient.get('/areas/'),
         if (doctor) apiClient.get('/pharmacies/'),
       ];
@@ -11013,17 +11155,21 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       if (responses.any((r) => r.statusCode != 200)) throw Exception();
       if (!mounted) return;
       setState(() {
-        representatives = _decodeApiList(
-          _decodeApiJson(responses[0].body),
-          allowWrappedResults: true,
-        );
+        representatives = widget.representativeOnly
+            ? []
+            : _decodeApiList(
+                _decodeApiJson(responses[0].body),
+                allowWrappedResults: true,
+              );
         areas = _decodeApiList(
-          _decodeApiJson(responses[1].body),
+          _decodeApiJson(responses[widget.representativeOnly ? 0 : 1].body),
           allowWrappedResults: true,
         );
         pharmacies = doctor
             ? _decodeApiList(
-                _decodeApiJson(responses[2].body),
+                _decodeApiJson(
+                  responses[widget.representativeOnly ? 1 : 2].body,
+                ),
                 allowWrappedResults: true,
               )
             : [];
@@ -11051,7 +11197,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       'rating': rating,
       'area': areaId,
       'address': address.text.trim(),
-      'representative': representativeId,
+      if (!widget.representativeOnly) 'representative': representativeId,
       'is_supportive': supportive,
       'interested_in_social_media': social,
       'not_supportive_reason': supportive == true ? null : reason.text.trim(),
@@ -11188,29 +11334,31 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 const SizedBox(height: 16),
                 field(address, 'Address'),
                 const SizedBox(height: 16),
-                DropdownButtonFormField<int>(
-                  initialValue:
-                      representatives.any(
-                        (r) => _asInt(r['id']) == representativeId,
-                      )
-                      ? representativeId
-                      : null,
-                  decoration: const InputDecoration(
-                    labelText: 'Representative',
-                    border: OutlineInputBorder(),
+                if (!widget.representativeOnly) ...[
+                  DropdownButtonFormField<int>(
+                    initialValue:
+                        representatives.any(
+                          (r) => _asInt(r['id']) == representativeId,
+                        )
+                        ? representativeId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: representatives
+                        .map(
+                          (r) => DropdownMenuItem(
+                            value: _asInt(r['id']),
+                            child: Text(_representativeDisplayName(r)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => representativeId = v,
+                    validator: (v) =>
+                        v == null ? 'Representative is required' : null,
                   ),
-                  items: representatives
-                      .map(
-                        (r) => DropdownMenuItem(
-                          value: _asInt(r['id']),
-                          child: Text(_representativeDisplayName(r)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) => representativeId = v,
-                  validator: (v) =>
-                      v == null ? 'Representative is required' : null,
-                ),
+                ],
                 if (doctor) ...[
                   const SizedBox(height: 16),
                   DropdownButtonFormField<int?>(
