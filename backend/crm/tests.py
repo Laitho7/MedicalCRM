@@ -25,7 +25,7 @@ from .models import (
     VisitReportUserState,
 )
 from .services import generate_due_notifications
-from .serializers import GiftSerializer
+from .serializers import GiftSerializer, VisitReportSerializer
 from .permissions import NotificationAccessPermission
 
 
@@ -125,6 +125,27 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertEqual([row["id"] for row in recent.data], [self.recent_report.id])
         all_reports = self.client.get(reverse("report-list-create"), {"view": "all"})
         self.assertEqual([row["id"] for row in all_reports.data], [self.recent_report.id, self.old_report.id])
+
+    def test_report_serializer_includes_current_doctor_rating_without_extra_queries(self):
+        self.doctor.rating = "A+"
+        self.doctor.save(update_fields=["rating"])
+        with self.assertNumQueries(1):
+            data = VisitReportSerializer(
+                VisitReport.objects.select_related(
+                    "doctor",
+                    "representative__user",
+                ).get(pk=self.recent_report.pk),
+            ).data
+        self.assertEqual(data["doctor_rating"], "A+")
+
+        pharmacy_report = VisitReport.objects.create(
+            pharmacy=self.pharmacy,
+            representative=self.rep,
+            visit_date=timezone.localdate(),
+            report="Pharmacy report",
+        )
+        pharmacy_data = VisitReportSerializer(pharmacy_report).data
+        self.assertIsNone(pharmacy_data["doctor_rating"])
 
     def test_state_is_private_and_opening_does_not_mark_read(self):
         self.authenticate(self.manager_user)

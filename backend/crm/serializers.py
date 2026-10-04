@@ -689,6 +689,12 @@ class VisitReportSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    doctor_rating = serializers.CharField(
+        source="doctor.rating",
+        read_only=True,
+        allow_null=True,
+    )
+
     pharmacy_name = serializers.CharField(
         source="pharmacy.name",
         read_only=True,
@@ -707,6 +713,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "id",
             "doctor",
             "doctor_name",
+            "doctor_rating",
             "pharmacy",
             "pharmacy_name",
             "customer_name",

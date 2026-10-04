@@ -12,13 +12,12 @@ class _Client extends http.BaseClient {
   final Future<http.StreamedResponse> Function(http.BaseRequest) onRequest;
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) => onRequest(request);
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      onRequest(request);
 }
 
-http.StreamedResponse _response(Object body) => http.StreamedResponse(
-      Stream.value(utf8.encode(jsonEncode(body))),
-      200,
-    );
+http.StreamedResponse _response(Object body) =>
+    http.StreamedResponse(Stream.value(utf8.encode(jsonEncode(body))), 200);
 
 void main() {
   test('representative selection keeps zero unread counts visible', () {
@@ -64,8 +63,9 @@ void main() {
         client: _Client((incoming) async {
           final path = incoming.url.path;
           if (incoming.method == 'PATCH') {
-            final body = jsonDecode((incoming as http.Request).body)
-                as Map<String, dynamic>;
+            final body =
+                jsonDecode((incoming as http.Request).body)
+                    as Map<String, dynamic>;
             isRead = body['is_read'] as bool;
             stateRequests.add(isRead);
             return _response({'is_read': isRead, 'is_bookmarked': false});
@@ -77,6 +77,7 @@ void main() {
               'pharmacy': null,
               'customer_name': 'Customer',
               'customer_type': 'doctor',
+              'doctor_rating': 'A+',
               'representative': 3,
               'representative_name': 'Alaa Alashkar',
               'governorate': 'Damascus',
@@ -93,6 +94,7 @@ void main() {
                 'id': 42,
                 'customer_name': 'Customer',
                 'customer_type': 'doctor',
+                'doctor_rating': 'A+',
                 'representative': 3,
                 'representative_name': 'Alaa Alashkar',
                 'governorate': 'Damascus',
@@ -131,8 +133,10 @@ void main() {
         const MaterialApp(home: AdminRecentReportsPage()),
       );
       await tester.pumpAndSettle();
+      expect(find.text('A+'), findsOneWidget);
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
+      expect(find.text('Doctor rating'), findsOneWidget);
 
       await tester.tap(find.text('Mark as read'));
       await tester.pumpAndSettle();
@@ -153,45 +157,54 @@ void main() {
     },
   );
 
-  testWidgets('successful report deletion removes the card and updates counts',
-      (tester) async {
-    var deleted = false;
+  testWidgets('pharmacy report cards and details omit doctor rating', (
+    tester,
+  ) async {
     final client = ApiClient(
       client: _Client((incoming) async {
         final path = incoming.url.path;
-        if (incoming.method == 'DELETE') {
-          deleted = true;
-          return _response({});
-        }
         if (path == '/api/reports/') {
-          return _response(deleted ? [] : [
+          return _response([
             {
-              'id': 42,
-              'customer_name': 'Customer',
-              'customer_type': 'doctor',
+              'id': 43,
+              'customer_name': 'Pharmacy',
+              'customer_type': 'pharmacy',
+              'doctor_rating': null,
               'representative': 3,
               'representative_name': 'Alaa Alashkar',
-              'governorate': 'Damascus',
               'visit_date': '2026-10-01',
-              'report': 'Report body',
+              'report': 'Pharmacy report',
               'is_draft': false,
-              'is_read': false,
+              'is_read': true,
               'is_bookmarked': false,
             },
           ]);
         }
         if (path == '/api/representatives/') {
           return _response([
-            {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': deleted ? 0 : 1},
+            {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': 0},
           ]);
         }
         if (path == '/api/reports/metadata/') {
           return _response({
-            'unread_count': deleted ? 0 : 1,
+            'unread_count': 0,
             'bookmarked_count': 0,
-            'governorates': [
-              {'name': 'Damascus', 'unread_count': deleted ? 0 : 1},
-            ],
+            'governorates': <Object>[],
+          });
+        }
+        if (path == '/api/reports/43/') {
+          return _response({
+            'id': 43,
+            'customer_name': 'Pharmacy',
+            'customer_type': 'pharmacy',
+            'doctor_rating': null,
+            'representative': 3,
+            'representative_name': 'Alaa Alashkar',
+            'visit_date': '2026-10-01',
+            'report': 'Pharmacy report',
+            'is_draft': false,
+            'is_read': true,
+            'is_bookmarked': false,
           });
         }
         throw StateError('Unexpected request: $path');
@@ -201,15 +214,83 @@ void main() {
 
     await tester.pumpWidget(const MaterialApp(home: AdminRecentReportsPage()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(PopupMenuButton<String>));
+    expect(find.text('Pharmacy'), findsOneWidget);
+    expect(find.text('Doctor rating'), findsNothing);
+    expect(find.text('A+'), findsNothing);
+    await tester.tap(find.text('Pharmacy'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete report'));
-    await tester.pumpAndSettle();
-    expect(find.text('Delete report?'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
-    await tester.pumpAndSettle();
-    expect(deleted, isTrue);
-    expect(find.text('Customer'), findsNothing);
-    expect(find.textContaining('0 unread'), findsOneWidget);
+    expect(find.text('Doctor rating'), findsNothing);
   });
+
+  testWidgets(
+    'successful report deletion removes the card and updates counts',
+    (tester) async {
+      var deleted = false;
+      final client = ApiClient(
+        client: _Client((incoming) async {
+          final path = incoming.url.path;
+          if (incoming.method == 'DELETE') {
+            deleted = true;
+            return _response({});
+          }
+          if (path == '/api/reports/') {
+            return _response(
+              deleted
+                  ? []
+                  : [
+                      {
+                        'id': 42,
+                        'customer_name': 'Customer',
+                        'customer_type': 'doctor',
+                        'representative': 3,
+                        'representative_name': 'Alaa Alashkar',
+                        'governorate': 'Damascus',
+                        'visit_date': '2026-10-01',
+                        'report': 'Report body',
+                        'is_draft': false,
+                        'is_read': false,
+                        'is_bookmarked': false,
+                      },
+                    ],
+            );
+          }
+          if (path == '/api/representatives/') {
+            return _response([
+              {
+                'id': 3,
+                'full_name': 'Alaa Alashkar',
+                'unread_report_count': deleted ? 0 : 1,
+              },
+            ]);
+          }
+          if (path == '/api/reports/metadata/') {
+            return _response({
+              'unread_count': deleted ? 0 : 1,
+              'bookmarked_count': 0,
+              'governorates': [
+                {'name': 'Damascus', 'unread_count': deleted ? 0 : 1},
+              ],
+            });
+          }
+          throw StateError('Unexpected request: $path');
+        }),
+      )..token = 'manager-token';
+      apiClient = client;
+
+      await tester.pumpWidget(
+        const MaterialApp(home: AdminRecentReportsPage()),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete report'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete report?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(deleted, isTrue);
+      expect(find.text('Customer'), findsNothing);
+      expect(find.textContaining('0 unread'), findsOneWidget);
+    },
+  );
 }

@@ -8060,6 +8060,7 @@ class _AdminRecentReportCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final type = _reportType(report['customer_type']);
     final customer = report['customer_name']?.toString().trim() ?? '';
+    final doctorRating = _doctorRatingValue(report);
     final representative =
         report['representative_name']?.toString().trim() ?? '';
     final isRead = report['is_read'] == true;
@@ -8083,11 +8084,25 @@ class _AdminRecentReportCard extends StatelessWidget {
                 : Icons.description_outlined,
           ),
         ),
-        title: Text(
-          customer.isEmpty ? 'Unknown customer' : customer,
-          style: TextStyle(
-            fontWeight: isRead ? FontWeight.normal : FontWeight.bold,
-          ),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                customer.isEmpty ? 'Unknown customer' : customer,
+                style: TextStyle(
+                  fontWeight: isRead ? FontWeight.normal : FontWeight.bold,
+                ),
+              ),
+            ),
+            if (doctorRating != null) ...[
+              const SizedBox(width: 8),
+              Chip(
+                label: Text(doctorRating),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ],
+          ],
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -8272,6 +8287,13 @@ class _AdminRecentReportDetailsPageState
                           label: 'Customer',
                           value: _customerName(report!),
                         ),
+                        if (_doctorRatingValue(report!) != null) ...[
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Doctor rating',
+                            value: _doctorRatingValue(report!)!,
+                          ),
+                        ],
                         const Divider(),
                         _AdminInfoRow(
                           label: 'Type',
@@ -8433,6 +8455,12 @@ class _DraftReportException implements Exception {
 String _customerName(Map<String, dynamic> report) {
   final name = report['customer_name']?.toString().trim() ?? '';
   return name.isEmpty ? 'Unknown customer' : name;
+}
+
+String? _doctorRatingValue(Map<String, dynamic> report) {
+  if (report['customer_type'] != 'doctor') return null;
+  final rating = report['doctor_rating']?.toString().trim() ?? '';
+  return rating.isEmpty ? null : rating;
 }
 
 String _reportValue(dynamic value) {

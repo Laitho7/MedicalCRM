@@ -775,6 +775,7 @@ class VisitReportDetailView(
 def _manager_report_queryset(user):
     role = get_user_role(user)
     queryset = VisitReport.objects.filter(is_draft=False).select_related(
+        "doctor",
         "doctor__representative",
         "pharmacy__representative",
         "representative__user",
