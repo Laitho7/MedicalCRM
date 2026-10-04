@@ -8060,7 +8060,7 @@ class _AdminRecentReportCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final type = _reportType(report['customer_type']);
     final customer = report['customer_name']?.toString().trim() ?? '';
-    final doctorRating = _doctorRatingValue(report);
+    final customerRating = _customerRatingValue(report);
     final representative =
         report['representative_name']?.toString().trim() ?? '';
     final isRead = report['is_read'] == true;
@@ -8094,10 +8094,10 @@ class _AdminRecentReportCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (doctorRating != null) ...[
+            if (customerRating != null) ...[
               const SizedBox(width: 8),
               Chip(
-                label: Text(doctorRating),
+                label: Text(customerRating),
                 visualDensity: VisualDensity.compact,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
@@ -8287,11 +8287,11 @@ class _AdminRecentReportDetailsPageState
                           label: 'Customer',
                           value: _customerName(report!),
                         ),
-                        if (_doctorRatingValue(report!) != null) ...[
+                        if (_customerRatingValue(report!) != null) ...[
                           const Divider(),
                           _AdminInfoRow(
-                            label: 'Doctor rating',
-                            value: _doctorRatingValue(report!)!,
+                            label: 'Customer rating',
+                            value: _customerRatingValue(report!)!,
                           ),
                         ],
                         const Divider(),
@@ -8457,9 +8457,10 @@ String _customerName(Map<String, dynamic> report) {
   return name.isEmpty ? 'Unknown customer' : name;
 }
 
-String? _doctorRatingValue(Map<String, dynamic> report) {
-  if (report['customer_type'] != 'doctor') return null;
-  final rating = report['doctor_rating']?.toString().trim() ?? '';
+String? _customerRatingValue(Map<String, dynamic> report) {
+  final type = report['customer_type'];
+  if (type != 'doctor' && type != 'pharmacy') return null;
+  final rating = report['customer_rating']?.toString().trim() ?? '';
   return rating.isEmpty ? null : rating;
 }
 

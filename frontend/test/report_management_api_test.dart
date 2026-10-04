@@ -77,7 +77,7 @@ void main() {
               'pharmacy': null,
               'customer_name': 'Customer',
               'customer_type': 'doctor',
-              'doctor_rating': 'A+',
+              'customer_rating': 'A+',
               'representative': 3,
               'representative_name': 'Alaa Alashkar',
               'governorate': 'Damascus',
@@ -94,7 +94,7 @@ void main() {
                 'id': 42,
                 'customer_name': 'Customer',
                 'customer_type': 'doctor',
-                'doctor_rating': 'A+',
+                'customer_rating': 'A+',
                 'representative': 3,
                 'representative_name': 'Alaa Alashkar',
                 'governorate': 'Damascus',
@@ -136,7 +136,7 @@ void main() {
       expect(find.text('A+'), findsOneWidget);
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
-      expect(find.text('Doctor rating'), findsOneWidget);
+      expect(find.text('Customer rating'), findsOneWidget);
 
       await tester.tap(find.text('Mark as read'));
       await tester.pumpAndSettle();
@@ -169,7 +169,7 @@ void main() {
               'id': 43,
               'customer_name': 'Pharmacy',
               'customer_type': 'pharmacy',
-              'doctor_rating': null,
+              'customer_rating': 'B',
               'representative': 3,
               'representative_name': 'Alaa Alashkar',
               'visit_date': '2026-10-01',
@@ -197,7 +197,7 @@ void main() {
             'id': 43,
             'customer_name': 'Pharmacy',
             'customer_type': 'pharmacy',
-            'doctor_rating': null,
+            'customer_rating': 'B',
             'representative': 3,
             'representative_name': 'Alaa Alashkar',
             'visit_date': '2026-10-01',
@@ -215,11 +215,11 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: AdminRecentReportsPage()));
     await tester.pumpAndSettle();
     expect(find.text('Pharmacy'), findsOneWidget);
-    expect(find.text('Doctor rating'), findsNothing);
-    expect(find.text('A+'), findsNothing);
+    expect(find.text('Customer rating'), findsOneWidget);
+    expect(find.text('B'), findsOneWidget);
     await tester.tap(find.text('Pharmacy'));
     await tester.pumpAndSettle();
-    expect(find.text('Doctor rating'), findsNothing);
+    expect(find.text('Customer rating'), findsOneWidget);
   });
 
   testWidgets(

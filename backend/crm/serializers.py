@@ -689,12 +689,6 @@ class VisitReportSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
-    doctor_rating = serializers.CharField(
-        source="doctor.rating",
-        read_only=True,
-        allow_null=True,
-    )
-
     pharmacy_name = serializers.CharField(
         source="pharmacy.name",
         read_only=True,
@@ -703,6 +697,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
     representative_name = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     customer_type = serializers.SerializerMethodField()
+    customer_rating = serializers.SerializerMethodField()
     governorate = serializers.SerializerMethodField()
     is_read = serializers.SerializerMethodField()
     is_bookmarked = serializers.SerializerMethodField()
@@ -713,11 +708,11 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "id",
             "doctor",
             "doctor_name",
-            "doctor_rating",
             "pharmacy",
             "pharmacy_name",
             "customer_name",
             "customer_type",
+            "customer_rating",
             "governorate",
             "representative",
             "representative_name",
@@ -759,6 +754,12 @@ class VisitReportSerializer(serializers.ModelSerializer):
             return "pharmacy"
 
         return None
+
+    def get_customer_rating(self, obj):
+        customer = obj.doctor or obj.pharmacy
+        if customer is None or not customer.rating:
+            return None
+        return customer.rating
 
     def get_governorate(self, obj):
         representative = obj.representative
