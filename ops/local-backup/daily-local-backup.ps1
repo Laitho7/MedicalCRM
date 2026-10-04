@@ -41,10 +41,20 @@ function Write-SanitizedLog {
 }
 
 function Get-Tool {
-    param([Parameter(Mandatory)][string]$Name)
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$RequiredMajor
+    )
     $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue
-    if ($null -eq $command) { throw "$Name was not found on PATH. Install a PostgreSQL client version compatible with the production server." }
-    return $command.Source
+    if ($null -ne $command -and (Test-Path -LiteralPath $command.Source -PathType Leaf)) {
+        return $command.Source
+    }
+
+    $programFiles = if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { 'C:\Program Files' } else { $env:ProgramFiles }
+    $defaultPath = Join-Path $programFiles "PostgreSQL\$RequiredMajor\bin\$Name"
+    if (Test-Path -LiteralPath $defaultPath -PathType Leaf) { return $defaultPath }
+
+    throw "$Name was not found on PATH or at $([IO.Path]::GetDirectoryName($defaultPath)). Install a PostgreSQL client compatible with production major $RequiredMajor."
 }
 
 function Get-ToolMajor {
@@ -101,9 +111,10 @@ try {
     foreach ($directory in @($archiveRoot, $manifestRoot, $logRoot, $tempRoot)) { New-Item -ItemType Directory -Force -Path $directory | Out-Null }
     if (-not (Test-Path -LiteralPath $secretPath) -or -not (Test-Path -LiteralPath $serverMajorPath)) { throw 'Backup is not configured. Run setup-local-backup.ps1 first.' }
 
-    $pgDump = Get-Tool -Name 'pg_dump.exe'
-    $pgRestore = Get-Tool -Name 'pg_restore.exe'
     $requiredMajor = [int](Get-Content -LiteralPath $serverMajorPath -Raw).Trim()
+    if ($requiredMajor -lt 10 -or $requiredMajor -gt 99) { throw 'The configured production PostgreSQL major version is invalid.' }
+    $pgDump = Get-Tool -Name 'pg_dump.exe' -RequiredMajor $requiredMajor
+    $pgRestore = Get-Tool -Name 'pg_restore.exe' -RequiredMajor $requiredMajor
     $dumpMajor = Get-ToolMajor -ToolPath $pgDump
     $restoreMajor = Get-ToolMajor -ToolPath $pgRestore
     if ($dumpMajor -lt $requiredMajor -or $restoreMajor -lt $requiredMajor) {

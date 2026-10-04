@@ -8,6 +8,8 @@ State is stored outside Git at:
 
 The setup script stores the external production `DATABASE_URL` as a Windows user-scoped DPAPI value. The URL is never printed, logged, committed, or passed as a command-line argument. The daily script creates a short-lived user-only `pgpass` file, forces `sslmode=require`, and removes it in `finally` cleanup.
 
+The daily and local verification scripts resolve PostgreSQL tools from `PATH` first. If a tool is not there, they check `C:\Program Files\PostgreSQL\<configured-major-version>\bin\`. They then require each discovered tool's major version to be at least the configured production major version and fail with the searched location if no compatible executable is found.
+
 ## Files
 
 - `setup-local-backup.ps1` — interactive, does not connect; prompts for the URL and known production PostgreSQL major version.
