@@ -21,6 +21,7 @@ from .models import (
     VisitReport,
 )
 from .services import next_recurrence_date
+from .permissions import manager_can_access_representative
 
 def get_user_role_for_serializer(user):
     if not user or not user.is_authenticated:
@@ -541,7 +542,7 @@ class DoctorSerializer(serializers.ModelSerializer):
         if role == "manager":
             manager = request.user.manager_profile
 
-            if representative.manager_id != manager.id:
+            if not manager_can_access_representative(request.user, representative):
                 raise serializers.ValidationError(
                     "You can only assign doctors to your own representatives."
                 )
@@ -637,7 +638,7 @@ class PharmacySerializer(serializers.ModelSerializer):
         if role == "manager":
             manager = request.user.manager_profile
 
-            if representative.manager_id != manager.id:
+            if not manager_can_access_representative(request.user, representative):
                 raise serializers.ValidationError(
                     "You can only assign pharmacies to your own representatives."
                 )
@@ -1007,9 +1008,8 @@ class GiftSerializer(serializers.ModelSerializer):
                         }
                     )
 
-                if (
-                    representative.manager_id
-                    != request.user.manager_profile.id
+                if not manager_can_access_representative(
+                    request.user, representative
                 ):
                     raise serializers.ValidationError(
                         {
@@ -1319,9 +1319,8 @@ class CustomerEventSerializer(serializers.ModelSerializer):
                         }
                     )
 
-                if (
-                    representative.manager_id
-                    != request.user.manager_profile.id
+                if not manager_can_access_representative(
+                    request.user, representative
                 ):
                     raise serializers.ValidationError(
                         {

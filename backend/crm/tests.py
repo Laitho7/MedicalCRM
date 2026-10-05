@@ -17,6 +17,7 @@ from .models import (
     Doctor,
     Gift,
     Manager,
+    ManagerGovernorateScope,
     Notification,
     Pharmacy,
     Representative,
@@ -99,6 +100,132 @@ class CRMAPITestCase(APITestCase):
 
     def authenticate(self, user):
         self.client.force_authenticate(user=user)
+
+
+class ManagerGovernorateScopeTests(CRMAPITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.kiara_user = User.objects.create_user(
+            "kiara", first_name="Kiara", last_name="Elias", password=cls.password
+        )
+        cls.kiara = Manager.objects.create(user=cls.kiara_user)
+        ManagerGovernorateScope.objects.bulk_create(
+            [
+                ManagerGovernorateScope(manager=cls.kiara, governorate=governorate)
+                for governorate in ("Homs", "Aleppo", "Latakia", "Tartus")
+            ]
+        )
+        cls.scoped_representatives = []
+        for index, governorate in enumerate(("Homs", "Aleppo", "Latakia", "Tartus", "Damascus")):
+            rep_user = User.objects.create_user(
+                f"scoped-rep-{index}", password=cls.password
+            )
+            representative = Representative.objects.create(
+                user=rep_user,
+                manager=cls.other_manager,
+                area=cls.other_area,
+                governorate=governorate,
+            )
+            Doctor.objects.create(
+                representative=representative,
+                area=cls.other_area,
+                name=f"Scoped Doctor {governorate}",
+            )
+            Pharmacy.objects.create(
+                representative=representative,
+                area=cls.other_area,
+                name=f"Scoped Pharmacy {governorate}",
+            )
+            VisitReport.objects.create(
+                doctor=representative.doctors.first(),
+                representative=representative,
+                visit_date=timezone.localdate(),
+                report=f"Scoped report {governorate}",
+            )
+            cls.scoped_representatives.append(representative)
+
+    def test_kiara_scope_covers_four_governorates_across_manager_views(self):
+        self.authenticate(self.kiara_user)
+
+        representatives = self.client.get(reverse("representative-list-create"))
+        self.assertEqual(
+            {row["id"] for row in representatives.data},
+            {rep.id for rep in self.scoped_representatives[:4]},
+        )
+        self.assertNotIn(self.scoped_representatives[4].id, {row["id"] for row in representatives.data})
+
+        doctors = self.client.get(reverse("doctor-list-create"))
+        pharmacies = self.client.get(reverse("pharmacy-list-create"))
+        reports = self.client.get(reverse("report-list-create"), {"view": "all"})
+        self.assertEqual(doctors.status_code, status.HTTP_200_OK)
+        self.assertEqual(pharmacies.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(doctors.data), 4)
+        self.assertEqual(len(pharmacies.data), 4)
+        self.assertEqual(len(reports.data), 4)
+
+        metadata = self.client.get(reverse("report-metadata"))
+        self.assertEqual(
+            [row["name"] for row in metadata.data["governorates"]],
+            ["Aleppo", "Homs", "Latakia", "Tartus"],
+        )
+        dashboard = self.client.get(reverse("dashboard-summary"))
+        self.assertEqual(dashboard.data["representatives_count"], 4)
+        self.assertEqual(dashboard.data["doctors_count"], 4)
+        self.assertEqual(dashboard.data["pharmacies_count"], 4)
+
+        scoped_doctor = self.scoped_representatives[0].doctors.first()
+        self.assertEqual(
+            self.client.patch(
+                reverse("doctor-detail", args=[scoped_doctor.id]),
+                {"name": "Updated scoped doctor"},
+            ).status_code,
+            status.HTTP_200_OK,
+        )
+        scoped_report = self.scoped_representatives[0].visit_reports.first()
+        self.assertEqual(
+            self.client.delete(
+                reverse("report-detail", args=[scoped_report.id])
+            ).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+    def test_scope_denies_damascus_detail_and_does_not_change_assignments(self):
+        damascus = self.scoped_representatives[4]
+        assignments_before = dict(
+            Representative.objects.filter(
+                pk__in=[rep.pk for rep in self.scoped_representatives]
+            ).values_list("pk", "manager_id")
+        )
+        self.authenticate(self.kiara_user)
+        response = self.client.get(
+            reverse("representative-detail", args=[damascus.id])
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        report = damascus.visit_reports.first()
+        self.assertEqual(
+            self.client.get(reverse("report-detail", args=[report.id])).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            dict(
+                Representative.objects.filter(
+                    pk__in=assignments_before
+                ).values_list("pk", "manager_id")
+            ),
+            assignments_before,
+        )
+
+    def test_other_manager_access_is_unchanged(self):
+        self.authenticate(self.other_manager_user)
+        representatives = self.client.get(reverse("representative-list-create"))
+        ids = {row["id"] for row in representatives.data}
+        self.assertIn(self.other_rep.id, ids)
+        self.assertNotIn(self.rep.id, ids)
+        self.assertEqual(
+            len(ids),
+            Representative.objects.filter(manager=self.other_manager).count(),
+        )
 
 
 class ReportManagementTests(CRMAPITestCase):

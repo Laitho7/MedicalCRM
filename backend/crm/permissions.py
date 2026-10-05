@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 def get_user_role(user):
@@ -14,6 +15,45 @@ def get_user_role(user):
         return "representative"
 
     return None
+
+
+def manager_scope_q(user, representative_path="representative"):
+    manager = getattr(user, "manager_profile", None)
+    if manager is None:
+        return Q(pk__in=[])
+    governorates = manager.governorate_scopes.values_list("governorate", flat=True)
+    return (
+        Q(**{f"{representative_path}__manager": manager})
+        | Q(**{f"{representative_path}__governorate__in": governorates})
+    )
+
+
+def scope_manager_queryset(queryset, user, representative_paths=("representative",)):
+    conditions = Q()
+    for path in representative_paths:
+        conditions |= manager_scope_q(user, path)
+    return queryset.filter(conditions).distinct()
+
+
+def scope_manager_representatives(queryset, user):
+    manager = getattr(user, "manager_profile", None)
+    if manager is None:
+        return queryset.none()
+    governorates = manager.governorate_scopes.values_list("governorate", flat=True)
+    return queryset.filter(
+        Q(manager=manager) | Q(governorate__in=governorates)
+    ).distinct()
+
+
+def manager_can_access_representative(user, representative):
+    manager = getattr(user, "manager_profile", None)
+    if manager is None or representative is None:
+        return False
+    if representative.manager_id == manager.id:
+        return True
+    return manager.governorate_scopes.filter(
+        governorate=representative.governorate,
+    ).exists()
 
 
 def scope_notification_queryset(queryset, user):
@@ -73,7 +113,7 @@ class RepresentativeAccessPermission(BasePermission):
         if role == "manager":
             return (
                 request.method in SAFE_METHODS
-                and obj.manager_id == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj)
             )
 
         if role == "representative":
@@ -128,8 +168,7 @@ class DoctorAccessPermission(BasePermission):
             return (
                 (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"])
                 and obj.representative is not None
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":
@@ -169,8 +208,7 @@ class PharmacyAccessPermission(BasePermission):
             return (
                 (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"])
                 and obj.representative is not None
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":
@@ -207,8 +245,7 @@ class VisitReportAccessPermission(BasePermission):
             return (
                 (request.method in SAFE_METHODS or request.method == "DELETE")
                 and obj.representative is not None
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":
@@ -243,8 +280,7 @@ class GiftAccessPermission(BasePermission):
             return (
                 request.method in SAFE_METHODS
                 and obj.representative is not None
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":
@@ -277,8 +313,7 @@ class CustomerEventAccessPermission(BasePermission):
             return (
                 request.method in SAFE_METHODS
                 and obj.representative is not None
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":
@@ -309,8 +344,7 @@ class RepresentativeLeaveAccessPermission(BasePermission):
         if role == "manager":
             return (
                 request.method in SAFE_METHODS
-                and obj.representative.manager_id
-                == request.user.manager_profile.id
+                and manager_can_access_representative(request.user, obj.representative)
             )
 
         if role == "representative":

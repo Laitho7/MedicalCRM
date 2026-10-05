@@ -39,6 +39,8 @@ from .permissions import (
     RepresentativeLeaveAccessPermission,
     VisitReportAccessPermission,
     get_user_role,
+    scope_manager_representatives,
+    scope_manager_queryset,
     scope_notification_queryset,
 )
 
@@ -288,9 +290,7 @@ class RepresentativeListCreateView(generics.ListCreateAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                manager=user.manager_profile,
-            )
+            return scope_manager_representatives(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -321,9 +321,7 @@ class RepresentativeDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                manager=user.manager_profile,
-            )
+            return scope_manager_representatives(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -481,9 +479,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -512,9 +508,7 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -570,9 +564,7 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -603,9 +595,7 @@ class PharmacyDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -724,8 +714,10 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
+            return scope_manager_queryset(
+                queryset,
+                user,
+                ("representative", "doctor__representative", "pharmacy__representative"),
             )
 
         if role == "representative":
@@ -760,8 +752,10 @@ class VisitReportDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
+            return scope_manager_queryset(
+                queryset,
+                user,
+                ("representative", "doctor__representative", "pharmacy__representative"),
             )
 
         if role == "representative":
@@ -784,7 +778,11 @@ def _manager_report_queryset(user):
     if role == "general_manager":
         return queryset
     if role == "manager":
-        return queryset.filter(representative__manager=user.manager_profile)
+        return scope_manager_queryset(
+            queryset,
+            user,
+            ("representative", "doctor__representative", "pharmacy__representative"),
+        )
     return queryset.none()
 
 
@@ -811,10 +809,9 @@ class VisitReportMetadataView(APIView):
             visible_governorates = list(REPORT_GOVERNORATES)
         else:
             visible_governorates = list(
-                Representative.objects.filter(
-                    manager=request.user.manager_profile,
-                    governorate__in=REPORT_GOVERNORATES,
-                )
+                scope_manager_representatives(
+                    Representative.objects.all(), request.user
+                ).filter(governorate__in=REPORT_GOVERNORATES)
                 .values_list("governorate", flat=True)
                 .distinct()
             )
@@ -918,9 +915,7 @@ class DraftReportListView(generics.ListAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -991,9 +986,7 @@ class GiftListCreateView(generics.ListCreateAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1025,9 +1018,7 @@ class GiftDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1110,9 +1101,7 @@ class DueGiftReminderListView(generics.ListAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1178,9 +1167,7 @@ class CustomerEventListCreateView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1212,9 +1199,7 @@ class CustomerEventDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1256,9 +1241,7 @@ class UpcomingCustomerEventListView(generics.ListAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1295,9 +1278,7 @@ class TodayCustomerEventListView(generics.ListAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1380,9 +1361,7 @@ class RepresentativeLeaveListCreateView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1413,9 +1392,7 @@ class RepresentativeLeaveDetailView(
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
-            )
+            return scope_manager_queryset(queryset, user)
 
         if role == "representative":
             return queryset.filter(
@@ -1648,37 +1625,22 @@ class DashboardSummaryView(APIView):
         if role == "manager":
             manager = user.manager_profile
 
-            representatives = representatives.filter(
-                manager=manager,
+            representatives = scope_manager_representatives(representatives, user)
+            doctors = scope_manager_queryset(doctors, user)
+            pharmacies = scope_manager_queryset(pharmacies, user)
+            all_reports = scope_manager_queryset(
+                all_reports,
+                user,
+                ("representative", "doctor__representative", "pharmacy__representative"),
             )
-
-            doctors = doctors.filter(
-                representative__manager=manager,
-            )
-
-            pharmacies = pharmacies.filter(
-                representative__manager=manager,
-            )
-
-            all_reports = all_reports.filter(
-                representative__manager=manager,
-            )
-
-            gifts = gifts.filter(
-                representative__manager=manager,
-            )
-
-            leaves = leaves.filter(
-                representative__manager=manager,
-            )
+            gifts = scope_manager_queryset(gifts, user)
+            leaves = scope_manager_queryset(leaves, user)
 
             notifications = notifications.filter(
                 manager=manager,
             )
 
-            events = events.filter(
-                representative__manager=manager,
-            )
+            events = scope_manager_queryset(events, user)
 
         elif role == "representative":
             representative = user.representative_profile
@@ -1841,9 +1803,7 @@ class MonthlyReportSummaryView(APIView):
         )
 
         if role == "manager":
-            representatives = representatives.filter(
-                manager=user.manager_profile,
-            )
+            representatives = scope_manager_representatives(representatives, user)
 
         elif role == "representative":
             representatives = representatives.filter(
@@ -1964,8 +1924,10 @@ class TodayCompletedReportsView(generics.ListAPIView):
             return queryset
 
         if role == "manager":
-            return queryset.filter(
-                representative__manager=user.manager_profile,
+            return scope_manager_queryset(
+                queryset,
+                user,
+                ("representative", "doctor__representative", "pharmacy__representative"),
             )
 
         if role == "representative":

@@ -16,6 +16,14 @@ RATING_CHOICES = [
 
 CUSTOMER_PHONE_MAX_LENGTH = 50
 
+GOVERNORATE_CHOICES = [
+    ("Damascus", "Damascus"),
+    ("Aleppo", "Aleppo"),
+    ("Latakia", "Latakia"),
+    ("Tartus", "Tartus"),
+    ("Homs", "Homs"),
+]
+
 
 # =========================================================
 # Area
@@ -72,6 +80,25 @@ class Manager(models.Model):
         return self.role == self.ROLE_GENERAL_MANAGER
 
 
+class ManagerGovernorateScope(models.Model):
+    """Additional governorate visibility for a manager, without changing ownership."""
+
+    manager = models.ForeignKey(
+        Manager,
+        on_delete=models.CASCADE,
+        related_name="governorate_scopes",
+    )
+    governorate = models.CharField(max_length=20, choices=GOVERNORATE_CHOICES)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["manager", "governorate"],
+                name="unique_manager_governorate_scope",
+            ),
+        ]
+
+
 # =========================================================
 # Representatives
 # =========================================================
@@ -83,13 +110,7 @@ class Representative(models.Model):
     GOVERNORATE_TARTUS = "Tartus"
     GOVERNORATE_HOMS = "Homs"
 
-    GOVERNORATE_CHOICES = [
-        (GOVERNORATE_DAMASCUS, "Damascus"),
-        (GOVERNORATE_ALEPPO, "Aleppo"),
-        (GOVERNORATE_LATakia, "Latakia"),
-        (GOVERNORATE_TARTUS, "Tartus"),
-        (GOVERNORATE_HOMS, "Homs"),
-    ]
+    GOVERNORATE_CHOICES = GOVERNORATE_CHOICES
 
     user = models.OneToOneField(
         User,
