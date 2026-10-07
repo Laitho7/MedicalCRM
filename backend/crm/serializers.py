@@ -698,6 +698,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
     representative_name = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     customer_type = serializers.SerializerMethodField()
+    customer_area_name = serializers.SerializerMethodField()
     customer_rating = serializers.SerializerMethodField()
     governorate = serializers.SerializerMethodField()
     is_read = serializers.SerializerMethodField()
@@ -713,6 +714,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "pharmacy_name",
             "customer_name",
             "customer_type",
+            "customer_area_name",
             "customer_rating",
             "governorate",
             "representative",
@@ -755,6 +757,10 @@ class VisitReportSerializer(serializers.ModelSerializer):
             return "pharmacy"
 
         return None
+
+    def get_customer_area_name(self, obj):
+        customer = obj.doctor or obj.pharmacy
+        return customer.area.name if customer and customer.area else None
 
     def get_customer_rating(self, obj):
         customer = obj.doctor or obj.pharmacy

@@ -21,6 +21,7 @@ from .views import (
     VisitReportListCreateView,
     VisitReportMetadataView,
     VisitReportStateView,
+    VisitReportBulkReadView,
     DueGiftReminderListView,
     GiftDetailView,
     GiftListCreateView,
@@ -156,6 +157,11 @@ path(
     "reports/<int:pk>/state/",
     VisitReportStateView.as_view(),
     name="report-state",
+),
+path(
+    "reports/bulk-read/",
+    VisitReportBulkReadView.as_view(),
+    name="report-bulk-read",
 ),
 path(
     "gifts/",

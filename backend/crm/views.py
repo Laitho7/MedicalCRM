@@ -641,8 +641,10 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
 
         queryset = VisitReport.objects.select_related(
             "doctor",
+            "doctor__area",
             "doctor__representative",
             "pharmacy",
+            "pharmacy__area",
             "pharmacy__representative",
             "representative",
             "representative__user",
@@ -740,8 +742,10 @@ class VisitReportDetailView(
 
         queryset = VisitReport.objects.select_related(
             "doctor",
+            "doctor__area",
             "doctor__representative",
             "pharmacy",
+            "pharmacy__area",
             "pharmacy__representative",
             "representative",
             "representative__user",
@@ -770,7 +774,10 @@ def _manager_report_queryset(user):
     role = get_user_role(user)
     queryset = VisitReport.objects.filter(is_draft=False).select_related(
         "doctor",
+        "doctor__area",
         "doctor__representative",
+        "pharmacy",
+        "pharmacy__area",
         "pharmacy__representative",
         "representative__user",
         "representative__manager",
@@ -877,6 +884,48 @@ class VisitReportStateView(APIView):
             state.is_bookmarked = bool(request.data["is_bookmarked"])
         state.save(update_fields=["is_read", "is_bookmarked", "updated_at"])
         return Response({"is_read": state.is_read, "is_bookmarked": state.is_bookmarked})
+
+
+class VisitReportBulkReadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        report_ids = request.data.get("report_ids")
+        if not isinstance(report_ids, list) or not all(
+            isinstance(report_id, int) and not isinstance(report_id, bool)
+            for report_id in report_ids
+        ):
+            return Response(
+                {"detail": "report_ids must be a list of integer IDs."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        queryset = _manager_report_queryset(request.user).filter(id__in=set(report_ids))
+        with transaction.atomic():
+            unread_ids = list(
+                queryset.exclude(
+                    user_states__user=request.user,
+                    user_states__is_read=True,
+                ).values_list("id", flat=True)
+            )
+            existing_ids = set(
+                VisitReportUserState.objects.filter(
+                    user=request.user,
+                    report_id__in=unread_ids,
+                ).values_list("report_id", flat=True)
+            )
+            VisitReportUserState.objects.filter(
+                user=request.user,
+                report_id__in=existing_ids,
+            ).update(is_read=True)
+            VisitReportUserState.objects.bulk_create(
+                [
+                    VisitReportUserState(report_id=report_id, user=request.user, is_read=True)
+                    for report_id in set(unread_ids) - existing_ids
+                ],
+                ignore_conflicts=True,
+            )
+        return Response({"updated_count": len(unread_ids), "updated_ids": unread_ids})
 
 class DraftReportListView(generics.ListAPIView):
     serializer_class = VisitReportSerializer

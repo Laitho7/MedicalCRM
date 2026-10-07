@@ -160,6 +160,7 @@ void main() {
   testWidgets('pharmacy report cards and details omit doctor rating', (
     tester,
   ) async {
+    var profileRequested = false;
     final client = ApiClient(
       client: _Client((incoming) async {
         final path = incoming.url.path;
@@ -167,9 +168,11 @@ void main() {
           return _response([
             {
               'id': 43,
+              'pharmacy': 29,
               'customer_name': 'Pharmacy',
               'customer_type': 'pharmacy',
               'customer_rating': 'B',
+              'customer_area_name': 'North',
               'representative': 3,
               'representative_name': 'Alaa Alashkar',
               'visit_date': '2026-10-01',
@@ -195,9 +198,11 @@ void main() {
         if (path == '/api/reports/43/') {
           return _response({
             'id': 43,
+            'pharmacy': 29,
             'customer_name': 'Pharmacy',
             'customer_type': 'pharmacy',
-            'customer_rating': 'B',
+              'customer_rating': 'B',
+              'customer_area_name': 'North',
             'representative': 3,
             'representative_name': 'Alaa Alashkar',
             'visit_date': '2026-10-01',
@@ -207,6 +212,12 @@ void main() {
             'is_bookmarked': false,
           });
         }
+        if (path == '/api/pharmacies/29/') {
+          profileRequested = true;
+          return _response({'id': 29, 'name': 'Pharmacy', 'area_name': 'North'});
+        }
+        if (path.startsWith('/api/reports/?pharmacy_id=')) return _response([]);
+        if (profileRequested) return _response([]);
         throw StateError('Unexpected request: $path');
       }),
     )..token = 'manager-token';
@@ -217,9 +228,72 @@ void main() {
     expect(find.text('Pharmacy'), findsOneWidget);
     expect(find.text('Customer rating'), findsOneWidget);
     expect(find.text('B'), findsOneWidget);
+    expect(find.text('Area: North'), findsOneWidget);
     await tester.tap(find.text('Pharmacy'));
     await tester.pumpAndSettle();
     expect(find.text('Customer rating'), findsOneWidget);
+    expect(find.text('North'), findsOneWidget);
+    expect(profileRequested, isTrue);
+  });
+
+  testWidgets('General Manager bulk read uses one request and synchronizes visible counts', (
+    tester,
+  ) async {
+    late Map<String, dynamic> bulkBody;
+    final client = ApiClient(
+      client: _Client((incoming) async {
+        final path = incoming.url.path;
+        if (path == '/api/reports/bulk-read/') {
+          bulkBody = jsonDecode((incoming as http.Request).body) as Map<String, dynamic>;
+          return _response({'updated_count': 1, 'updated_ids': [42]});
+        }
+        if (path == '/api/reports/') {
+          return _response([
+            {
+              'id': 42,
+              'customer_name': 'Unread doctor',
+              'customer_type': 'doctor',
+              'representative': 3,
+              'representative_name': 'Alaa Alashkar',
+              'governorate': 'Damascus',
+              'visit_date': '2026-10-01',
+              'report': 'Body',
+              'is_draft': false,
+              'is_read': false,
+              'is_bookmarked': false,
+            },
+          ]);
+        }
+        if (path == '/api/representatives/') {
+          return _response([
+            {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': 1},
+          ]);
+        }
+        if (path == '/api/reports/metadata/') {
+          return _response({
+            'unread_count': 1,
+            'bookmarked_count': 0,
+            'governorates': [
+              {'name': 'Damascus', 'unread_count': 1},
+            ],
+          });
+        }
+        throw StateError('Unexpected request: $path');
+      }),
+    )..token = 'general-manager-token';
+    apiClient = client;
+
+    await tester.pumpWidget(
+      const MaterialApp(home: AdminRecentReportsPage(role: 'general_manager')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark all as read'));
+    await tester.pumpAndSettle();
+    expect(find.text('This will mark 1 visible report as read.'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Mark all as read'));
+    await tester.pumpAndSettle();
+    expect(bulkBody, {'report_ids': [42]});
+    expect(find.textContaining('0 unread'), findsOneWidget);
   });
 
   testWidgets(

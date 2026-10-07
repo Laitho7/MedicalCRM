@@ -260,7 +260,9 @@ class ReportManagementTests(CRMAPITestCase):
             data = VisitReportSerializer(
                 VisitReport.objects.select_related(
                     "doctor",
+                    "doctor__area",
                     "pharmacy",
+                    "pharmacy__area",
                     "representative__user",
                 ).get(pk=self.recent_report.pk),
             ).data
@@ -278,6 +280,70 @@ class ReportManagementTests(CRMAPITestCase):
             VisitReport.objects.select_related("pharmacy").get(pk=pharmacy_report.pk),
         ).data
         self.assertEqual(pharmacy_data["customer_rating"], "A")
+
+    def test_report_serializer_includes_area_for_doctors_and_pharmacies_and_omits_empty(self):
+        doctor_data = VisitReportSerializer(
+            VisitReport.objects.select_related("doctor__area").get(pk=self.recent_report.pk),
+        ).data
+        self.assertEqual(doctor_data["customer_area_name"], self.area.name)
+        pharmacy_report = VisitReport.objects.create(
+            pharmacy=self.pharmacy,
+            representative=self.rep,
+            visit_date=timezone.localdate(),
+            report="Pharmacy area report",
+        )
+        pharmacy_data = VisitReportSerializer(
+            VisitReport.objects.select_related("pharmacy__area").get(pk=pharmacy_report.pk),
+        ).data
+        self.assertEqual(pharmacy_data["customer_area_name"], self.area.name)
+        self.doctor.area = None
+        self.doctor.save(update_fields=["area"])
+        empty_data = VisitReportSerializer(
+            VisitReport.objects.select_related("doctor__area").get(pk=self.recent_report.pk),
+        ).data
+        self.assertIsNone(empty_data["customer_area_name"])
+
+    def test_general_manager_bulk_read_is_private_and_scope_checked(self):
+        other_report = VisitReport.objects.get(report="Other manager report")
+        VisitReportUserState.objects.create(
+            report=self.recent_report,
+            user=self.general_user,
+            is_bookmarked=True,
+        )
+        VisitReportUserState.objects.create(
+            report=other_report,
+            user=self.other_manager_user,
+            is_read=False,
+            is_bookmarked=True,
+        )
+        self.authenticate(self.general_user)
+        response = self.client.post(
+            reverse("report-bulk-read"),
+            {"report_ids": [self.recent_report.id, self.old_report.id, other_report.id]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["updated_count"], 3)
+        self.assertEqual(
+            set(response.data["updated_ids"]),
+            {self.recent_report.id, self.old_report.id, other_report.id},
+        )
+        self.assertTrue(
+            VisitReportUserState.objects.get(
+                report=self.recent_report, user=self.general_user
+            ).is_bookmarked
+        )
+        self.assertFalse(
+            VisitReportUserState.objects.get(
+                report=other_report, user=self.other_manager_user
+            ).is_read
+        )
+        second = self.client.post(
+            reverse("report-bulk-read"),
+            {"report_ids": [self.recent_report.id, self.old_report.id]},
+            format="json",
+        )
+        self.assertEqual(second.data["updated_count"], 0)
 
     def test_state_is_private_and_opening_does_not_mark_read(self):
         self.authenticate(self.manager_user)

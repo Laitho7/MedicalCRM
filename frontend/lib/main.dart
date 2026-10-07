@@ -7312,8 +7312,9 @@ class RepresentativePerformanceCard extends StatelessWidget {
 class _AdminInfoRow extends StatelessWidget {
   final String label;
   final String value;
+  final VoidCallback? onTap;
 
-  const _AdminInfoRow({required this.label, required this.value});
+  const _AdminInfoRow({required this.label, required this.value, this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -7322,7 +7323,19 @@ class _AdminInfoRow extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: Text(label)),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+          InkWell(
+            onTap: onTap,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: onTap == null
+                    ? null
+                    : Theme.of(context).colorScheme.primary,
+                decoration: onTap == null ? null : TextDecoration.underline,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -7690,6 +7703,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   int bookmarkedCount = 0;
   int? selectedRepresentativeId;
   String searchText = '';
+  bool selectionMode = false;
+  final Set<int> selectedReportIds = <int>{};
 
   @override
   void initState() {
@@ -7804,12 +7819,113 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     if (mounted) {
       setState(() {
         if (isRead != null && wasRead != isRead) {
-          unreadCount += isRead ? -1 : 1;
+          if (isRead) {
+            _adjustUnreadCounts(report);
+          } else {
+            unreadCount += 1;
+          }
         }
         if (isBookmarked != null && wasBookmarked != isBookmarked) {
           bookmarkedCount += isBookmarked ? 1 : -1;
         }
       });
+    }
+  }
+
+  void _adjustUnreadCounts(Map<String, dynamic> report) {
+    unreadCount = unreadCount > 0 ? unreadCount - 1 : 0;
+    final governorate = report['governorate']?.toString();
+    for (final row in governorates) {
+      if (row['name']?.toString() == governorate) {
+        final count = _asInt(row['unread_count']) ?? 0;
+        row['unread_count'] = count > 0 ? count - 1 : 0;
+      }
+    }
+    final representativeId = _asInt(report['representative']);
+    for (final row in representatives) {
+      if (_asInt(row['id']) == representativeId) {
+        final count = _asInt(row['unread_report_count']) ?? 0;
+        row['unread_report_count'] = count > 0 ? count - 1 : 0;
+      }
+    }
+    report['is_read'] = true;
+  }
+
+  Future<void> _markReportsAsRead(List<Map<String, dynamic>> candidates) async {
+    final unread = candidates
+        .where((report) => report['is_read'] != true)
+        .toList();
+    if (unread.isEmpty) return;
+    final response = await apiClient.post(
+      '/reports/bulk-read/',
+      body: {
+        'report_ids': unread
+            .map((report) => _asInt(report['id']))
+            .whereType<int>()
+            .toList(),
+      },
+    );
+    if (response.statusCode != 200) throw Exception();
+    final updatedIds =
+        (_asApiMap(_decodeApiJson(response.body))['updated_ids'] as List?)
+            ?.whereType<int>()
+            .toSet() ??
+        <int>{};
+    if (!mounted) return;
+    setState(() {
+      for (final report in reports) {
+        if (updatedIds.contains(_asInt(report['id'])))
+          _adjustUnreadCounts(report);
+      }
+      selectedReportIds.removeAll(updatedIds);
+      selectionMode = false;
+    });
+  }
+
+  Future<void> _confirmMarkAllAsRead(List<Map<String, dynamic>> visible) async {
+    final unread = visible
+        .where((report) => report['is_read'] != true)
+        .toList();
+    if (unread.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Mark all as read?'),
+        content: Text(
+          'This will mark ${unread.length} visible report${unread.length == 1 ? '' : 's'} as read.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Mark all as read'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _markReportsAsRead(unread);
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not mark reports as read.')),
+        );
+    }
+  }
+
+  Future<void> _markSelectedAsRead(List<Map<String, dynamic>> selected) async {
+    try {
+      await _markReportsAsRead(selected);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not mark selected reports as read.')),
+        );
+      }
     }
   }
 
@@ -7994,6 +8110,56 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  if (widget.role == 'general_manager') ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed:
+                              filtered.any(
+                                (report) => report['is_read'] != true,
+                              )
+                              ? () => _confirmMarkAllAsRead(filtered)
+                              : null,
+                          icon: const Icon(Icons.done_all),
+                          label: const Text('Mark all as read'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => setState(() {
+                            selectionMode = !selectionMode;
+                            selectedReportIds.clear();
+                          }),
+                          icon: Icon(
+                            selectionMode ? Icons.close : Icons.checklist,
+                          ),
+                          label: Text(
+                            selectionMode
+                                ? 'Cancel selection'
+                                : 'Select reports',
+                          ),
+                        ),
+                        if (selectionMode)
+                          FilledButton.icon(
+                            onPressed: selectedReportIds.isEmpty
+                                ? null
+                                : () => _markSelectedAsRead(
+                                    filtered
+                                        .where(
+                                          (report) => selectedReportIds
+                                              .contains(_asInt(report['id'])),
+                                        )
+                                        .toList(),
+                                  ),
+                            icon: const Icon(Icons.done),
+                            label: Text(
+                              'Mark selected (${selectedReportIds.length}) as read',
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   if (filtered.isEmpty)
                     const Card(
                       child: Padding(
@@ -8007,6 +8173,21 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     ...filtered.map(
                       (report) => _AdminRecentReportCard(
                         report: report,
+                        selectionMode: selectionMode,
+                        isSelected: selectedReportIds.contains(
+                          _asInt(report['id']),
+                        ),
+                        onSelectionChanged: selectionMode
+                            ? (selected) => setState(() {
+                                final id = _asInt(report['id']);
+                                if (id == null) return;
+                                if (selected) {
+                                  selectedReportIds.add(id);
+                                } else {
+                                  selectedReportIds.remove(id);
+                                }
+                              })
+                            : null,
                         onDelete: widget.role == 'representative'
                             ? null
                             : () => _deleteReport(report),
@@ -8049,11 +8230,17 @@ class _AdminRecentReportCard extends StatelessWidget {
   final Future<void> Function({bool? isRead, bool? isBookmarked})
   onStateChanged;
   final Future<bool> Function()? onDelete;
+  final bool selectionMode;
+  final bool isSelected;
+  final ValueChanged<bool>? onSelectionChanged;
   const _AdminRecentReportCard({
     required this.report,
     required this.onTap,
     required this.onStateChanged,
     this.onDelete,
+    this.selectionMode = false,
+    this.isSelected = false,
+    this.onSelectionChanged,
   });
 
   @override
@@ -8073,17 +8260,25 @@ class _AdminRecentReportCard extends StatelessWidget {
               context,
             ).colorScheme.primaryContainer.withValues(alpha: 0.35),
       child: ListTile(
-        onTap: onTap,
+        selected: isSelected,
+        onTap: selectionMode
+            ? () => onSelectionChanged?.call(!isSelected)
+            : onTap,
         contentPadding: const EdgeInsets.all(16),
-        leading: CircleAvatar(
-          child: Icon(
-            type == 'Doctor'
-                ? Icons.medical_services_outlined
-                : type == 'Pharmacy'
-                ? Icons.local_pharmacy_outlined
-                : Icons.description_outlined,
-          ),
-        ),
+        leading: selectionMode
+            ? Checkbox(
+                value: isSelected,
+                onChanged: (value) => onSelectionChanged?.call(value == true),
+              )
+            : CircleAvatar(
+                child: Icon(
+                  type == 'Doctor'
+                      ? Icons.medical_services_outlined
+                      : type == 'Pharmacy'
+                      ? Icons.local_pharmacy_outlined
+                      : Icons.description_outlined,
+                ),
+              ),
         title: Row(
           children: [
             Flexible(
@@ -8111,6 +8306,8 @@ class _AdminRecentReportCard extends StatelessWidget {
             Text(
               '$type • ${representative.isEmpty ? 'Unassigned' : representative}',
             ),
+            if (_customerArea(report).isNotEmpty)
+              Text('Area: ${_customerArea(report)}'),
             Text(_reportValue(report['visit_date'])),
             if (_reportValue(report['governorate']).isNotEmpty)
               Text('Governorate: ${_reportValue(report['governorate'])}'),
@@ -8255,6 +8452,30 @@ class _AdminRecentReportDetailsPageState
     if (deleted && mounted) Navigator.of(context).pop();
   }
 
+  Future<void> _openCustomerProfile() async {
+    final current = report;
+    if (current == null || !mounted) return;
+    final type = current['customer_type'];
+    final id = _asInt(
+      type == 'doctor' ? current['doctor'] : current['pharmacy'],
+    );
+    if (id == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => type == 'doctor'
+            ? DoctorDetailsPage(
+                doctorId: id,
+                doctorName: _customerName(current),
+              )
+            : PharmacistDetailsPage(
+                pharmacyId: id,
+                pharmacistName: _customerName(current),
+              ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -8286,7 +8507,15 @@ class _AdminRecentReportDetailsPageState
                         _AdminInfoRow(
                           label: 'Customer',
                           value: _customerName(report!),
+                          onTap: _openCustomerProfile,
                         ),
+                        if (_customerArea(report!).isNotEmpty) ...[
+                          const Divider(),
+                          _AdminInfoRow(
+                            label: 'Area',
+                            value: _customerArea(report!),
+                          ),
+                        ],
                         if (_customerRatingValue(report!) != null) ...[
                           const Divider(),
                           _AdminInfoRow(
@@ -8455,6 +8684,10 @@ class _DraftReportException implements Exception {
 String _customerName(Map<String, dynamic> report) {
   final name = report['customer_name']?.toString().trim() ?? '';
   return name.isEmpty ? 'Unknown customer' : name;
+}
+
+String _customerArea(Map<String, dynamic> report) {
+  return report['customer_area_name']?.toString().trim() ?? '';
 }
 
 String? _customerRatingValue(Map<String, dynamic> report) {
