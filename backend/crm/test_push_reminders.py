@@ -110,6 +110,49 @@ class ReminderSchedulingTests(ReminderFixtureMixin, TestCase):
         generate.assert_called_once_with()
         self.assertIn("Created: 3", out.getvalue())
 
+    def test_preflight_is_read_only_and_does_not_send_pushes(self):
+        overdue = self.gift(self.today - timedelta(days=2))
+        self.event(self.today)
+        PushDevice.objects.create(
+            user=self.rep_user,
+            firebase_installation_id="preflight-installation",
+            fcm_registration_token="preflight-token",
+            platform=PushDevice.PLATFORM_ANDROID,
+            last_seen_at=timezone.now(),
+        )
+        Notification.objects.create(
+            representative=self.rep,
+            notification_type=Notification.TYPE_GIFT,
+            source_key=f"gift:{overdue.id}:gift:{overdue.gift_date.isoformat()}",
+            title="Existing",
+            message="Existing",
+            event_date=overdue.gift_date,
+        )
+
+        notification_count = Notification.objects.count()
+        push_device_count = PushDevice.objects.count()
+        output = io.StringIO()
+        with patch(
+            "crm.management.commands.preflight_due_notifications.timezone.localdate",
+            return_value=self.today,
+        ), patch("crm.push_notifications.send_notification_push") as send_push:
+            call_command("preflight_due_notifications", stdout=output)
+
+        text = output.getvalue()
+        self.assertIn("candidate_notification_rows=4", text)
+        self.assertIn("existing_candidate_rows=1", text)
+        self.assertIn("would_create_rows=3", text)
+        self.assertIn("overdue_undelivered_gifts=1", text)
+        self.assertIn("overdue_rows_would_create=1", text)
+        self.assertIn("planned.gift.representative=1", text)
+        self.assertIn("planned.birthday.manager=1", text)
+        self.assertIn("idempotent_second_run_would_create_rows=0", text)
+        self.assertNotIn(self.doctor.name, text)
+        self.assertNotIn("preflight-token", text)
+        self.assertEqual(Notification.objects.count(), notification_count)
+        self.assertEqual(PushDevice.objects.count(), push_device_count)
+        send_push.assert_not_called()
+
     def test_targeted_command_processes_only_selected_gift(self):
         selected = self.gift(date(2026, 9, 15))
         unrelated = self.gift(date(2026, 9, 1))
