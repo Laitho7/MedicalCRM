@@ -232,7 +232,7 @@ class VisitReportAccessPermission(BasePermission):
         if role == "general_manager":
             return True
         if role == "representative":
-            return request.method != "DELETE"
+            return True
         return False
 
     def has_object_permission(self, request, view, obj):
@@ -250,10 +250,13 @@ class VisitReportAccessPermission(BasePermission):
 
         if role == "representative":
             return (
-                request.method != "DELETE"
-                and
                 obj.representative is not None
                 and obj.representative.user_id == request.user.id
+                and (
+                    request.method in SAFE_METHODS
+                    or request.method == "PATCH"
+                    or (request.method == "DELETE" and obj.is_draft)
+                )
             )
 
         return False

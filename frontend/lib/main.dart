@@ -7923,7 +7923,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not mark selected reports as read.')),
+          const SnackBar(
+            content: Text('Could not mark selected reports as read.'),
+          ),
         );
       }
     }
@@ -11748,6 +11750,7 @@ class DraftReportsPage extends StatefulWidget {
 class _DraftReportsPageState extends State<DraftReportsPage> {
   String searchText = '';
   late Future<List<Map<String, dynamic>>> _drafts;
+  final Set<int> _deletedDraftIds = <int>{};
 
   @override
   void initState() {
@@ -11787,7 +11790,11 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
     final response = await apiClient.delete('/reports/${draft['id']}/');
     if (!mounted) return;
     if (response.statusCode == 204) {
-      _refresh();
+      final id = _asInt(draft['id']);
+      setState(() {
+        if (id != null) _deletedDraftIds.add(id);
+        _drafts = _loadDrafts();
+      });
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Draft deleted')));
@@ -11822,6 +11829,8 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
           }
           final query = searchText.trim().toLowerCase();
           final drafts = (snapshot.data ?? []).where((draft) {
+            final id = _asInt(draft['id']);
+            if (id != null && _deletedDraftIds.contains(id)) return false;
             return (draft['customer_name']?.toString() ?? '')
                     .toLowerCase()
                     .contains(query) ||

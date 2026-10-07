@@ -442,13 +442,39 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertTrue(VisitReport.objects.filter(pk=other.id).exists())
 
-    def test_representative_cannot_delete_report(self):
+    def test_representative_cannot_delete_submitted_report(self):
         self.authenticate(self.rep_user)
         response = self.client.delete(
             reverse("report-detail", args=[self.recent_report.id])
         )
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertTrue(VisitReport.objects.filter(pk=self.recent_report.id).exists())
+
+    def test_representative_can_delete_own_draft(self):
+        draft = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=timezone.localdate(),
+            report="Draft report",
+            is_draft=True,
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.delete(reverse("report-detail", args=[draft.id]))
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(VisitReport.objects.filter(pk=draft.id).exists())
+
+    def test_representative_cannot_delete_another_representatives_draft(self):
+        other = VisitReport.objects.create(
+            doctor=self.other_doctor,
+            representative=self.other_rep,
+            visit_date=timezone.localdate(),
+            report="Other draft",
+            is_draft=True,
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.delete(reverse("report-detail", args=[other.id]))
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertTrue(VisitReport.objects.filter(pk=other.id).exists())
 
 
 class AuthenticationTests(CRMAPITestCase):
