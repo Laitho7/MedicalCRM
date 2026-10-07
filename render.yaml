@@ -73,6 +73,7 @@ services:
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
 
+  # Final production scheduler; intentionally absent from bootstrap and staging.
   - type: cron
     name: phi-plus-daily-notifications
     runtime: python
