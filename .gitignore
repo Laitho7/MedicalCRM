@@ -15,6 +15,11 @@ backend/*.sqlite3
 backend/backups/
 backend/staticfiles/
 
+# Local production account operations (never commit)
+ops/create_raghad_manager.ps1
+ops/verify_raghad_manager.ps1
+ops/verify_raghad_manager.py
+
 # Environment variables / secrets
 .env
 .env.*

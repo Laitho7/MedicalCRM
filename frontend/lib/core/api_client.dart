@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'api_config.dart';
@@ -47,16 +48,17 @@ class ApiClient {
     if (existing != null) return existing;
 
     late Future<void> operation;
-    operation = Future<void>.sync(() async {
-      await onUnauthorized?.call();
-      if (_token == token && _tokenGeneration == generation) {
-        _invalidatedGeneration = generation;
-      }
-    }).whenComplete(() {
-      if (identical(_invalidationsInFlight[generation], operation)) {
-        _invalidationsInFlight.remove(generation);
-      }
-    });
+    operation =
+        Future<void>.sync(() async {
+          await onUnauthorized?.call();
+          if (_token == token && _tokenGeneration == generation) {
+            _invalidatedGeneration = generation;
+          }
+        }).whenComplete(() {
+          if (identical(_invalidationsInFlight[generation], operation)) {
+            _invalidationsInFlight.remove(generation);
+          }
+        });
     _invalidationsInFlight[generation] = operation;
     return operation;
   }
@@ -96,6 +98,7 @@ class ApiClient {
   Future<http.Response> _send(
     Future<http.Response> Function() request, {
     required bool includeAuth,
+    required String method,
     String? explicitAuthToken,
     bool awaitUnauthorized = true,
   }) async {
@@ -105,6 +108,7 @@ class ApiClient {
         : null;
     final wasAuthenticated = requestToken != null && requestToken.isNotEmpty;
 
+    final stopwatch = Stopwatch()..start();
     try {
       final response = await request().timeout(requestTimeout);
       if (response.statusCode == 401 &&
@@ -137,6 +141,10 @@ class ApiClient {
         );
       }
       rethrow;
+    } finally {
+      if (kDebugMode) {
+        debugPrint('[api] $method ${stopwatch.elapsedMilliseconds}ms');
+      }
     }
   }
 
@@ -147,6 +155,7 @@ class ApiClient {
         headers: _headers(includeAuth: includeAuth),
       ),
       includeAuth: includeAuth,
+      method: 'GET',
     );
   }
 
@@ -162,6 +171,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: includeAuth,
+      method: 'POST',
     );
   }
 
@@ -177,6 +187,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: false,
+      method: 'POST',
       explicitAuthToken: authToken,
       // A push request can be tracked by session teardown. Awaiting teardown's
       // invalidation callback here would make both futures wait on each other.
@@ -191,14 +202,18 @@ class ApiClient {
     String fieldName = 'file',
     bool includeAuth = true,
   }) {
-    return _send(() async {
-      final request = http.MultipartRequest('POST', _buildUri(path));
-      request.headers.addAll(_multipartHeaders(includeAuth: includeAuth));
-      request.files.add(
-        http.MultipartFile.fromBytes(fieldName, bytes, filename: filename),
-      );
-      return http.Response.fromStream(await _client.send(request));
-    }, includeAuth: includeAuth);
+    return _send(
+      () async {
+        final request = http.MultipartRequest('POST', _buildUri(path));
+        request.headers.addAll(_multipartHeaders(includeAuth: includeAuth));
+        request.files.add(
+          http.MultipartFile.fromBytes(fieldName, bytes, filename: filename),
+        );
+        return http.Response.fromStream(await _client.send(request));
+      },
+      includeAuth: includeAuth,
+      method: 'MULTIPART',
+    );
   }
 
   Future<http.Response> patch(
@@ -213,6 +228,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: includeAuth,
+      method: 'PATCH',
     );
   }
 
@@ -228,6 +244,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: includeAuth,
+      method: 'PUT',
     );
   }
 
@@ -243,6 +260,7 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
       includeAuth: includeAuth,
+      method: 'DELETE',
     );
   }
 

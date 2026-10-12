@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'core/api_client.dart';
 import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
+import 'core/reference_data_cache.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/gift_history/gift_history_models.dart';
@@ -16,6 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
+import 'package:http/http.dart' as http;
 
 const kAppTitle = 'PHI+ CRM';
 const kCompanyName = 'PHI PLUS Cosmetic Industry';
@@ -1516,7 +1518,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            if (isLoadingCurrentTab)
+            if (isLoadingCurrentTab && currentList.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(16),
                 child: Center(child: CircularProgressIndicator()),
@@ -1755,25 +1757,41 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                   ),
                   _InfoRow(label: 'Supportive', value: supportive),
                   _InfoRow(label: 'Social media interest', value: socialMedia),
-                   _InfoRow(
-                     label: 'Not supportive reason',
-                     value: _displayValue(pharmacy['not_supportive_reason']),
-                   ),
-                   if ((pharmacy['related_doctors'] as List?)?.isNotEmpty == true) ...[
-                     const Divider(),
-                     const Text('Related doctors', style: TextStyle(fontWeight: FontWeight.bold)),
-                     ...((pharmacy['related_doctors'] as List?) ?? const []).map((raw) {
-                       final related = _asApiMap(raw);
-                       return ListTile(
-                         contentPadding: EdgeInsets.zero,
-                         title: Text(related['name']?.toString() ?? '-'),
-                         subtitle: Text(related['area_name']?.toString() ?? ''),
-                         trailing: const Icon(Icons.chevron_right),
-                         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(related['id']), doctorName: related['name']?.toString() ?? '-'))),
-                       );
-                     }),
-                   ],
-                 ],
+                  _InfoRow(
+                    label: 'Not supportive reason',
+                    value: _displayValue(pharmacy['not_supportive_reason']),
+                  ),
+                  if ((pharmacy['related_doctors'] as List?)?.isNotEmpty ==
+                      true) ...[
+                    const Divider(),
+                    const Text(
+                      'Related doctors',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    ...((pharmacy['related_doctors'] as List?) ?? const []).map(
+                      (raw) {
+                        final related = _asApiMap(raw);
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(related['name']?.toString() ?? '-'),
+                          subtitle: Text(
+                            related['area_name']?.toString() ?? '',
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => DoctorDetailsPage(
+                                doctorId: _asInt(related['id']),
+                                doctorName: related['name']?.toString() ?? '-',
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
               );
             },
           ),
@@ -2073,25 +2091,41 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   ),
                   _InfoRow(label: 'Supportive', value: supportive),
                   _InfoRow(label: 'Social media interest', value: socialMedia),
-                   _InfoRow(
-                     label: 'Not supportive reason',
-                     value: doctor['not_supportive_reason']?.toString() ?? '-',
-                   ),
-                   if ((doctor['related_pharmacies'] as List?)?.isNotEmpty == true) ...[
-                     const Divider(),
-                     const Text('Related pharmacies', style: TextStyle(fontWeight: FontWeight.bold)),
-                     ...((doctor['related_pharmacies'] as List?) ?? const []).map((raw) {
-                       final related = _asApiMap(raw);
-                       return ListTile(
-                         contentPadding: EdgeInsets.zero,
-                         title: Text(related['name']?.toString() ?? '-'),
-                         subtitle: Text(related['area_name']?.toString() ?? ''),
-                         trailing: const Icon(Icons.chevron_right),
-                         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PharmacistDetailsPage(pharmacyId: _asInt(related['id']), pharmacistName: related['name']?.toString() ?? '-'))),
-                       );
-                     }),
-                   ],
-                 ],
+                  _InfoRow(
+                    label: 'Not supportive reason',
+                    value: doctor['not_supportive_reason']?.toString() ?? '-',
+                  ),
+                  if ((doctor['related_pharmacies'] as List?)?.isNotEmpty ==
+                      true) ...[
+                    const Divider(),
+                    const Text(
+                      'Related pharmacies',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    ...((doctor['related_pharmacies'] as List?) ?? const [])
+                        .map((raw) {
+                          final related = _asApiMap(raw);
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(related['name']?.toString() ?? '-'),
+                            subtitle: Text(
+                              related['area_name']?.toString() ?? '',
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PharmacistDetailsPage(
+                                  pharmacyId: _asInt(related['id']),
+                                  pharmacistName:
+                                      related['name']?.toString() ?? '-',
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                  ],
+                ],
               );
             },
           ),
@@ -5034,7 +5068,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
           ),
         ],
       ),
-      body: isLoadingDashboard
+      body: isLoadingDashboard && dashboardSummary == null
           ? const Center(child: CircularProgressIndicator())
           : dashboardError != null
           ? Center(
@@ -7742,6 +7776,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String searchText = '';
   bool selectionMode = false;
   final Set<int> selectedReportIds = <int>{};
+  Future<Map<String, dynamic>>? _referenceDataLoad;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -7755,19 +7791,20 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       errorMessage = null;
     });
     try {
+      final reportPath =
+          '/reports/?view=$selectedView'
+          '${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}'
+          '${selectedRepresentativeId == null ? '' : '&representative=$selectedRepresentativeId'}';
+      final referenceLoad = _referenceDataLoad ??= _loadReportReferenceData();
       final responses = await Future.wait([
-        apiClient.get(
-          '/reports/?view=$selectedView${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}',
-        ),
-        apiClient.get('/representatives/'),
-        apiClient.get('/reports/metadata/'),
+        apiClient.get(reportPath),
+        referenceLoad,
       ]);
-      if (responses.any((response) => response.statusCode != 200)) {
-        throw Exception();
-      }
+      final reportResponse = responses[0] as http.Response;
+      if (reportResponse.statusCode != 200) throw Exception();
       final loadedReports =
           _decodeApiList(
-            _decodeApiJson(responses[0].body),
+            _decodeApiJson(reportResponse.body),
             allowWrappedResults: true,
           ).where((row) {
             final id = _asInt(row['id']);
@@ -7783,11 +7820,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
             }
             return !isDraft;
           }).toList();
-      final loadedRepresentatives = _decodeApiList(
-        _decodeApiJson(responses[1].body),
-        allowWrappedResults: true,
-      );
-      final metadata = _asApiMap(_decodeApiJson(responses[2].body));
+      final reference = responses[1] as Map<String, dynamic>;
+      final loadedRepresentatives =
+          reference['representatives'] as List<Map<String, dynamic>>;
+      final metadata = reference['metadata'] as Map<String, dynamic>;
       final loadedGovernorates = _decodeApiList(metadata['governorates']);
       if (!mounted) return;
       setState(() {
@@ -7805,6 +7841,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         isLoading = false;
       });
     } catch (_) {
+      _referenceDataLoad = null;
       if (!mounted) return;
       setState(() {
         isLoading = false;
@@ -7832,6 +7869,28 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
       return matchesType && matchesRepresentative && searchable.contains(query);
     }).toList();
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    super.dispose();
+  }
+
+  Future<Map<String, dynamic>> _loadReportReferenceData() async {
+    final responses = await Future.wait([
+      apiClient.get('/representatives/'),
+      apiClient.get('/reports/metadata/'),
+    ]);
+    if (responses.any((response) => response.statusCode != 200))
+      throw Exception();
+    return {
+      'representatives': _decodeApiList(
+        _decodeApiJson(responses[0].body),
+        allowWrappedResults: true,
+      ),
+      'metadata': _asApiMap(_decodeApiJson(responses[1].body)),
+    };
   }
 
   List<Map<String, dynamic>> get visibleRepresentatives {
@@ -8028,7 +8087,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     final filtered = filteredReports;
     return Scaffold(
       appBar: AppBar(title: const Text('Reports')),
-      body: isLoading
+      body: isLoading && reports.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
           ? Center(
@@ -8057,7 +8116,15 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
-                    onChanged: (value) => setState(() => searchText = value),
+                    onChanged: (value) {
+                      _searchDebounce?.cancel();
+                      _searchDebounce = Timer(
+                        const Duration(milliseconds: 180),
+                        () {
+                          if (mounted) setState(() => searchText = value);
+                        },
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   SegmentedButton<String>(
@@ -8147,7 +8214,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         selectedGovernorate = value;
                         if (value != null &&
                             !visibleRepresentatives.any(
-                              (row) => _asInt(row['id']) == selectedRepresentativeId,
+                              (row) =>
+                                  _asInt(row['id']) == selectedRepresentativeId,
                             )) {
                           selectedRepresentativeId = null;
                         }
@@ -8513,7 +8581,9 @@ class _AdminRecentReportDetailsPageState
     final current = report;
     if (!widget.allowEdit || current == null || !mounted) return;
     final type = current['customer_type'];
-    final id = _asInt(type == 'doctor' ? current['doctor'] : current['pharmacy']);
+    final id = _asInt(
+      type == 'doctor' ? current['doctor'] : current['pharmacy'],
+    );
     if (id == null) return;
     await Navigator.push(
       context,
@@ -8557,7 +8627,7 @@ class _AdminRecentReportDetailsPageState
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Report Details')),
-      body: isLoading
+      body: isLoading && report == null
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
           ? Center(
@@ -8696,19 +8766,46 @@ class _AdminRecentReportDetailsPageState
                     ),
                   ),
                 ),
-                if ((report!['related_customers'] as List?)?.isNotEmpty == true) ...[
+                if ((report!['related_customers'] as List?)?.isNotEmpty ==
+                    true) ...[
                   const SizedBox(height: 16),
-                  const Text('Related customers', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-                  ...((report!['related_customers'] as List?) ?? const []).map((raw) {
+                  const Text(
+                    'Related customers',
+                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                  ),
+                  ...((report!['related_customers'] as List?) ?? const []).map((
+                    raw,
+                  ) {
                     final related = _asApiMap(raw);
                     final type = related['type']?.toString();
                     final id = _asInt(related['id']);
                     return Card(
                       child: ListTile(
                         title: Text(related['name']?.toString() ?? '-'),
-                        subtitle: Text('${type == 'doctor' ? 'Doctor' : 'Pharmacy'} · ${related['area_name'] ?? ''}'),
+                        subtitle: Text(
+                          '${type == 'doctor' ? 'Doctor' : 'Pharmacy'} · ${related['area_name'] ?? ''}',
+                        ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: id == null ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => type == 'doctor' ? DoctorDetailsPage(doctorId: id, doctorName: related['name']?.toString() ?? '-') : PharmacistDetailsPage(pharmacyId: id, pharmacistName: related['name']?.toString() ?? '-'))),
+                        onTap: id == null
+                            ? null
+                            : () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => type == 'doctor'
+                                      ? DoctorDetailsPage(
+                                          doctorId: id,
+                                          doctorName:
+                                              related['name']?.toString() ??
+                                              '-',
+                                        )
+                                      : PharmacistDetailsPage(
+                                          pharmacyId: id,
+                                          pharmacistName:
+                                              related['name']?.toString() ??
+                                              '-',
+                                        ),
+                                ),
+                              ),
                       ),
                     );
                   }),
@@ -11455,7 +11552,12 @@ class _AdminEntityFormPage extends StatefulWidget {
 
 class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
   final key = GlobalKey<FormState>();
-  late final TextEditingController name, secondary, phone, address, reason, areaName;
+  late final TextEditingController name,
+      secondary,
+      phone,
+      address,
+      reason,
+      areaName;
   String type = 'Doctor', rating = 'A';
   int? areaId, representativeId, nearestPharmacyId;
   bool? supportive;
@@ -11512,27 +11614,30 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     try {
       final calls = [
         if (!widget.representativeOnly) apiClient.get('/representatives/'),
-        apiClient.get('/areas/'),
+        areaReferenceDataCache.load(apiClient),
         if (doctor) apiClient.get('/pharmacies/'),
       ];
       final responses = await Future.wait(calls);
-      if (responses.any((r) => r.statusCode != 200)) throw Exception();
+      if (responses.whereType<http.Response>().any((r) => r.statusCode != 200))
+        throw Exception();
       if (!mounted) return;
       setState(() {
         representatives = widget.representativeOnly
             ? []
             : _decodeApiList(
-                _decodeApiJson(responses[0].body),
+                _decodeApiJson((responses[0] as http.Response).body),
                 allowWrappedResults: true,
               );
-        areas = _decodeApiList(
-          _decodeApiJson(responses[widget.representativeOnly ? 0 : 1].body),
-          allowWrappedResults: true,
+        areas = List<Map<String, dynamic>>.from(
+          responses[widget.representativeOnly ? 0 : 1]
+              as List<Map<String, dynamic>>,
         );
         pharmacies = doctor
             ? _decodeApiList(
                 _decodeApiJson(
-                  responses[widget.representativeOnly ? 1 : 2].body,
+                  (responses[widget.representativeOnly ? 1 : 2]
+                          as http.Response)
+                      .body,
                 ),
                 allowWrappedResults: true,
               )
@@ -11587,6 +11692,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
         );
       }
       if (mounted) {
+        areaReferenceDataCache.invalidate();
         Navigator.pop(context, true);
       }
     } catch (e) {
@@ -11684,7 +11790,11 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     final query = value.text.trim().toLowerCase();
                     return areas
                         .map((a) => a['name']?.toString() ?? '')
-                        .where((name) => query.isEmpty || name.toLowerCase().contains(query));
+                        .where(
+                          (name) =>
+                              query.isEmpty ||
+                              name.toLowerCase().contains(query),
+                        );
                   },
                   onSelected: (value) {
                     areaName.text = value;
@@ -11697,20 +11807,32 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     }
                     areaId = found == null ? null : _asInt(found['id']);
                   },
-                  fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                    controller.text = areaName.text;
-                    controller.selection = TextSelection.collapsed(offset: controller.text.length);
-                    controller.addListener(() {
-                      areaName.text = controller.text;
-                      if (!areas.any((a) => a['name']?.toString() == controller.text)) areaId = null;
-                    });
-                    return TextFormField(
-                      controller: controller,
-                      focusNode: focusNode,
-                      decoration: const InputDecoration(labelText: 'Area', border: OutlineInputBorder(), hintText: 'Search or type a new area'),
-                      validator: (v) => v == null || v.trim().isEmpty ? 'Area is required' : null,
-                    );
-                  },
+                  fieldViewBuilder:
+                      (context, controller, focusNode, onFieldSubmitted) {
+                        controller.text = areaName.text;
+                        controller.selection = TextSelection.collapsed(
+                          offset: controller.text.length,
+                        );
+                        controller.addListener(() {
+                          areaName.text = controller.text;
+                          if (!areas.any(
+                            (a) => a['name']?.toString() == controller.text,
+                          ))
+                            areaId = null;
+                        });
+                        return TextFormField(
+                          controller: controller,
+                          focusNode: focusNode,
+                          decoration: const InputDecoration(
+                            labelText: 'Area',
+                            border: OutlineInputBorder(),
+                            hintText: 'Search or type a new area',
+                          ),
+                          validator: (v) => v == null || v.trim().isEmpty
+                              ? 'Area is required'
+                              : null,
+                        );
+                      },
                 ),
                 /*
                   decoration: const InputDecoration(

@@ -863,22 +863,23 @@ class VisitReportMetadataView(APIView):
                 is_read=True,
             ).values_list("report_id", flat=True)
         )
-        for report in queryset:
-            if report.id in read_report_ids:
+        # The metadata response only needs governorate values. Avoid building
+        # every report model (and its nested customer graph) just to count
+        # unread reports; authorization and filtering remain on `queryset`.
+        for report_id, representative_governorate, doctor_governorate, pharmacy_governorate in (
+            queryset.values_list(
+                "id",
+                "representative__governorate",
+                "doctor__representative__governorate",
+                "pharmacy__representative__governorate",
+            )
+        ):
+            if report_id in read_report_ids:
                 continue
-            representative = report.representative
-            if representative is None:
-                representative = (
-                    report.doctor.representative
-                    if report.doctor
-                    else report.pharmacy.representative
-                    if report.pharmacy
-                    else None
-                )
             governorate = (
-                representative.governorate
-                if representative and representative.governorate
-                else None
+                representative_governorate
+                or doctor_governorate
+                or pharmacy_governorate
             )
             if governorate in counts:
                 counts[governorate] += 1
