@@ -5,6 +5,7 @@ import 'core/api_client.dart';
 import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
 import 'core/reference_data_cache.dart';
+import 'core/paged_response.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/gift_history/gift_history_models.dart';
@@ -1200,6 +1201,7 @@ class DoctorListPage extends StatefulWidget {
 }
 
 class _DoctorListPageState extends State<DoctorListPage> {
+  static const _pageSize = 25;
   String searchText = '';
   int selectedTab = 0;
 
@@ -1212,6 +1214,15 @@ class _DoctorListPageState extends State<DoctorListPage> {
   String? pharmaciesError;
   int? reportsLast7DaysCount;
   bool isLoadingReportsLast7Days = true;
+  bool loadingMoreDoctors = false;
+  bool loadingMorePharmacies = false;
+  bool hasMoreDoctors = true;
+  bool hasMorePharmacies = true;
+  int doctorsPage = 1;
+  int pharmaciesPage = 1;
+  int _doctorsRequestGeneration = 0;
+  int _pharmaciesRequestGeneration = 0;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -1219,6 +1230,12 @@ class _DoctorListPageState extends State<DoctorListPage> {
     _loadDoctors();
     _loadPharmacies();
     _loadReportsLast7DaysCount();
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadReportsLast7DaysCount() async {
@@ -1244,7 +1261,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
     }
   }
 
-  Future<void> _loadDoctors() async {
+  Future<void> _loadDoctors({bool reset = true}) async {
     final token = AppSession.token;
 
     if (token == null) {
@@ -1255,10 +1272,25 @@ class _DoctorListPageState extends State<DoctorListPage> {
       return;
     }
 
+    final generation = reset
+        ? ++_doctorsRequestGeneration
+        : _doctorsRequestGeneration;
+    if (reset) {
+      doctorsPage = 1;
+      hasMoreDoctors = true;
+      if (mounted) setState(() => isLoadingDoctors = true);
+    } else {
+      if (loadingMoreDoctors || !hasMoreDoctors) return;
+      if (mounted) setState(() => loadingMoreDoctors = true);
+    }
     try {
       apiClient.token = token;
 
-      final response = await apiClient.get('/doctors/');
+      final search = searchText.trim();
+      final response = await apiClient.get(
+        '/doctors/?page=$doctorsPage&page_size=$_pageSize'
+        '${search.isEmpty ? '' : '&search=${Uri.encodeQueryComponent(search)}'}',
+      );
 
       if (!mounted) return;
 
@@ -1270,12 +1302,17 @@ class _DoctorListPageState extends State<DoctorListPage> {
         return;
       }
 
-      final data = _decodeApiListBody(response.body);
+      final page = decodeApiPage(response.body);
+      if (generation != _doctorsRequestGeneration) return;
 
       setState(() {
-        apiDoctors = data;
-
+        apiDoctors = reset
+            ? page.items
+            : appendUniqueById(apiDoctors, page.items);
+        hasMoreDoctors = page.hasMore;
+        if (page.hasMore) doctorsPage += 1;
         isLoadingDoctors = false;
+        loadingMoreDoctors = false;
         doctorsError = null;
       });
     } catch (e) {
@@ -1283,12 +1320,13 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
       setState(() {
         isLoadingDoctors = false;
+        loadingMoreDoctors = false;
         doctorsError = 'Could not connect to backend.';
       });
     }
   }
 
-  Future<void> _loadPharmacies() async {
+  Future<void> _loadPharmacies({bool reset = true}) async {
     final token = AppSession.token;
 
     if (token == null) {
@@ -1299,10 +1337,25 @@ class _DoctorListPageState extends State<DoctorListPage> {
       return;
     }
 
+    final generation = reset
+        ? ++_pharmaciesRequestGeneration
+        : _pharmaciesRequestGeneration;
+    if (reset) {
+      pharmaciesPage = 1;
+      hasMorePharmacies = true;
+      if (mounted) setState(() => isLoadingPharmacies = true);
+    } else {
+      if (loadingMorePharmacies || !hasMorePharmacies) return;
+      if (mounted) setState(() => loadingMorePharmacies = true);
+    }
     try {
       apiClient.token = token;
 
-      final response = await apiClient.get('/pharmacies/');
+      final search = searchText.trim();
+      final response = await apiClient.get(
+        '/pharmacies/?page=$pharmaciesPage&page_size=$_pageSize'
+        '${search.isEmpty ? '' : '&search=${Uri.encodeQueryComponent(search)}'}',
+      );
 
       if (!mounted) return;
 
@@ -1314,12 +1367,17 @@ class _DoctorListPageState extends State<DoctorListPage> {
         return;
       }
 
-      final data = _decodeApiListBody(response.body);
+      final page = decodeApiPage(response.body);
+      if (generation != _pharmaciesRequestGeneration) return;
 
       setState(() {
-        apiPharmacies = data;
-
+        apiPharmacies = reset
+            ? page.items
+            : appendUniqueById(apiPharmacies, page.items);
+        hasMorePharmacies = page.hasMore;
+        if (page.hasMore) pharmaciesPage += 1;
         isLoadingPharmacies = false;
+        loadingMorePharmacies = false;
         pharmaciesError = null;
       });
     } catch (e) {
@@ -1327,9 +1385,16 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
       setState(() {
         isLoadingPharmacies = false;
+        loadingMorePharmacies = false;
         pharmaciesError = 'Could not connect to backend.';
       });
     }
+  }
+
+  Future<void> _loadMoreCurrentTab() {
+    return selectedTab == 0
+        ? _loadDoctors(reset: false)
+        : _loadPharmacies(reset: false);
   }
 
   @override
@@ -1544,6 +1609,11 @@ class _DoctorListPageState extends State<DoctorListPage> {
                   selectedTab = value.first;
                   searchText = '';
                 });
+                if (value.first == 0) {
+                  _loadDoctors();
+                } else {
+                  _loadPharmacies();
+                }
               },
             ),
             const SizedBox(height: 16),
@@ -1576,8 +1646,15 @@ class _DoctorListPageState extends State<DoctorListPage> {
             const SizedBox(height: 16),
             TextField(
               onChanged: (value) {
-                setState(() {
-                  searchText = value;
+                setState(() => searchText = value);
+                _searchDebounce?.cancel();
+                _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+                  if (!mounted) return;
+                  if (selectedTab == 0) {
+                    _loadDoctors();
+                  } else {
+                    _loadPharmacies();
+                  }
                 });
               },
               decoration: InputDecoration(
@@ -1590,36 +1667,64 @@ class _DoctorListPageState extends State<DoctorListPage> {
             ),
             const SizedBox(height: 16),
             Expanded(
-              child: ListView.separated(
-                itemCount: filteredList.length,
-                separatorBuilder: (_, __) => const Divider(),
-                itemBuilder: (context, index) {
-                  final item = filteredList[index];
-                  final name = item['name']?.toString() ?? '';
-                  final customerId = _asInt(item['id']);
-
-                  return ListTile(
-                    title: Text(name),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => selectedTab == 0
-                              ? DoctorDetailsPage(
-                                  doctorId: customerId,
-                                  doctorName: name,
-                                )
-                              : PharmacistDetailsPage(
-                                  pharmacyId: customerId,
-                                  pharmacistName: name,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.extentAfter < 300) {
+                    _loadMoreCurrentTab();
+                  }
+                  return false;
+                },
+                child: ListView.separated(
+                  itemCount:
+                      filteredList.length +
+                      ((selectedTab == 0 ? hasMoreDoctors : hasMorePharmacies)
+                          ? 1
+                          : 0),
+                  separatorBuilder: (_, __) => const Divider(),
+                  itemBuilder: (context, index) {
+                    if (index >= filteredList.length) {
+                      final loadingMore = selectedTab == 0
+                          ? loadingMoreDoctors
+                          : loadingMorePharmacies;
+                      return Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Center(
+                          child: loadingMore
+                              ? const CircularProgressIndicator(strokeWidth: 2)
+                              : TextButton(
+                                  onPressed: _loadMoreCurrentTab,
+                                  child: const Text('Load more'),
                                 ),
                         ),
                       );
-                      _loadReportsLast7DaysCount();
-                    },
-                  );
-                },
+                    }
+                    final item = filteredList[index];
+                    final name = item['name']?.toString() ?? '';
+                    final customerId = _asInt(item['id']);
+
+                    return ListTile(
+                      title: Text(name),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => selectedTab == 0
+                                ? DoctorDetailsPage(
+                                    doctorId: customerId,
+                                    doctorName: name,
+                                  )
+                                : PharmacistDetailsPage(
+                                    pharmacyId: customerId,
+                                    pharmacistName: name,
+                                  ),
+                          ),
+                        );
+                        _loadReportsLast7DaysCount();
+                      },
+                    );
+                  },
+                ),
               ),
             ),
           ],
@@ -7778,6 +7883,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   final Set<int> selectedReportIds = <int>{};
   Future<Map<String, dynamic>>? _referenceDataLoad;
   Timer? _searchDebounce;
+  static const _pageSize = 25;
+  int reportsPage = 1;
+  bool hasMoreReports = true;
+  bool loadingMoreReports = false;
+  int _reportsRequestGeneration = 0;
 
   @override
   void initState() {
@@ -7785,16 +7895,31 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     _loadReports();
   }
 
-  Future<void> _loadReports() async {
-    setState(() {
-      isLoading = true;
-      errorMessage = null;
-    });
+  Future<void> _loadReports({bool reset = true}) async {
+    final generation = reset
+        ? ++_reportsRequestGeneration
+        : _reportsRequestGeneration;
+    if (reset) {
+      reportsPage = 1;
+      hasMoreReports = true;
+      if (mounted) {
+        setState(() {
+          isLoading = true;
+          errorMessage = null;
+        });
+      }
+    } else {
+      if (loadingMoreReports || !hasMoreReports) return;
+      if (mounted) setState(() => loadingMoreReports = true);
+    }
     try {
       final reportPath =
           '/reports/?view=$selectedView'
           '${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}'
-          '${selectedRepresentativeId == null ? '' : '&representative=$selectedRepresentativeId'}';
+          '${selectedRepresentativeId == null ? '' : '&representative=$selectedRepresentativeId'}'
+          '&page=$reportsPage&page_size=$_pageSize'
+          '${selectedType == 'All' ? '' : '&customer_type=${selectedType.toLowerCase()}'}'
+          '${searchText.trim().isEmpty ? '' : '&search=${Uri.encodeQueryComponent(searchText.trim())}'}';
       final referenceLoad = _referenceDataLoad ??= _loadReportReferenceData();
       final responses = await Future.wait([
         apiClient.get(reportPath),
@@ -7802,24 +7927,22 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       ]);
       final reportResponse = responses[0] as http.Response;
       if (reportResponse.statusCode != 200) throw Exception();
-      final loadedReports =
-          _decodeApiList(
-            _decodeApiJson(reportResponse.body),
-            allowWrappedResults: true,
-          ).where((row) {
-            final id = _asInt(row['id']);
-            final isDraft = row['is_draft'];
-            final customerType = row['customer_type'];
-            if (id == null || isDraft is! bool) {
-              throw const ApiResponseFormatException();
-            }
-            if (customerType != null &&
-                customerType != 'doctor' &&
-                customerType != 'pharmacy') {
-              throw const ApiResponseFormatException();
-            }
-            return !isDraft;
-          }).toList();
+      final page = decodeApiPage(reportResponse.body);
+      final loadedReports = page.items.where((row) {
+        final id = _asInt(row['id']);
+        final isDraft = row['is_draft'];
+        final customerType = row['customer_type'];
+        if (id == null || isDraft is! bool) {
+          throw const ApiResponseFormatException();
+        }
+        if (customerType != null &&
+            customerType != 'doctor' &&
+            customerType != 'pharmacy') {
+          throw const ApiResponseFormatException();
+        }
+        return !isDraft;
+      }).toList();
+      if (generation != _reportsRequestGeneration) return;
       final reference = responses[1] as Map<String, dynamic>;
       final loadedRepresentatives =
           reference['representatives'] as List<Map<String, dynamic>>;
@@ -7827,7 +7950,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       final loadedGovernorates = _decodeApiList(metadata['governorates']);
       if (!mounted) return;
       setState(() {
-        reports = loadedReports;
+        reports = reset
+            ? loadedReports
+            : appendUniqueById(reports, loadedReports);
+        hasMoreReports = page.hasMore;
+        if (page.hasMore) reportsPage += 1;
         representatives = loadedRepresentatives;
         governorates = loadedGovernorates;
         unreadCount = _asInt(metadata['unread_count']) ?? 0;
@@ -7839,16 +7966,20 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
           selectedRepresentativeId = null;
         }
         isLoading = false;
+        loadingMoreReports = false;
       });
     } catch (_) {
       _referenceDataLoad = null;
       if (!mounted) return;
       setState(() {
         isLoading = false;
+        loadingMoreReports = false;
         errorMessage = 'Could not load reports.';
       });
     }
   }
+
+  Future<void> _loadMoreReports() => _loadReports(reset: false);
 
   List<Map<String, dynamic>> get filteredReports {
     final query = searchText.trim().toLowerCase();
@@ -8103,244 +8234,272 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                 ],
               ),
             )
-          : RefreshIndicator(
-              onRefresh: _loadReports,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                children: [
-                  TextField(
-                    decoration: const InputDecoration(
-                      labelText: 'Search',
-                      hintText: 'Customer, representative, report or date',
-                      prefixIcon: Icon(Icons.search),
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (value) {
-                      _searchDebounce?.cancel();
-                      _searchDebounce = Timer(
-                        const Duration(milliseconds: 180),
-                        () {
-                          if (mounted) setState(() => searchText = value);
-                        },
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: [
-                      ButtonSegment(
-                        value: 'recent',
-                        label: Text('Recent Reports'),
+          : NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if (notification.metrics.extentAfter < 500) {
+                  _loadMoreReports();
+                }
+                return false;
+              },
+              child: RefreshIndicator(
+                onRefresh: _loadReports,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Search',
+                        hintText: 'Customer, representative, report or date',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
                       ),
-                      ButtonSegment(value: 'all', label: Text('All Reports')),
-                      ButtonSegment(
-                        value: 'bookmarked',
-                        label: Text('Bookmarked ($bookmarkedCount)'),
-                      ),
-                    ],
-                    selected: {selectedView},
-                    onSelectionChanged: (selection) {
-                      setState(() => selectedView = selection.first);
-                      _loadReports();
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'All', label: Text('All')),
-                      ButtonSegment(
-                        value: 'Doctor',
-                        label: Text('Doctors'),
-                        icon: Icon(Icons.medical_services_outlined),
-                      ),
-                      ButtonSegment(
-                        value: 'Pharmacy',
-                        label: Text('Pharmacies'),
-                        icon: Icon(Icons.local_pharmacy_outlined),
-                      ),
-                    ],
-                    selected: {selectedType},
-                    onSelectionChanged: (selection) =>
-                        setState(() => selectedType = selection.first),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int?>(
-                    initialValue: selectedRepresentativeId,
-                    decoration: const InputDecoration(
-                      labelText: 'Representative',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('All Representatives'),
-                      ),
-                      ...visibleRepresentatives.map(
-                        (representative) => DropdownMenuItem<int?>(
-                          value: _asInt(representative['id']),
-                          child: Text(
-                            representativeSelectionLabel(representative),
-                          ),
-                        ),
-                      ),
-                    ],
-                    onChanged: (value) =>
-                        setState(() => selectedRepresentativeId = value),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String?>(
-                    initialValue: selectedGovernorate,
-                    decoration: const InputDecoration(
-                      labelText: 'Governorate',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('All Governorates'),
-                      ),
-                      ...governorates.map(
-                        (row) => DropdownMenuItem<String?>(
-                          value: row['name']?.toString(),
-                          child: Text(
-                            '${row['name']} · unread ${row['unread_count'] ?? 0}',
-                          ),
-                        ),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      setState(() {
-                        selectedGovernorate = value;
-                        if (value != null &&
-                            !visibleRepresentatives.any(
-                              (row) =>
-                                  _asInt(row['id']) == selectedRepresentativeId,
-                            )) {
-                          selectedRepresentativeId = null;
-                        }
-                      });
-                      _loadReports();
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    '$unreadCount unread · ${filtered.length} Reports',
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (widget.role == 'general_manager') ...[
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed:
-                              filtered.any(
-                                (report) => report['is_read'] != true,
-                              )
-                              ? () => _confirmMarkAllAsRead(filtered)
-                              : null,
-                          icon: const Icon(Icons.done_all),
-                          label: const Text('Mark all as read'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => setState(() {
-                            selectionMode = !selectionMode;
-                            selectedReportIds.clear();
-                          }),
-                          icon: Icon(
-                            selectionMode ? Icons.close : Icons.checklist,
-                          ),
-                          label: Text(
-                            selectionMode
-                                ? 'Cancel selection'
-                                : 'Select reports',
-                          ),
-                        ),
-                        if (selectionMode)
-                          FilledButton.icon(
-                            onPressed: selectedReportIds.isEmpty
-                                ? null
-                                : () => _markSelectedAsRead(
-                                    filtered
-                                        .where(
-                                          (report) => selectedReportIds
-                                              .contains(_asInt(report['id'])),
-                                        )
-                                        .toList(),
-                                  ),
-                            icon: const Icon(Icons.done),
-                            label: Text(
-                              'Mark selected (${selectedReportIds.length}) as read',
-                            ),
-                          ),
-                      ],
+                      onChanged: (value) {
+                        _searchDebounce?.cancel();
+                        _searchDebounce = Timer(
+                          const Duration(milliseconds: 180),
+                          () {
+                            if (!mounted) return;
+                            setState(() => searchText = value);
+                            _loadReports();
+                          },
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
-                  ],
-                  if (filtered.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Center(
-                          child: Text('No submitted reports found'),
+                    SegmentedButton<String>(
+                      segments: [
+                        ButtonSegment(
+                          value: 'recent',
+                          label: Text('Recent Reports'),
                         ),
+                        ButtonSegment(value: 'all', label: Text('All Reports')),
+                        ButtonSegment(
+                          value: 'bookmarked',
+                          label: Text('Bookmarked ($bookmarkedCount)'),
+                        ),
+                      ],
+                      selected: {selectedView},
+                      onSelectionChanged: (selection) {
+                        setState(() => selectedView = selection.first);
+                        _loadReports();
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'All', label: Text('All')),
+                        ButtonSegment(
+                          value: 'Doctor',
+                          label: Text('Doctors'),
+                          icon: Icon(Icons.medical_services_outlined),
+                        ),
+                        ButtonSegment(
+                          value: 'Pharmacy',
+                          label: Text('Pharmacies'),
+                          icon: Icon(Icons.local_pharmacy_outlined),
+                        ),
+                      ],
+                      selected: {selectedType},
+                      onSelectionChanged: (selection) {
+                        setState(() => selectedType = selection.first);
+                        _loadReports();
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      initialValue: selectedRepresentativeId,
+                      decoration: const InputDecoration(
+                        labelText: 'Representative',
+                        border: OutlineInputBorder(),
                       ),
-                    )
-                  else
-                    ...filtered.map(
-                      (report) => _AdminRecentReportCard(
-                        report: report,
-                        selectionMode: selectionMode,
-                        isSelected: selectedReportIds.contains(
-                          _asInt(report['id']),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('All Representatives'),
                         ),
-                        onSelectionChanged: selectionMode
-                            ? (selected) => setState(() {
-                                final id = _asInt(report['id']);
-                                if (id == null) return;
-                                if (selected) {
-                                  selectedReportIds.add(id);
-                                } else {
-                                  selectedReportIds.remove(id);
-                                }
-                              })
-                            : null,
-                        onDelete: widget.role == 'representative'
-                            ? null
-                            : () => _deleteReport(report),
-                        onStateChanged: ({bool? isRead, bool? isBookmarked}) =>
-                            _updateState(
-                              report,
-                              isRead: isRead,
-                              isBookmarked: isBookmarked,
+                        ...visibleRepresentatives.map(
+                          (representative) => DropdownMenuItem<int?>(
+                            value: _asInt(representative['id']),
+                            child: Text(
+                              representativeSelectionLabel(representative),
                             ),
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => AdminRecentReportDetailsPage(
-                              reportId: _asInt(report['id'])!,
-                              onStateChanged:
-                                  ({bool? isRead, bool? isBookmarked}) =>
-                                      _updateState(
-                                        report,
-                                        isRead: isRead,
-                                        isBookmarked: isBookmarked,
-                                      ),
-                              onDelete: widget.role == 'representative'
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        setState(() => selectedRepresentativeId = value);
+                        _loadReports();
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedGovernorate,
+                      decoration: const InputDecoration(
+                        labelText: 'Governorate',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('All Governorates'),
+                        ),
+                        ...governorates.map(
+                          (row) => DropdownMenuItem<String?>(
+                            value: row['name']?.toString(),
+                            child: Text(
+                              '${row['name']} · unread ${row['unread_count'] ?? 0}',
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        setState(() {
+                          selectedGovernorate = value;
+                          if (value != null &&
+                              !visibleRepresentatives.any(
+                                (row) =>
+                                    _asInt(row['id']) ==
+                                    selectedRepresentativeId,
+                              )) {
+                            selectedRepresentativeId = null;
+                          }
+                        });
+                        _loadReports();
+                      },
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      '$unreadCount unread · ${filtered.length} Reports',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (widget.role == 'general_manager') ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed:
+                                filtered.any(
+                                  (report) => report['is_read'] != true,
+                                )
+                                ? () => _confirmMarkAllAsRead(filtered)
+                                : null,
+                            icon: const Icon(Icons.done_all),
+                            label: const Text('Mark all as read'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => setState(() {
+                              selectionMode = !selectionMode;
+                              selectedReportIds.clear();
+                            }),
+                            icon: Icon(
+                              selectionMode ? Icons.close : Icons.checklist,
+                            ),
+                            label: Text(
+                              selectionMode
+                                  ? 'Cancel selection'
+                                  : 'Select reports',
+                            ),
+                          ),
+                          if (selectionMode)
+                            FilledButton.icon(
+                              onPressed: selectedReportIds.isEmpty
                                   ? null
-                                  : () => _deleteReport(report),
-                              allowEdit: widget.role == 'representative',
+                                  : () => _markSelectedAsRead(
+                                      filtered
+                                          .where(
+                                            (report) => selectedReportIds
+                                                .contains(_asInt(report['id'])),
+                                          )
+                                          .toList(),
+                                    ),
+                              icon: const Icon(Icons.done),
+                              label: Text(
+                                'Mark selected (${selectedReportIds.length}) as read',
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (filtered.isEmpty)
+                      const Card(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: Text('No submitted reports found'),
+                          ),
+                        ),
+                      )
+                    else
+                      ...filtered.map(
+                        (report) => _AdminRecentReportCard(
+                          report: report,
+                          selectionMode: selectionMode,
+                          isSelected: selectedReportIds.contains(
+                            _asInt(report['id']),
+                          ),
+                          onSelectionChanged: selectionMode
+                              ? (selected) => setState(() {
+                                  final id = _asInt(report['id']);
+                                  if (id == null) return;
+                                  if (selected) {
+                                    selectedReportIds.add(id);
+                                  } else {
+                                    selectedReportIds.remove(id);
+                                  }
+                                })
+                              : null,
+                          onDelete: widget.role == 'representative'
+                              ? null
+                              : () => _deleteReport(report),
+                          onStateChanged:
+                              ({bool? isRead, bool? isBookmarked}) =>
+                                  _updateState(
+                                    report,
+                                    isRead: isRead,
+                                    isBookmarked: isBookmarked,
+                                  ),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AdminRecentReportDetailsPage(
+                                reportId: _asInt(report['id'])!,
+                                onStateChanged:
+                                    ({bool? isRead, bool? isBookmarked}) =>
+                                        _updateState(
+                                          report,
+                                          isRead: isRead,
+                                          isBookmarked: isBookmarked,
+                                        ),
+                                onDelete: widget.role == 'representative'
+                                    ? null
+                                    : () => _deleteReport(report),
+                                allowEdit: widget.role == 'representative',
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                    if (hasMoreReports)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Center(
+                          child: loadingMoreReports
+                              ? const CircularProgressIndicator(strokeWidth: 2)
+                              : TextButton(
+                                  onPressed: _loadMoreReports,
+                                  child: const Text('Load more'),
+                                ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
     );

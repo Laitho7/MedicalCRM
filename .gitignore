@@ -19,6 +19,11 @@ backend/staticfiles/
 ops/create_raghad_manager.ps1
 ops/verify_raghad_manager.ps1
 ops/verify_raghad_manager.py
+ops/migrate_production_crm.ps1
+ops/audit_manager_assignments.ps1
+ops/audit_manager_assignments.py
+ops/repair_manager_assignments.ps1
+ops/repair_manager_assignments.py
 
 # Environment variables / secrets
 .env

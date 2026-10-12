@@ -174,6 +174,25 @@ class ManagerGovernorateScopeTests(CRMAPITestCase):
         self.assertEqual(dashboard.data["doctors_count"], 4)
         self.assertEqual(dashboard.data["pharmacies_count"], 4)
 
+    def test_opt_in_customer_pagination_preserves_scope_without_duplicates(self):
+        self.authenticate(self.kiara_user)
+        doctor_page = self.client.get(
+            reverse("doctor-list-create"), {"page": 1, "page_size": 2}
+        )
+        pharmacy_page = self.client.get(
+            reverse("pharmacy-list-create"), {"page": 1, "page_size": 2}
+        )
+        self.assertEqual(doctor_page.data["count"], 4)
+        self.assertEqual(pharmacy_page.data["count"], 4)
+        self.assertEqual(len(doctor_page.data["results"]), 2)
+        self.assertEqual(len(pharmacy_page.data["results"]), 2)
+        self.assertEqual(
+            len({row["id"] for row in doctor_page.data["results"]}), 2
+        )
+        self.assertEqual(
+            len({row["id"] for row in pharmacy_page.data["results"]}), 2
+        )
+
         scoped_doctor = self.scoped_representatives[0].doctors.first()
         self.assertEqual(
             self.client.patch(
@@ -252,6 +271,34 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertEqual([row["id"] for row in recent.data], [self.recent_report.id])
         all_reports = self.client.get(reverse("report-list-create"), {"view": "all"})
         self.assertEqual([row["id"] for row in all_reports.data], [self.recent_report.id, self.old_report.id])
+
+    def test_opt_in_report_pagination_is_stable_and_scoped(self):
+        self.authenticate(self.manager_user)
+        first = self.client.get(
+            reverse("report-list-create"),
+            {"view": "all", "page": 1, "page_size": 1},
+        )
+        second = self.client.get(
+            reverse("report-list-create"),
+            {"view": "all", "page": 2, "page_size": 1},
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(first.data["count"], 2)
+        first_ids = [row["id"] for row in first.data["results"]]
+        second_ids = [row["id"] for row in second.data["results"]]
+        self.assertEqual(len(first_ids), 1)
+        self.assertEqual(len(second_ids), 1)
+        self.assertEqual(set(first_ids).intersection(second_ids), set())
+        self.assertEqual(set(first_ids + second_ids), {self.recent_report.id, self.old_report.id})
+
+        self.authenticate(self.other_manager_user)
+        other_page = self.client.get(
+            reverse("report-list-create"),
+            {"view": "all", "page": 1, "page_size": 1},
+        )
+        self.assertEqual(other_page.data["count"], 1)
+        self.assertEqual(other_page.data["results"][0]["id"], VisitReport.objects.get(representative=self.other_rep).id)
 
     def test_report_serializer_includes_current_customer_rating_without_extra_queries(self):
         self.doctor.rating = "A+"

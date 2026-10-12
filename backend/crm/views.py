@@ -6,6 +6,7 @@ from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, generics, status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -53,6 +54,19 @@ class StaffDeletionConflict(APIException):
         "Disable the account instead."
     )
     default_code = "staff_deletion_conflict"
+
+
+class OptionalCRMPageNumberPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+    def paginate_queryset(self, queryset, request, view=None):
+        # Preserve the existing unpaginated contract for non-list consumers;
+        # the Flutter list screens opt in with an explicit page size.
+        if "page" not in request.query_params and "page_size" not in request.query_params:
+            return None
+        return super().paginate_queryset(queryset, request, view)
 from .serializers import (
     AreaSerializer,
     CustomerEventSerializer,
@@ -455,6 +469,7 @@ class ManagerDetailView(generics.RetrieveUpdateDestroyAPIView):
 class DoctorListCreateView(generics.ListCreateAPIView):
     serializer_class = DoctorSerializer
     permission_classes = [DoctorAccessPermission]
+    pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
         filters.SearchFilter,
@@ -480,6 +495,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
 
     ordering = [
         "name",
+        "id",
     ]
 
     def get_queryset(self):
@@ -542,6 +558,7 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
 class PharmacyListCreateView(generics.ListCreateAPIView):
     serializer_class = PharmacySerializer
     permission_classes = [PharmacyAccessPermission]
+    pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
         filters.SearchFilter,
@@ -569,6 +586,7 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
 
     ordering = [
         "name",
+        "id",
     ]
 
     def get_queryset(self):
@@ -633,6 +651,7 @@ class PharmacyDetailView(
 class VisitReportListCreateView(generics.ListCreateAPIView):
     serializer_class = VisitReportSerializer
     permission_classes = [VisitReportAccessPermission]
+    pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
         filters.SearchFilter,
@@ -643,6 +662,7 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
         "report",
         "doctor__name",
         "pharmacy__name",
+        "visit_date",
         "representative__user__username",
         "representative__user__first_name",
         "representative__user__last_name",
@@ -659,6 +679,7 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
     ordering = [
         "-visit_date",
         "-created_at",
+        "-id",
     ]
 
     def get_queryset(self):
@@ -686,6 +707,12 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
         representative_id = self.request.query_params.get("representative")
         if representative_id:
             queryset = queryset.filter(representative_id=representative_id)
+
+        customer_type = self.request.query_params.get("customer_type")
+        if customer_type == "doctor":
+            queryset = queryset.filter(doctor__isnull=False)
+        elif customer_type == "pharmacy":
+            queryset = queryset.filter(pharmacy__isnull=False)
 
         report_view = self.request.query_params.get("view")
         if report_view in {"recent", "all", "bookmarked"}:
