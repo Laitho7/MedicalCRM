@@ -31,6 +31,7 @@ from .permissions import (
     DashboardAccessPermission,
     DoctorAccessPermission,
     GeneralManagerWritePermission,
+    AreaAccessPermission,
     GiftAccessPermission,
     IsGeneralManager,
     NotificationAccessPermission,
@@ -349,7 +350,6 @@ class RepresentativeDetailView(
 
 
 class AreaListCreateView(generics.ListCreateAPIView):
-    queryset = Area.objects.all().order_by("name")
     serializer_class = AreaSerializer
     permission_classes = [GeneralManagerWritePermission]
 
@@ -371,11 +371,29 @@ class AreaListCreateView(generics.ListCreateAPIView):
         "name",
     ]
 
+    def get_queryset(self):
+        user = self.request.user
+        role = get_user_role(user)
+        queryset = Area.objects.all().order_by("name")
+        if role == "general_manager":
+            return queryset
+        from .permissions import allowed_governorates
+        return queryset.filter(Q(governorate__isnull=True) | Q(governorate__in=allowed_governorates(user)))
+
+    def perform_create(self, serializer):
+        role = get_user_role(self.request.user)
+        if role == "representative":
+            serializer.save(governorate=self.request.user.representative_profile.governorate)
+        else:
+            serializer.save()
+
 
 class AreaDetailView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Area.objects.all()
     serializer_class = AreaSerializer
     permission_classes = [GeneralManagerWritePermission]
+
+    def get_queryset(self):
+        return AreaListCreateView.get_queryset(self)
 
 
 class ManagerListCreateView(generics.ListCreateAPIView):
@@ -473,7 +491,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        )
+        ).prefetch_related("related_pharmacies__area")
 
         if role == "general_manager":
             return queryset
@@ -502,8 +520,7 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        )
-
+        ).prefetch_related("related_pharmacies__area")
         if role == "general_manager":
             return queryset
 
@@ -516,6 +533,11 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             )
 
         return queryset.none()     
+
+    def perform_destroy(self, instance):
+        if instance.visits.exists() or instance.gifts.exists() or instance.events.exists():
+            raise StaffDeletionConflict("This doctor has reports, gifts, or events. Remove or archive related history before deleting the customer.")
+        instance.delete()
 
 class PharmacyListCreateView(generics.ListCreateAPIView):
     serializer_class = PharmacySerializer
@@ -558,7 +580,7 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        )
+        ).prefetch_related("related_doctors__area")
 
         if role == "general_manager":
             return queryset
@@ -589,8 +611,7 @@ class PharmacyDetailView(
             "representative__user",
             "representative__manager",
             "area",
-        )
-
+        ).prefetch_related("related_doctors__area")
         if role == "general_manager":
             return queryset
 
@@ -603,6 +624,11 @@ class PharmacyDetailView(
             )
 
         return queryset.none()      
+
+    def perform_destroy(self, instance):
+        if instance.visits.exists() or instance.gifts.exists() or instance.events.exists():
+            raise StaffDeletionConflict("This pharmacy has reports, gifts, or events. Remove or archive related history before deleting the customer.")
+        instance.delete()
 
 class VisitReportListCreateView(generics.ListCreateAPIView):
     serializer_class = VisitReportSerializer
@@ -649,7 +675,7 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             "representative",
             "representative__user",
             "representative__manager",
-        )
+        ).prefetch_related("doctor__related_pharmacies__area", "pharmacy__related_doctors__area", "user_states")
 
         doctor_id = self.request.query_params.get("doctor_id")
         pharmacy_id = self.request.query_params.get("pharmacy_id")
@@ -657,6 +683,9 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             queryset = queryset.filter(doctor_id=doctor_id)
         if pharmacy_id:
             queryset = queryset.filter(pharmacy_id=pharmacy_id)
+        representative_id = self.request.query_params.get("representative")
+        if representative_id:
+            queryset = queryset.filter(representative_id=representative_id)
 
         report_view = self.request.query_params.get("view")
         if report_view in {"recent", "all", "bookmarked"}:
@@ -750,7 +779,7 @@ class VisitReportDetailView(
             "representative",
             "representative__user",
             "representative__manager",
-        )
+        ).prefetch_related("doctor__related_pharmacies__area", "pharmacy__related_doctors__area", "user_states")
 
         if role == "general_manager":
             return queryset

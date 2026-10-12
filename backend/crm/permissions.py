@@ -1,6 +1,8 @@
 from django.db.models import Q
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
+from .models import GOVERNORATE_CHOICES
+
 def get_user_role(user):
     if not user or not user.is_authenticated:
         return None
@@ -54,6 +56,31 @@ def manager_can_access_representative(user, representative):
     return manager.governorate_scopes.filter(
         governorate=representative.governorate,
     ).exists()
+
+
+def allowed_governorates(user):
+    role = get_user_role(user)
+    if role == "general_manager":
+        return {value for value, _ in GOVERNORATE_CHOICES}
+    if role == "representative":
+        governorate = user.representative_profile.governorate
+        return {governorate} if governorate else set()
+    if role == "manager":
+        manager = user.manager_profile
+        values = set(manager.governorate_scopes.values_list("governorate", flat=True))
+        values.update(
+            manager.representatives.exclude(governorate__isnull=True).values_list(
+                "governorate", flat=True
+            )
+        )
+        return {value for value in values if value}
+    return set()
+
+
+def area_in_user_scope(user, area):
+    return area is not None and (
+        area.governorate is None or area.governorate in allowed_governorates(user)
+    )
 
 
 def scope_notification_queryset(queryset, user):
@@ -141,6 +168,16 @@ class GeneralManagerWritePermission(BasePermission):
         return role == "general_manager"
 
 
+class AreaAccessPermission(BasePermission):
+    message = "You do not have permission to access this area."
+
+    def has_permission(self, request, view):
+        return get_user_role(request.user) in {"representative", "manager", "general_manager"}
+
+    def has_object_permission(self, request, view, obj):
+        return get_user_role(request.user) == "general_manager" or area_in_user_scope(request.user, obj)
+
+
 class DoctorAccessPermission(BasePermission):
     message = "You do not have permission to perform this action."
 
@@ -154,7 +191,7 @@ class DoctorAccessPermission(BasePermission):
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
 
         if role == "representative":
-            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH"]
+            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH", "DELETE"]
 
         return False
 
@@ -173,7 +210,7 @@ class DoctorAccessPermission(BasePermission):
 
         if role == "representative":
             return (
-                (request.method in SAFE_METHODS or request.method == "PATCH")
+                (request.method in SAFE_METHODS or request.method in ["PATCH", "DELETE"])
                 and obj.representative is not None
                 and obj.representative.user_id == request.user.id
             )
@@ -194,7 +231,7 @@ class PharmacyAccessPermission(BasePermission):
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
 
         if role == "representative":
-            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH"]
+            return request.method in SAFE_METHODS or request.method in ["POST", "PATCH", "DELETE"]
 
         return False
 
@@ -213,7 +250,7 @@ class PharmacyAccessPermission(BasePermission):
 
         if role == "representative":
             return (
-                (request.method in SAFE_METHODS or request.method == "PATCH")
+                (request.method in SAFE_METHODS or request.method in ["PATCH", "DELETE"])
                 and obj.representative is not None
                 and obj.representative.user_id == request.user.id
             )

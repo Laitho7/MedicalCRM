@@ -21,7 +21,7 @@ from .models import (
     VisitReport,
 )
 from .services import next_recurrence_date
-from .permissions import manager_can_access_representative
+from .permissions import area_in_user_scope, allowed_governorates, manager_can_access_representative
 
 def get_user_role_for_serializer(user):
     if not user or not user.is_authenticated:
@@ -104,6 +104,23 @@ class AreaSerializer(serializers.ModelSerializer):
             "name",
             "governorate",
         ]
+
+    def validate(self, attrs):
+        name = " ".join(attrs.get("name", getattr(self.instance, "name", "")).split())
+        if not name:
+            raise serializers.ValidationError({"name": "Area name is required."})
+        attrs["name"] = name
+        governorate = attrs.get("governorate", getattr(self.instance, "governorate", None))
+        request = self.context.get("request")
+        if request and get_user_role_for_serializer(request.user) != "general_manager":
+            if governorate not in allowed_governorates(request.user):
+                raise serializers.ValidationError({"governorate": "This governorate is outside your permitted scope."})
+        duplicate = Area.objects.filter(name__iexact=name, governorate=governorate)
+        if self.instance:
+            duplicate = duplicate.exclude(pk=self.instance.pk)
+        if duplicate.exists():
+            raise serializers.ValidationError({"name": "An area with this name already exists in this governorate."})
+        return attrs
 
 
 class ManagerSerializer(serializers.ModelSerializer):
@@ -489,7 +506,43 @@ class RepresentativeSerializer(serializers.ModelSerializer):
 
         return instance
 
-class DoctorSerializer(serializers.ModelSerializer):
+class ScopedAreaCustomerSerializerMixin:
+    area_name = serializers.CharField(required=False, allow_blank=False, write_only=True)
+
+    def _resolve_area(self, attrs):
+        request = self.context.get("request")
+        if request is None:
+            return attrs
+        area_name = attrs.pop("area_name", None)
+        area = attrs.get("area", getattr(self.instance, "area", None))
+        if area_name is not None:
+            normalized = " ".join(area_name.split())
+            governorate = getattr(attrs.get("representative"), "governorate", None)
+            if governorate is None and self.instance and self.instance.representative:
+                governorate = self.instance.representative.governorate
+            matches = Area.objects.filter(name__iexact=normalized)
+            if governorate:
+                matches = matches.filter(governorate=governorate)
+            area = matches.order_by("id").first()
+            if area is None:
+                if get_user_role_for_serializer(request.user) != "general_manager" and not governorate:
+                    raise serializers.ValidationError({"area_name": "A governorate is required before creating an area."})
+                if governorate not in allowed_governorates(request.user) and get_user_role_for_serializer(request.user) != "general_manager":
+                    raise serializers.ValidationError({"area_name": "This area is outside your permitted governorate scope."})
+                area = Area.objects.create(name=normalized, governorate=governorate)
+            attrs["area"] = area
+        if area is not None and not area_in_user_scope(request.user, area):
+            raise serializers.ValidationError({"area": "This area is outside your permitted governorate scope."})
+        return attrs
+
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        result["area_name"] = instance.area.name if instance.area else None
+        return result
+
+
+class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSerializer):
+    area_name = serializers.CharField(required=False, allow_blank=False, write_only=True)
     phone = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -499,10 +552,10 @@ class DoctorSerializer(serializers.ModelSerializer):
     nearest_pharmacy_name = serializers.CharField(source="nearest_pharmacy.name", read_only=True)
     representative_name = serializers.SerializerMethodField()
 
-    area_name = serializers.CharField(
-        source="area.name",
-        read_only=True,
+    related_pharmacy_ids = serializers.PrimaryKeyRelatedField(
+        source="related_pharmacies", many=True, queryset=Pharmacy.objects.all(), required=False, write_only=True
     )
+    related_pharmacies = serializers.SerializerMethodField()
 
     class Meta:
         model = Doctor
@@ -522,6 +575,8 @@ class DoctorSerializer(serializers.ModelSerializer):
             "is_supportive",
             "interested_in_social_media",
             "not_supportive_reason",
+            "related_pharmacies",
+            "related_pharmacy_ids",
         ]
 
     def get_representative_name(self, obj):
@@ -530,6 +585,14 @@ class DoctorSerializer(serializers.ModelSerializer):
 
         user = obj.representative.user
         return user.get_full_name() or user.username
+
+    def get_related_pharmacies(self, obj):
+        if "related_pharmacies" not in getattr(obj, "_prefetched_objects_cache", {}) and not self.context.get("request"):
+            return []
+        return [
+            {"id": pharmacy.id, "name": pharmacy.name, "area_name": pharmacy.area.name if pharmacy.area else None, "rating": pharmacy.rating}
+            for pharmacy in obj.related_pharmacies.all()
+        ]
 
     def validate_representative(self, representative):
         request = self.context.get("request")
@@ -563,6 +626,7 @@ class DoctorSerializer(serializers.ModelSerializer):
                     "representative": "The assigned representative is set automatically."
                 })
             attrs["representative"] = request.user.representative_profile
+        attrs = self._resolve_area(attrs)
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", None),
@@ -586,9 +650,21 @@ class DoctorSerializer(serializers.ModelSerializer):
         if is_supportive is True:
             attrs["not_supportive_reason"] = None
 
-        return attrs    
+        related = attrs.get("related_pharmacies")
+        if related is not None and request:
+            role = get_user_role_for_serializer(request.user)
+            invalid = [
+                p for p in related
+                if not p.representative
+                or not area_in_user_scope(request.user, p.area)
+                or (role == "representative" and p.representative.user_id != request.user.id)
+            ]
+            if invalid or any(not manager_can_access_representative(request.user, p.representative) for p in related if get_user_role_for_serializer(request.user) == "manager"):
+                raise serializers.ValidationError({"related_pharmacy_ids": "You can only link pharmacies you are allowed to access."})
+        return attrs
 
-class PharmacySerializer(serializers.ModelSerializer):
+class PharmacySerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSerializer):
+    area_name = serializers.CharField(required=False, allow_blank=False, write_only=True)
     phone = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -597,10 +673,10 @@ class PharmacySerializer(serializers.ModelSerializer):
     )
     representative_name = serializers.SerializerMethodField()
 
-    area_name = serializers.CharField(
-        source="area.name",
-        read_only=True,
+    related_doctor_ids = serializers.PrimaryKeyRelatedField(
+        source="related_doctors", many=True, queryset=Doctor.objects.all(), required=False, write_only=True
     )
+    related_doctors = serializers.SerializerMethodField()
 
     class Meta:
         model = Pharmacy
@@ -618,6 +694,8 @@ class PharmacySerializer(serializers.ModelSerializer):
             "is_supportive",
             "interested_in_social_media",
             "not_supportive_reason",
+            "related_doctors",
+            "related_doctor_ids",
         ]
 
     def get_representative_name(self, obj):
@@ -626,6 +704,14 @@ class PharmacySerializer(serializers.ModelSerializer):
 
         user = obj.representative.user
         return user.get_full_name() or user.username
+
+    def get_related_doctors(self, obj):
+        if "related_doctors" not in getattr(obj, "_prefetched_objects_cache", {}) and not self.context.get("request"):
+            return []
+        return [
+            {"id": doctor.id, "name": doctor.name, "area_name": doctor.area.name if doctor.area else None, "rating": doctor.rating}
+            for doctor in obj.related_doctors.all()
+        ]
 
     def validate_representative(self, representative):
         request = self.context.get("request")
@@ -659,6 +745,7 @@ class PharmacySerializer(serializers.ModelSerializer):
                     "representative": "The assigned representative is set automatically."
                 })
             attrs["representative"] = request.user.representative_profile
+        attrs = self._resolve_area(attrs)
         is_supportive = attrs.get(
             "is_supportive",
             getattr(self.instance, "is_supportive", None),
@@ -682,7 +769,18 @@ class PharmacySerializer(serializers.ModelSerializer):
         if is_supportive is True:
             attrs["not_supportive_reason"] = None
 
-        return attrs    
+        related = attrs.get("related_doctors")
+        if related is not None and request:
+            role = get_user_role_for_serializer(request.user)
+            invalid = [
+                d for d in related
+                if not d.representative
+                or not area_in_user_scope(request.user, d.area)
+                or (role == "representative" and d.representative.user_id != request.user.id)
+            ]
+            if invalid or any(not manager_can_access_representative(request.user, d.representative) for d in related if get_user_role_for_serializer(request.user) == "manager"):
+                raise serializers.ValidationError({"related_doctor_ids": "You can only link doctors you are allowed to access."})
+        return attrs
 
 class VisitReportSerializer(serializers.ModelSerializer):
     doctor_name = serializers.CharField(
@@ -703,6 +801,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
     governorate = serializers.SerializerMethodField()
     is_read = serializers.SerializerMethodField()
     is_bookmarked = serializers.SerializerMethodField()
+    related_customers = serializers.SerializerMethodField()
 
     class Meta:
         model = VisitReport
@@ -726,6 +825,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "updated_at",
             "is_read",
             "is_bookmarked",
+            "related_customers",
         ]
 
         read_only_fields = [
@@ -798,6 +898,23 @@ class VisitReportSerializer(serializers.ModelSerializer):
         state = self._user_state(obj)
         return bool(state and state.is_bookmarked)
 
+    def get_related_customers(self, obj):
+        if obj.doctor:
+            if "related_pharmacies" not in getattr(obj.doctor, "_prefetched_objects_cache", {}) and not self.context.get("request"):
+                return []
+            return [
+                {"id": pharmacy.id, "type": "pharmacy", "name": pharmacy.name, "area_name": pharmacy.area.name if pharmacy.area else None, "rating": pharmacy.rating}
+                for pharmacy in obj.doctor.related_pharmacies.all()
+            ]
+        if obj.pharmacy:
+            if "related_doctors" not in getattr(obj.pharmacy, "_prefetched_objects_cache", {}) and not self.context.get("request"):
+                return []
+            return [
+                {"id": doctor.id, "type": "doctor", "name": doctor.name, "area_name": doctor.area.name if doctor.area else None, "rating": doctor.rating}
+                for doctor in obj.pharmacy.related_doctors.all()
+            ]
+        return []
+
     def validate(self, attrs):
         request = self.context.get("request")
         representative_was_supplied = "representative" in attrs
@@ -811,6 +928,13 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "pharmacy",
             getattr(self.instance, "pharmacy", None),
         )
+
+        if self.instance and "pharmacy" in attrs and "doctor" not in attrs:
+            doctor = None
+            attrs["doctor"] = None
+        if self.instance and "doctor" in attrs and "pharmacy" not in attrs:
+            pharmacy = None
+            attrs["pharmacy"] = None
 
         if doctor and pharmacy:
             raise serializers.ValidationError(

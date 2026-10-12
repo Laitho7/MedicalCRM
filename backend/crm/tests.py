@@ -1941,6 +1941,64 @@ class NotificationTests(CRMAPITestCase):
 
 
 class RepresentativeSelfServiceTests(CRMAPITestCase):
+    def test_representative_can_edit_completed_report_and_cannot_edit_other_owner(self):
+        own = VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep, visit_date=date(2026, 1, 1), report="Before"
+        )
+        other = VisitReport.objects.create(
+            doctor=self.other_doctor, representative=self.other_rep, visit_date=date(2026, 1, 1), report="Other"
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.patch(
+            reverse("report-detail", args=[own.id]),
+            {"report": "After", "visit_date": "2026-02-02", "pharmacy": self.pharmacy.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        own.refresh_from_db()
+        self.assertEqual(own.report, "After")
+        self.assertEqual(own.visit_date, date(2026, 2, 2))
+        self.assertEqual(
+            self.client.patch(reverse("report-detail", args=[other.id]), {"report": "Nope"}).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_representative_customer_delete_is_blocked_when_history_exists(self):
+        VisitReport.objects.create(
+            doctor=self.doctor, representative=self.rep, visit_date=date.today(), report="History"
+        )
+        self.authenticate(self.rep_user)
+        response = self.client.delete(reverse("doctor-detail", args=[self.doctor.id]))
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(Doctor.objects.filter(pk=self.doctor.id).exists())
+
+    def test_customer_links_are_scoped_and_returned_as_related_cards(self):
+        self.authenticate(self.rep_user)
+        linked = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.pharmacy.id]},
+            format="json",
+        )
+        self.assertEqual(linked.status_code, status.HTTP_200_OK)
+        self.assertEqual(linked.data["related_pharmacies"][0]["id"], self.pharmacy.id)
+        forbidden = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.other_pharmacy.id]},
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_representative_area_name_creation_is_bound_to_own_governorate(self):
+        self.rep.governorate = "Damascus"
+        self.rep.save(update_fields=["governorate"])
+        self.authenticate(self.rep_user)
+        response = self.client.post(
+            reverse("doctor-list-create"),
+            {"name": "New Scoped Doctor", "area_name": "  New Area  "},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Area.objects.get(name="New Area").governorate, "Damascus")
     def test_representative_can_create_and_edit_own_customers_without_assignment_input(self):
         self.authenticate(self.rep_user)
         for route, model, name in [

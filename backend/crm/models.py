@@ -193,6 +193,12 @@ class Doctor(models.Model):
         null=True,
     )
 
+    related_pharmacies = models.ManyToManyField(
+        "Pharmacy",
+        related_name="related_doctors",
+        blank=True,
+    )
+
     is_supportive = models.BooleanField(default=None, null=True)
 
     interested_in_social_media = models.BooleanField(default=False)
