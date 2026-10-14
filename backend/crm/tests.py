@@ -2035,6 +2035,77 @@ class RepresentativeSelfServiceTests(CRMAPITestCase):
         )
         self.assertEqual(forbidden.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_representative_can_add_multiple_nearest_pharmacies_without_duplicates(self):
+        second = Pharmacy.objects.create(
+            representative=self.rep,
+            area=self.area,
+            name="Pharmacy Two For Doctor",
+            is_supportive=True,
+        )
+        self.authenticate(self.rep_user)
+
+        first = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.pharmacy.id]},
+            format="json",
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        second_link = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.pharmacy.id, second.id]},
+            format="json",
+        )
+        self.assertEqual(second_link.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [row["id"] for row in second_link.data["related_pharmacies"]],
+            [self.pharmacy.id, second.id],
+        )
+
+        duplicate = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.pharmacy.id, second.id, second.id]},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.doctor.related_pharmacies.count(),
+            2,
+        )
+        self.assertEqual(
+            {row["id"] for row in duplicate.data["related_pharmacies"]},
+            {self.pharmacy.id, second.id},
+        )
+
+    def test_representative_can_remove_one_nearest_pharmacy_link_only(self):
+        second = Pharmacy.objects.create(
+            representative=self.rep,
+            area=self.area,
+            name="Pharmacy To Remove",
+            is_supportive=True,
+        )
+        self.doctor.related_pharmacies.set([self.pharmacy, second])
+        self.authenticate(self.rep_user)
+
+        response = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [second.id]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list(self.doctor.related_pharmacies.values_list("id", flat=True)), [second.id])
+        self.assertTrue(Pharmacy.objects.filter(pk=self.pharmacy.id).exists())
+        self.assertTrue(Pharmacy.objects.filter(pk=second.id).exists())
+
+    def test_representative_cannot_link_pharmacy_owned_by_another_representative(self):
+        self.authenticate(self.rep_user)
+        response = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"related_pharmacy_ids": [self.other_pharmacy.id]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(self.doctor.related_pharmacies.filter(pk=self.other_pharmacy.id).exists())
+
     def test_representative_area_name_creation_is_bound_to_own_governorate(self):
         self.rep.governorate = "Damascus"
         self.rep.save(update_fields=["governorate"])

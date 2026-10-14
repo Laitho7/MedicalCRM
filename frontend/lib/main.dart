@@ -2186,10 +2186,19 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     label: 'Detailed address',
                     value: doctor['address']?.toString() ?? '-',
                   ),
-                  _InfoRow(
-                    label: 'Nearest pharmacy',
-                    value: doctor['nearest_pharmacy_name']?.toString() ?? '-',
-                  ),
+                   _InfoRow(
+                     label: 'Nearest pharmacies',
+                     value: ((doctor['related_pharmacies'] as List?) ?? const [])
+                                 .map((raw) => _asApiMap(raw)['name']?.toString())
+                                 .whereType<String>()
+                                 .join(', ')
+                                 .isNotEmpty
+                             ? ((doctor['related_pharmacies'] as List?) ?? const [])
+                                 .map((raw) => _asApiMap(raw)['name']?.toString())
+                                 .whereType<String>()
+                                 .join(', ')
+                             : doctor['nearest_pharmacy_name']?.toString() ?? '-',
+                   ),
                   _InfoRow(
                     label: 'Representative',
                     value: doctor['representative_name']?.toString() ?? '-',
@@ -2204,7 +2213,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                       true) ...[
                     const Divider(),
                     const Text(
-                      'Related pharmacies',
+                       'Nearest pharmacies',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     ...((doctor['related_pharmacies'] as List?) ?? const [])
@@ -11586,7 +11595,7 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
             : _entityValue(e['representative_name']),
       ),
       if (doctor)
-        MapEntry('Nearest Pharmacy', _entityValue(e['nearest_pharmacy_name'])),
+         MapEntry('Nearest Pharmacies', _entityValue(e['nearest_pharmacy_name'])),
       MapEntry('Supportive', _supportStatusLabel(e['is_supportive'])),
       MapEntry(
         'Social Media Interest',
@@ -11716,15 +11725,21 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       phone,
       address,
       reason,
-      areaName;
+      areaName,
+      pharmacySearch;
   String type = 'Doctor', rating = 'A';
   int? areaId, representativeId, nearestPharmacyId;
   bool? supportive;
   bool social = false, loading = true, saving = false;
   String? loadError, saveError;
   List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [];
+  final List<int> selectedNearestPharmacyIds = [];
   bool get editing => widget.entity != null;
   bool get doctor => type == 'Doctor';
+
+  bool _selectedNearestPharmacyIdsContains(int? id) =>
+      id != null && selectedNearestPharmacyIds.contains(id);
+
   String get base => doctor ? 'doctors' : 'pharmacies';
   @override
   void initState() {
@@ -11745,10 +11760,18 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       text: e?['not_supportive_reason']?.toString(),
     );
     areaName = TextEditingController(text: e?['area_name']?.toString());
+    pharmacySearch = TextEditingController();
     rating = e?['rating']?.toString() ?? 'A';
     areaId = _asInt(e?['area']);
     representativeId = _asInt(e?['representative']);
     nearestPharmacyId = _asInt(e?['nearest_pharmacy']);
+    final related = (e?['related_pharmacies'] as List?) ?? const [];
+    selectedNearestPharmacyIds.addAll(
+      related.map((raw) => _asInt(_asApiMap(raw)['id'])).whereType<int>(),
+    );
+    if (selectedNearestPharmacyIds.isEmpty && nearestPharmacyId != null) {
+      selectedNearestPharmacyIds.add(nearestPharmacyId!);
+    }
     supportive = _supportStatusValue(e?['is_supportive']);
     social = e?['interested_in_social_media'] == true;
     _loadOptions();
@@ -11762,6 +11785,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     address.dispose();
     reason.dispose();
     areaName.dispose();
+    pharmacySearch.dispose();
     super.dispose();
   }
 
@@ -11834,7 +11858,11 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     };
     if (doctor) {
       body['specialty'] = secondary.text.trim();
-      body['nearest_pharmacy'] = nearestPharmacyId;
+      body['related_pharmacy_ids'] = selectedNearestPharmacyIds.toSet().toList();
+      // Keep the legacy field aligned for older clients/imported records.
+      body['nearest_pharmacy'] = selectedNearestPharmacyIds.isEmpty
+          ? null
+          : selectedNearestPharmacyIds.first;
     } else {
       body['pharmacist_name'] = secondary.text.trim();
     }
@@ -12039,30 +12067,72 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 ],
                 if (doctor) ...[
                   const SizedBox(height: 16),
-                  DropdownButtonFormField<int?>(
-                    initialValue:
-                        pharmacies.any(
-                          (p) => _asInt(p['id']) == nearestPharmacyId,
-                        )
-                        ? nearestPharmacyId
-                        : null,
+                  TextField(
+                    controller: pharmacySearch,
                     decoration: const InputDecoration(
-                      labelText: 'Nearest Pharmacy (optional)',
+                      labelText: 'Search nearest pharmacies (optional)',
+                      hintText: 'Type a pharmacy name',
+                      prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('None'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  if (selectedNearestPharmacyIds.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: selectedNearestPharmacyIds.map((id) {
+                          Map<String, dynamic>? pharmacy;
+                          for (final candidate in pharmacies) {
+                            if (_asInt(candidate['id']) == id) {
+                              pharmacy = candidate;
+                              break;
+                            }
+                          }
+                          return InputChip(
+                            label: Text(pharmacy?['name']?.toString() ?? 'Pharmacy $id'),
+                            onDeleted: saving
+                                ? null
+                                : () => setState(() {
+                                    selectedNearestPharmacyIds.remove(id);
+                                    nearestPharmacyId = selectedNearestPharmacyIds.isEmpty
+                                        ? null
+                                        : selectedNearestPharmacyIds.first;
+                                  }),
+                          );
+                        }).toList(),
                       ),
-                      ...pharmacies.map(
-                        (p) => DropdownMenuItem<int?>(
-                          value: _asInt(p['id']),
-                          child: Text(p['name']?.toString() ?? ''),
-                        ),
+                    ),
+                  ],
+                  ...pharmacies.where((p) {
+                    final query = pharmacySearch.text.trim().toLowerCase();
+                    return query.isNotEmpty &&
+                        (p['name']?.toString().toLowerCase().contains(query) ?? false) &&
+                        !_selectedNearestPharmacyIdsContains(_asInt(p['id']));
+                  }).map(
+                    (p) => ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(p['name']?.toString() ?? ''),
+                      subtitle: Text(p['area_name']?.toString() ?? ''),
+                      trailing: IconButton(
+                        tooltip: 'Add pharmacy',
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: saving
+                            ? null
+                            : () => setState(() {
+                                final id = _asInt(p['id']);
+                                if (id != null &&
+                                    !_selectedNearestPharmacyIdsContains(id)) {
+                                  selectedNearestPharmacyIds.add(id);
+                                  nearestPharmacyId = id;
+                                  pharmacySearch.clear();
+                                }
+                              }),
                       ),
-                    ],
-                    onChanged: (v) => nearestPharmacyId = v,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 8),
