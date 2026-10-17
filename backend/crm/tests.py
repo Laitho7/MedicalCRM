@@ -2129,6 +2129,72 @@ class RepresentativeSelfServiceTests(CRMAPITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Area.objects.get(name="New Area").governorate, "Damascus")
+
+    def test_homs_representative_can_create_pharmacy_using_legacy_area(self):
+        self.rep.governorate = "Homs"
+        self.rep.save(update_fields=["governorate"])
+        legacy = Area.objects.create(name="Legacy Homs Area")
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse("pharmacy-list-create"),
+            {"name": "Homs Legacy Pharmacy", "area": legacy.id, "is_supportive": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        pharmacy = Pharmacy.objects.get(pk=response.data["id"])
+        self.assertEqual(pharmacy.area_id, legacy.id)
+        self.assertEqual(pharmacy.representative_id, self.rep.id)
+
+    def test_representative_can_create_pharmacy_by_typing_new_area(self):
+        self.rep.governorate = "Homs"
+        self.rep.save(update_fields=["governorate"])
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse("pharmacy-list-create"),
+            {"name": "Homs New Pharmacy", "area_name": "  New Homs Area  ", "is_supportive": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        pharmacy = Pharmacy.objects.get(pk=response.data["id"])
+        self.assertEqual(pharmacy.representative_id, self.rep.id)
+        self.assertEqual(pharmacy.area.name, "New Homs Area")
+        self.assertEqual(pharmacy.area.governorate, "Homs")
+
+    def test_representative_can_type_and_reuse_legacy_area(self):
+        self.rep.governorate = "Homs"
+        self.rep.save(update_fields=["governorate"])
+        legacy = Area.objects.create(name="Typed Legacy Homs Area")
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse("pharmacy-list-create"),
+            {"name": "Typed Legacy Pharmacy", "area_name": legacy.name, "is_supportive": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        pharmacy = Pharmacy.objects.get(pk=response.data["id"])
+        self.assertEqual(pharmacy.area_id, legacy.id)
+
+    def test_representative_cannot_use_different_governorate_area_name(self):
+        self.rep.governorate = "Homs"
+        self.rep.save(update_fields=["governorate"])
+        other = Area.objects.create(name="Aleppo Named Area", governorate="Aleppo")
+        self.authenticate(self.rep_user)
+
+        response = self.client.post(
+            reverse("pharmacy-list-create"),
+            {"name": "Wrong Governorate Pharmacy", "area_name": other.name, "is_supportive": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("another governorate", str(response.data).lower())
+        self.assertFalse(Pharmacy.objects.filter(name="Wrong Governorate Pharmacy").exists())
     def test_representative_can_create_and_edit_own_customers_without_assignment_input(self):
         self.authenticate(self.rep_user)
         for route, model, name in [

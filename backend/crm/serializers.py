@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from rest_framework import serializers
@@ -521,13 +522,19 @@ class ScopedAreaCustomerSerializerMixin:
             if governorate is None and self.instance and self.instance.representative:
                 governorate = self.instance.representative.governorate
             matches = Area.objects.filter(name__iexact=normalized)
-            if governorate:
-                matches = matches.filter(governorate=governorate)
-            area = matches.order_by("id").first()
+            allowed = allowed_governorates(request.user)
+            scoped_matches = matches.filter(
+                Q(governorate__isnull=True) | Q(governorate__in=allowed)
+            )
+            area = scoped_matches.order_by("id").first()
             if area is None:
+                if matches.exists():
+                    raise serializers.ValidationError({
+                        "area_name": "This area belongs to another governorate.",
+                    })
                 if get_user_role_for_serializer(request.user) != "general_manager" and not governorate:
                     raise serializers.ValidationError({"area_name": "A governorate is required before creating an area."})
-                if governorate not in allowed_governorates(request.user) and get_user_role_for_serializer(request.user) != "general_manager":
+                if governorate not in allowed and get_user_role_for_serializer(request.user) != "general_manager":
                     raise serializers.ValidationError({"area_name": "This area is outside your permitted governorate scope."})
                 area = Area.objects.create(name=normalized, governorate=governorate)
             attrs["area"] = area

@@ -11912,7 +11912,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
           saving = false;
           saveError = _exceptionMessage(
             e,
-            'Could not save ${doctor ? 'doctor' : 'pharmacy'}.',
+            'Could not save ${doctor ? 'doctor' : 'pharmacy'}. '
+            'Check the area and required fields, then try again.',
           );
         });
       }
