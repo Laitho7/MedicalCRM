@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Prefetch
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, generics, status
@@ -696,7 +696,14 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             "representative",
             "representative__user",
             "representative__manager",
-        ).prefetch_related("doctor__related_pharmacies__area", "pharmacy__related_doctors__area", "user_states")
+        ).prefetch_related(
+            "doctor__related_pharmacies__area",
+            "pharmacy__related_doctors__area",
+            Prefetch(
+                "user_states",
+                queryset=VisitReportUserState.objects.filter(user=user),
+            ),
+        )
 
         doctor_id = self.request.query_params.get("doctor_id")
         pharmacy_id = self.request.query_params.get("pharmacy_id")
@@ -806,7 +813,14 @@ class VisitReportDetailView(
             "representative",
             "representative__user",
             "representative__manager",
-        ).prefetch_related("doctor__related_pharmacies__area", "pharmacy__related_doctors__area", "user_states")
+        ).prefetch_related(
+            "doctor__related_pharmacies__area",
+            "pharmacy__related_doctors__area",
+            Prefetch(
+                "user_states",
+                queryset=VisitReportUserState.objects.filter(user=user),
+            ),
+        )
 
         if role == "general_manager":
             return queryset

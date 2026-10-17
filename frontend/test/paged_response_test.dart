@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/paged_response.dart';
+import 'package:frontend/core/report_state_merge.dart';
 
 void main() {
   test('paged response exposes continuation without requiring all rows', () {
@@ -28,5 +29,57 @@ void main() {
 
     expect(merged.map((row) => row['id']).toList(), [1, 2, 3]);
     expect(merged[1]['name'], 'second');
+  });
+
+  test('report state merge preserves confirmed state over stale pages', () {
+    final store = ReportStateMergeStore();
+    final requestVersion = store.captureVersion();
+    store.mergePage([
+      {'id': 7, 'report': 'full', 'is_read': false, 'is_bookmarked': false},
+    ], reset: true, requestVersion: requestVersion);
+    store.confirmLocalState(7, isRead: true);
+    final merged = store.mergePage([
+      {'id': 7, 'report': 'full', 'is_read': false, 'is_bookmarked': false},
+      {'id': 8, 'report': 'next', 'is_read': false, 'is_bookmarked': false},
+    ], reset: false, requestVersion: requestVersion);
+    expect(merged.first['is_read'], isTrue);
+    expect(merged.map((row) => row['id']), [7, 8]);
+  });
+
+  test('confirmed read survives refresh, load more, and returning to the page', () {
+    final store = ReportStateMergeStore();
+    store.mergePage([
+      {'id': 10, 'is_read': false, 'is_bookmarked': false},
+    ], reset: true, requestVersion: 0);
+    store.confirmLocalState(10, isRead: true);
+
+    final refreshVersion = store.captureVersion();
+    store.mergePage([
+      {'id': 10, 'is_read': true, 'is_bookmarked': false},
+    ], reset: true, requestVersion: refreshVersion);
+    expect(store.rows.single['is_read'], isTrue);
+
+    final loadMoreVersion = store.captureVersion();
+    store.mergePage([
+      {'id': 10, 'is_read': true, 'is_bookmarked': false},
+      {'id': 11, 'is_read': false, 'is_bookmarked': false},
+    ], reset: false, requestVersion: loadMoreVersion);
+    expect(store.rows.first['is_read'], isTrue);
+
+    store.mergePage([
+      {'id': 10, 'is_read': true, 'is_bookmarked': false},
+    ], reset: true, requestVersion: store.captureVersion());
+    expect(store.rows.single['is_read'], isTrue);
+  });
+
+  test('null state does not replace a previously confirmed state', () {
+    final store = ReportStateMergeStore();
+    store.mergePage([
+      {'id': 9, 'is_read': true, 'is_bookmarked': false},
+    ], reset: true, requestVersion: 0);
+    store.mergePage([
+      {'id': 9, 'is_read': null, 'is_bookmarked': null},
+    ], reset: true, requestVersion: store.captureVersion());
+    expect(store.rows.single['is_read'], isTrue);
   });
 }

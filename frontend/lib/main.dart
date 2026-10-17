@@ -6,6 +6,7 @@ import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
 import 'core/reference_data_cache.dart';
 import 'core/paged_response.dart';
+import 'core/report_state_merge.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/gift_history/gift_history_models.dart';
@@ -7897,6 +7898,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   bool hasMoreReports = true;
   bool loadingMoreReports = false;
   int _reportsRequestGeneration = 0;
+  final ReportStateMergeStore _reportStateStore = ReportStateMergeStore();
 
   @override
   void initState() {
@@ -7905,6 +7907,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   }
 
   Future<void> _loadReports({bool reset = true}) async {
+    final requestStateVersion = _reportStateStore.captureVersion();
     final generation = reset
         ? ++_reportsRequestGeneration
         : _reportsRequestGeneration;
@@ -7959,9 +7962,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       final loadedGovernorates = _decodeApiList(metadata['governorates']);
       if (!mounted) return;
       setState(() {
-        reports = reset
-            ? loadedReports
-            : appendUniqueById(reports, loadedReports);
+        reports = _reportStateStore.mergePage(
+          loadedReports,
+          reset: reset,
+          requestVersion: requestStateVersion,
+        );
         hasMoreReports = page.hasMore;
         if (page.hasMore) reportsPage += 1;
         representatives = loadedRepresentatives;
@@ -7979,7 +7984,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       });
     } catch (_) {
       _referenceDataLoad = null;
-      if (!mounted) return;
+      if (!mounted || generation != _reportsRequestGeneration) return;
       setState(() {
         isLoading = false;
         loadingMoreReports = false;
@@ -8057,8 +8062,21 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       },
     );
     if (response.statusCode != 200) throw Exception();
-    if (isRead != null) report['is_read'] = isRead;
-    if (isBookmarked != null) report['is_bookmarked'] = isBookmarked;
+    if (isRead != null || isBookmarked != null) {
+      _reportStateStore.confirmLocalState(
+        id,
+        isRead: isRead,
+        isBookmarked: isBookmarked,
+      );
+      for (final row in reports) {
+        if (_asInt(row['id']) == id) {
+          if (isRead != null) row['is_read'] = isRead;
+          if (isBookmarked != null) row['is_bookmarked'] = isBookmarked;
+        }
+      }
+      if (isRead != null) report['is_read'] = isRead;
+      if (isBookmarked != null) report['is_bookmarked'] = isBookmarked;
+    }
     if (mounted) {
       setState(() {
         if (isRead != null && wasRead != isRead) {
@@ -8096,7 +8114,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
 
   Future<void> _markReportsAsRead(List<Map<String, dynamic>> candidates) async {
     final unread = candidates
-        .where((report) => report['is_read'] != true)
+        .where((report) => report['is_read'] == false)
         .toList();
     if (unread.isEmpty) return;
     final response = await apiClient.post(
@@ -8117,8 +8135,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     if (!mounted) return;
     setState(() {
       for (final report in reports) {
-        if (updatedIds.contains(_asInt(report['id'])))
+        final id = _asInt(report['id']);
+        if (id != null && updatedIds.contains(id)) {
+          _reportStateStore.confirmLocalState(id, isRead: true);
           _adjustUnreadCounts(report);
+        }
       }
       selectedReportIds.removeAll(updatedIds);
       selectionMode = false;
@@ -8127,7 +8148,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
 
   Future<void> _confirmMarkAllAsRead(List<Map<String, dynamic>> visible) async {
     final unread = visible
-        .where((report) => report['is_read'] != true)
+        .where((report) => report['is_read'] == false)
         .toList();
     if (unread.isEmpty) return;
     final confirmed = await showDialog<bool>(
@@ -8541,7 +8562,8 @@ class _AdminRecentReportCard extends StatelessWidget {
     final customerRating = _customerRatingValue(report);
     final representative =
         report['representative_name']?.toString().trim() ?? '';
-    final isRead = report['is_read'] == true;
+    // A missing state is unknown, never an unread state.
+    final isRead = report['is_read'] != false;
     final isBookmarked = report['is_bookmarked'] == true;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -8671,6 +8693,7 @@ class _AdminRecentReportDetailsPageState
   Map<String, dynamic>? report;
   bool isLoading = true;
   String? errorMessage;
+  int _detailRequestGeneration = 0;
 
   @override
   void initState() {
@@ -8679,6 +8702,7 @@ class _AdminRecentReportDetailsPageState
   }
 
   Future<void> _loadReport() async {
+    final generation = ++_detailRequestGeneration;
     setState(() {
       isLoading = true;
       errorMessage = null;
@@ -8702,19 +8726,19 @@ class _AdminRecentReportDetailsPageState
       if (decoded['is_draft'] is! bool) {
         throw const ApiResponseFormatException();
       }
-      if (!mounted) return;
+      if (!mounted || generation != _detailRequestGeneration) return;
       setState(() {
         report = _asApiMap(decoded);
         isLoading = false;
       });
     } on _DraftReportException {
-      if (!mounted) return;
+      if (!mounted || generation != _detailRequestGeneration) return;
       setState(() {
         isLoading = false;
         errorMessage = 'This is a draft report.';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _detailRequestGeneration) return;
       setState(() {
         isLoading = false;
         errorMessage = 'Could not load report details.';
@@ -8795,7 +8819,7 @@ class _AdminRecentReportDetailsPageState
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Report Details')),
-      body: isLoading && report == null
+      body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
           ? Center(

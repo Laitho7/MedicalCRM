@@ -274,6 +274,12 @@ class ReportManagementTests(CRMAPITestCase):
 
     def test_opt_in_report_pagination_is_stable_and_scoped(self):
         self.authenticate(self.manager_user)
+        VisitReportUserState.objects.create(
+            report=self.recent_report,
+            user=self.manager_user,
+            is_read=True,
+            is_bookmarked=True,
+        )
         first = self.client.get(
             reverse("report-list-create"),
             {"view": "all", "page": 1, "page_size": 1},
@@ -291,6 +297,12 @@ class ReportManagementTests(CRMAPITestCase):
         self.assertEqual(len(second_ids), 1)
         self.assertEqual(set(first_ids).intersection(second_ids), set())
         self.assertEqual(set(first_ids + second_ids), {self.recent_report.id, self.old_report.id})
+        rows = first.data["results"] + second.data["results"]
+        by_id = {row["id"]: row for row in rows}
+        self.assertIs(by_id[self.recent_report.id]["is_read"], True)
+        self.assertIs(by_id[self.recent_report.id]["is_bookmarked"], True)
+        self.assertIs(by_id[self.old_report.id]["is_read"], False)
+        self.assertIs(by_id[self.old_report.id]["is_bookmarked"], False)
 
         self.authenticate(self.other_manager_user)
         other_page = self.client.get(
