@@ -1657,7 +1657,12 @@ class _DoctorListPageState extends State<DoctorListPage> {
             icon: const Icon(Icons.assignment_outlined),
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => MyReportsPage()),
+              MaterialPageRoute(
+                builder: (_) => MyReportsPage(
+                  onOpenReport: (report) =>
+                      openCompletedReport(context, report),
+                ),
+              ),
             ),
           ),
           PopupMenuButton<String>(
@@ -1866,7 +1871,12 @@ class _DoctorListPageState extends State<DoctorListPage> {
                 onTap: () async {
                   Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => MyReportsPage()),
+                    MaterialPageRoute(
+                      builder: (_) => MyReportsPage(
+                        onOpenReport: (report) =>
+                            openCompletedReport(context, report),
+                      ),
+                    ),
                   );
                 },
               ),
@@ -2178,7 +2188,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                 id: widget.pharmacyId!,
                 customerName: widget.pharmacistName,
               ),
-              onOpenReport: (report) => _openCompletedReport(context, report),
+                          onOpenReport: (report) => openCompletedReport(context, report),
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -2188,8 +2198,8 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                         id: widget.pharmacyId!,
                         customerName: widget.pharmacistName,
                       ),
-                      onOpenReport: (report) =>
-                          _openCompletedReport(context, report),
+                          onOpenReport: (report) =>
+                          openCompletedReport(context, report),
                     ),
                   ),
                 );
@@ -2677,7 +2687,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                 id: widget.doctorId!,
                 customerName: widget.doctorName,
               ),
-              onOpenReport: (report) => _openCompletedReport(context, report),
+              onOpenReport: (report) => openCompletedReport(context, report),
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -2688,7 +2698,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                         customerName: widget.doctorName,
                       ),
                       onOpenReport: (report) =>
-                          _openCompletedReport(context, report),
+                          openCompletedReport(context, report),
                     ),
                   ),
                 );
@@ -3450,10 +3460,34 @@ Future<List<CompletedVisitReport>> _loadReports({
   return parseCompletedReportsBody(response.body);
 }
 
-Future<void> _openCompletedReport(
+Future<void> openCompletedReport(
   BuildContext context,
   CompletedVisitReport report,
 ) {
+  if (AppSession.user?['role']?.toString() == 'representative' &&
+      report.id != null) {
+    return Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminRecentReportDetailsPage(
+          reportId: report.id!,
+          allowEdit: true,
+          onStateChanged: ({bool? isRead, bool? isBookmarked}) async {
+            final response = await apiClient.patch(
+              '/reports/${report.id}/state/',
+              body: {
+                if (isRead != null) 'is_read': isRead,
+                if (isBookmarked != null) 'is_bookmarked': isBookmarked,
+              },
+            );
+            if (response.statusCode != 200) {
+              throw Exception('Could not update report state.');
+            }
+          },
+        ),
+      ),
+    );
+  }
   return Navigator.push<void>(
     context,
     MaterialPageRoute(

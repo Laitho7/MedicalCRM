@@ -350,10 +350,11 @@ class _ReportLoadException implements Exception {
 }
 
 class MyReportsPage extends StatefulWidget {
-  MyReportsPage({super.key, ApiClient? client})
+  MyReportsPage({super.key, ApiClient? client, this.onOpenReport})
     : client = client ?? apiClient;
 
   final ApiClient client;
+  final OpenCompletedReport? onOpenReport;
 
   @override
   State<MyReportsPage> createState() => _MyReportsPageState();
@@ -414,12 +415,19 @@ class _MyReportsPageState extends State<MyReportsPage> {
               return Card(
                 child: ReportHistoryListTile(
                   report: report,
-                  onTap: () => Navigator.push<void>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => MyReportDetailPage(report: report),
-                    ),
-                  ),
+                  onTap: () async {
+                    if (widget.onOpenReport != null) {
+                      await widget.onOpenReport!(report);
+                      if (mounted) _retry();
+                      return;
+                    }
+                    await Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => MyReportDetailPage(report: report),
+                      ),
+                    );
+                  },
                   customerLabel:
                       '${report.customerName ?? 'Unknown customer'} • $type',
                 ),
