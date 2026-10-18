@@ -19,6 +19,7 @@ def create_notification_if_missing(
     *,
     representative=None,
     manager=None,
+    product_manager=None,
     notification_type,
     source_key,
     title,
@@ -28,6 +29,7 @@ def create_notification_if_missing(
     notification, created = Notification.objects.get_or_create(
         representative=representative,
         manager=manager,
+        product_manager=product_manager,
         source_key=source_key,
         defaults={
             "notification_type": notification_type,

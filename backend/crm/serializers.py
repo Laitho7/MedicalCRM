@@ -12,9 +12,13 @@ from .models import (
     CUSTOMER_PHONE_MAX_LENGTH,
     CustomerEvent,
     Doctor,
+    DoctorProfile,
+    DoctorProfileRelationship,
     Gift,
     Manager,
     Notification,
+    ProductManager,
+    ProductQuestion,
     Pharmacy,
     PushDevice,
     Representative,
@@ -33,6 +37,9 @@ def get_user_role_for_serializer(user):
 
     if hasattr(user, "manager_profile"):
         return user.manager_profile.role
+
+    if hasattr(user, "product_manager_profile"):
+        return "product_manager"
 
     if hasattr(user, "representative_profile"):
         return "representative"
@@ -558,6 +565,7 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
     )
     nearest_pharmacy_name = serializers.CharField(source="nearest_pharmacy.name", read_only=True)
     representative_name = serializers.SerializerMethodField()
+    doctor_profile_name = serializers.CharField(source="doctor_profile.name", read_only=True)
 
     related_pharmacy_ids = serializers.PrimaryKeyRelatedField(
         source="related_pharmacies", many=True, queryset=Pharmacy.objects.all(), required=False, write_only=True
@@ -569,9 +577,13 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
         fields = [
             "id",
             "name",
+            "doctor_profile",
+            "doctor_profile_name",
             "specialty",
             "phone",
             "address",
+            "clinic_hours",
+            "location_notes",
             "representative",
             "representative_name",
             "rating",
@@ -628,6 +640,8 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
     def validate(self, attrs):
         request = self.context.get("request")
         if request and get_user_role_for_serializer(request.user) == "representative":
+            if self.instance and set(attrs) == {"name"}:
+                raise serializers.ValidationError({"name": "Doctor identity is not editable on an existing location."})
             if "representative" in request.data:
                 raise serializers.ValidationError({
                     "representative": "The assigned representative is set automatically."
@@ -669,6 +683,63 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
             if invalid or any(not manager_can_access_representative(request.user, p.representative) for p in related if get_user_role_for_serializer(request.user) == "manager"):
                 raise serializers.ValidationError({"related_pharmacy_ids": "You can only link pharmacies you are allowed to access."})
         return attrs
+
+
+class DoctorProfileRelationshipSerializer(serializers.ModelSerializer):
+    related_profile_name = serializers.CharField(source="related_profile.name", read_only=True)
+    class Meta:
+        model = DoctorProfileRelationship
+        fields = ["id", "profile", "related_profile", "related_profile_name", "relation_type", "note", "created_at"]
+        read_only_fields = ["created_at"]
+
+    def validate(self, attrs):
+        if attrs.get("profile") == attrs.get("related_profile"):
+            raise serializers.ValidationError("A doctor profile cannot relate to itself.")
+        return attrs
+
+
+class DoctorProfileSerializer(serializers.ModelSerializer):
+    locations = serializers.SerializerMethodField()
+    relationships = serializers.SerializerMethodField()
+    class Meta:
+        model = DoctorProfile
+        fields = ["id", "name", "specialty", "phone", "contact_information", "rating", "feedback", "notes", "locations", "relationships", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def get_relationships(self, obj):
+        direct = obj.relationships.select_related("related_profile")
+        inverse = obj.inverse_relationships.select_related("profile")
+        return [
+            {"id": row.id, "profile": obj.id, "related_profile": row.related_profile_id, "related_profile_name": row.related_profile.name, "relation_type": row.relation_type, "note": row.note, "inverse": False}
+            for row in direct
+        ] + [
+            {"id": row.id, "profile": obj.id, "related_profile": row.profile_id, "related_profile_name": row.profile.name, "relation_type": row.relation_type, "note": row.note, "inverse": True}
+            for row in inverse
+        ]
+
+    def get_locations(self, obj):
+        request = self.context.get("request")
+        qs = obj.locations.select_related("representative", "area")
+        if request:
+            role = get_user_role_for_serializer(request.user)
+            if role == "representative":
+                qs = qs.filter(representative__user=request.user)
+            elif role == "manager":
+                from .permissions import scope_manager_queryset
+                qs = scope_manager_queryset(qs, request.user)
+        return DoctorSerializer(qs, many=True, context=self.context).data
+
+
+class ProductManagerSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductManager
+        fields = ["id", "name", "is_active"]
+
+    def get_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
 
 class PharmacySerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSerializer):
     area_name = serializers.CharField(required=False, allow_blank=False, write_only=True)
@@ -809,6 +880,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
     is_read = serializers.SerializerMethodField()
     is_bookmarked = serializers.SerializerMethodField()
     related_customers = serializers.SerializerMethodField()
+    product_questions = serializers.SerializerMethodField()
 
     class Meta:
         model = VisitReport
@@ -833,6 +905,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "is_read",
             "is_bookmarked",
             "related_customers",
+            "product_questions",
         ]
 
         read_only_fields = [
@@ -922,6 +995,22 @@ class VisitReportSerializer(serializers.ModelSerializer):
             ]
         return []
 
+    def get_product_questions(self, obj):
+        if "product_questions" not in getattr(obj, "_prefetched_objects_cache", {}):
+            return []
+        return [
+            {
+                "id": question.id,
+                "question_text": question.question_text,
+                "answer_text": question.answer_text,
+                "status": question.status,
+                "assigned_product_manager": question.assigned_product_manager_id,
+                "created_at": question.created_at,
+                "answered_at": question.answered_at,
+            }
+            for question in obj.product_questions.all()
+        ]
+
     def validate(self, attrs):
         request = self.context.get("request")
         representative_was_supplied = "representative" in attrs
@@ -994,6 +1083,24 @@ class VisitReportSerializer(serializers.ModelSerializer):
         attrs["representative"] = customer_representative
 
         return attrs    
+
+class ProductQuestionSerializer(serializers.ModelSerializer):
+    report_details = VisitReportSerializer(source="report", read_only=True)
+    asking_representative_name = serializers.CharField(source="asking_representative.user.username", read_only=True)
+    class Meta:
+        model = ProductQuestion
+        fields = ["id", "report", "report_details", "asking_representative", "asking_representative_name", "assigned_product_manager", "question_text", "answer_text", "status", "created_at", "answered_at"]
+        read_only_fields = ["asking_representative", "status", "created_at", "answered_at", "report_details"]
+
+    def validate_report(self, report):
+        if report.is_draft:
+            raise serializers.ValidationError("Questions can only be attached to submitted reports.")
+        request = self.context.get("request")
+        if request and get_user_role_for_serializer(request.user) == "representative":
+            if report.representative_id != request.user.representative_profile.id:
+                raise serializers.ValidationError("You can only ask about your own submitted reports.")
+        return report
+
 
 class GiftSerializer(serializers.ModelSerializer):
     status = serializers.SerializerMethodField()
@@ -1526,6 +1633,7 @@ class RepresentativeLeaveSerializer(serializers.ModelSerializer):
 class NotificationSerializer(serializers.ModelSerializer):
     representative_name = serializers.SerializerMethodField()
     manager_name = serializers.SerializerMethodField()
+    product_manager_name = serializers.SerializerMethodField()
 
     notification_type_display = serializers.CharField(
         source="get_notification_type_display",
@@ -1541,7 +1649,9 @@ class NotificationSerializer(serializers.ModelSerializer):
             "representative",
             "representative_name",
             "manager",
+            "product_manager",
             "manager_name",
+            "product_manager_name",
             "recipient_type",
             "notification_type",
             "notification_type_display",
@@ -1576,12 +1686,21 @@ class NotificationSerializer(serializers.ModelSerializer):
         user = obj.manager.user
         return user.get_full_name() or user.username
 
+    def get_product_manager_name(self, obj):
+        if not obj.product_manager:
+            return None
+        user = obj.product_manager.user
+        return user.get_full_name() or user.username
+
     def get_recipient_type(self, obj):
         if obj.representative:
             return "representative"
 
         if obj.manager:
             return "manager"
+
+        if obj.product_manager:
+            return "product_manager"
 
         return None
 

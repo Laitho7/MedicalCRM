@@ -48,7 +48,7 @@ def _firebase_app():
 
 
 def _recipient_user(notification):
-    profile = notification.representative or notification.manager
+    profile = notification.representative or notification.manager or notification.product_manager
     if profile is None or not profile.is_active or not profile.user.is_active:
         return None
     return profile.user

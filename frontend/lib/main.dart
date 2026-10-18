@@ -93,6 +93,200 @@ class AppSession {
   }
 }
 
+class DoctorProfilePage extends StatefulWidget {
+  final int profileId;
+  final String profileName;
+  const DoctorProfilePage({super.key, required this.profileId, required this.profileName});
+  @override
+  State<DoctorProfilePage> createState() => _DoctorProfilePageState();
+}
+
+class _DoctorProfilePageState extends State<DoctorProfilePage> {
+  late Future<Map<String, dynamic>> _profile;
+  @override
+  void initState() { super.initState(); _profile = _load(); }
+  Future<Map<String, dynamic>> _load() async {
+    final response = await apiClient.get('/doctor-profiles/${widget.profileId}/');
+    if (response.statusCode != 200) throw Exception('Unable to load shared profile');
+    return _decodeApiMap(response.body);
+  }
+  Future<void> _removeRelationship(int id) async {
+    final response = await apiClient.delete('/doctor-profile-relationships/$id/');
+    if (response.statusCode == 204 || response.statusCode == 200) setState(() => _profile = _load());
+    else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to remove this relationship.')));
+  }
+  Future<void> _addRelationship(Map<String, dynamic> profile) async {
+    final allResponse = await apiClient.get('/doctor-profiles/?page_size=100');
+    if (allResponse.statusCode != 200 || !mounted) return;
+    final profiles = _decodeApiList(_decodeApiJson(allResponse.body), allowWrappedResults: true)
+        .where((p) => _asInt(p['id']) != widget.profileId).toList();
+    int? relatedId;
+    String relation = 'colleague_partner';
+    final note = TextEditingController();
+    await showDialog<void>(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
+      title: const Text('Add doctor relationship'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        DropdownButtonFormField<int>(
+          decoration: const InputDecoration(labelText: 'Related doctor', border: OutlineInputBorder()),
+          items: profiles.map((p) => DropdownMenuItem<int>(value: _asInt(p['id']), child: Text(p['name']?.toString() ?? '-'))).toList(),
+          onChanged: (v) => setDialogState(() => relatedId = v),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          initialValue: relation,
+          decoration: const InputDecoration(labelText: 'Relationship', border: OutlineInputBorder()),
+          items: const [
+            DropdownMenuItem(value: 'parent', child: Text('Parent')), DropdownMenuItem(value: 'child', child: Text('Child')),
+            DropdownMenuItem(value: 'spouse', child: Text('Spouse')), DropdownMenuItem(value: 'sibling', child: Text('Sibling')),
+            DropdownMenuItem(value: 'colleague_partner', child: Text('Colleague/Partner')), DropdownMenuItem(value: 'professional_referral', child: Text('Professional Referral')), DropdownMenuItem(value: 'other', child: Text('Other')),
+          ], onChanged: (v) => setDialogState(() => relation = v ?? relation),
+        ),
+        const SizedBox(height: 12), TextField(controller: note, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', border: OutlineInputBorder())),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')), FilledButton(onPressed: relatedId == null ? null : () async {
+        final response = await apiClient.post('/doctor-profile-relationships/', body: {'profile': widget.profileId, 'related_profile': relatedId, 'relation_type': relation, 'note': note.text.trim()});
+        if (dialogContext.mounted) Navigator.pop(dialogContext);
+        if (response.statusCode == 201) setState(() => _profile = _load());
+      }, child: const Text('Add'))],
+    )));
+    note.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.profileName)),
+    body: FutureBuilder<Map<String, dynamic>>(future: _profile, builder: (context, snapshot) {
+      if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+      final p = snapshot.data!;
+      final locations = (p['locations'] as List?)?.map((v) => _asApiMap(v)).toList() ?? const <Map<String, dynamic>>[];
+      final relationships = (p['relationships'] as List?)?.map((v) => _asApiMap(v)).toList() ?? const <Map<String, dynamic>>[];
+      return ListView(padding: const EdgeInsets.all(16), children: [
+        _InfoCard(title: 'Shared doctor information', children: [
+          _InfoRow(label: 'Name', value: _entityValue(p['name'])), _InfoRow(label: 'Specialty', value: _entityValue(p['specialty'])),
+          _InfoRow(label: 'Phone', value: _entityValue(p['phone'])), _InfoRow(label: 'General notes', value: _entityValue(p['notes'])),
+        ]), const SizedBox(height: 12),
+        _InfoCard(title: 'Locations', children: locations.isEmpty ? [const Text('No locations are visible in your scope.')] : locations.map((location) => ListTile(
+          contentPadding: EdgeInsets.zero, title: Text(_entityValue(location['name'])), subtitle: Text('${_entityValue(location['representative_name'])} • ${_entityValue(location['area_name'])}\nClinic hours: ${_entityValue(location['clinic_hours'])}'),
+          onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
+        )).toList()), const SizedBox(height: 12),
+        _InfoCard(title: 'Relationships', children: [
+          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id']))))),
+          OutlinedButton.icon(onPressed: () => _addRelationship(p), icon: const Icon(Icons.add), label: const Text('Add relationship')),
+        ]),
+      ]);
+    }),
+  );
+}
+
+/* class ProductManagerHomePage extends StatefulWidget {
+  final String signedInName;
+  const ProductManagerHomePage({super.key, required this.signedInName});
+  @override
+  State<ProductManagerHomePage> createState() => _ProductManagerHomePageState();
+}
+
+class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
+  late Future<List<Map<String, dynamic>>> _questions;
+  @override
+  void initState() { super.initState(); _questions = _load(); }
+  Future<List<Map<String, dynamic>>> _load() async {
+    final response = await apiClient.get('/product-questions/');
+    if (response.statusCode != 200) throw Exception('Unable to load questions');
+    return _decodeApiList(_decodeApiJson(response.body), allowWrappedResults: true);
+  }
+  Future<void> _answer(Map<String, dynamic> question) async {
+    final answer = TextEditingController(text: question['answer_text']?.toString() ?? '');
+    await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(title: const Text('Answer Product Manager question'), content: TextField(controller: answer, minLines: 4, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())), actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')), FilledButton(onPressed: () async { final response = await apiClient.patch('/product-questions/${question['id']}/', body: {'answer_text': answer.text.trim()}); if (dialogContext.mounted) Navigator.pop(dialogContext); if (response.statusCode == 200) setState(() => _questions = _load()); }, child: const Text('Save answer'))]));
+    answer.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: Text('Product Questions • ${widget.signedInName}'), actions: [NotificationButton(role: 'product_manager', signedInName: widget.signedInName)]), body: FutureBuilder<List<Map<String, dynamic>>>(future: _questions, builder: (context, snapshot) { if (!snapshot.hasData) return const Center(child: CircularProgressIndicator()); final questions = snapshot.data!; return ListView.builder(padding: const EdgeInsets.all(16), itemCount: questions.length, itemBuilder: (context, index) { final q = questions[index]; final report = _asApiMap(q['report_details']); return Card(child: ListTile(title: Text(q['question_text']?.toString() ?? '-'), subtitle: Text('${q['status']} • Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}'), trailing: q['status'] == 'answered' ? const Icon(Icons.check_circle_outline) : IconButton(icon: const Icon(Icons.reply_outlined), onPressed: () => _answer(q))); }); }));
+}
+
+} */
+
+class ProductManagerHomePage extends StatefulWidget {
+  final String signedInName;
+  const ProductManagerHomePage({super.key, required this.signedInName});
+  @override
+  State<ProductManagerHomePage> createState() => _ProductManagerHomePageState();
+}
+
+class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
+  late Future<List<Map<String, dynamic>>> _questions;
+  @override
+  void initState() { super.initState(); _questions = _load(); }
+  Future<List<Map<String, dynamic>>> _load() async {
+    final response = await apiClient.get('/product-questions/');
+    if (response.statusCode != 200) throw Exception('Unable to load questions');
+    return _decodeApiList(_decodeApiJson(response.body), allowWrappedResults: true);
+  }
+  Future<void> _answer(Map<String, dynamic> question) async {
+    final answer = TextEditingController(text: question['answer_text']?.toString() ?? '');
+    await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Answer Product Manager question'),
+      content: TextField(controller: answer, minLines: 4, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+        FilledButton(onPressed: () async {
+          final response = await apiClient.patch('/product-questions/${question['id']}/', body: {'answer_text': answer.text.trim()});
+          if (dialogContext.mounted) Navigator.pop(dialogContext);
+          if (response.statusCode == 200 && mounted) setState(() => _questions = _load());
+        }, child: const Text('Save answer')),
+      ],
+    ));
+    answer.dispose();
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text('Product Questions - ${widget.signedInName}'), actions: [NotificationButton(role: 'product_manager', signedInName: widget.signedInName)]),
+    body: FutureBuilder<List<Map<String, dynamic>>>(
+      future: _questions,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final questions = snapshot.data!;
+        if (questions.isEmpty) return const Center(child: Text('No assigned questions.'));
+        return ListView.builder(
+          padding: const EdgeInsets.all(16), itemCount: questions.length,
+          itemBuilder: (context, index) {
+            final q = questions[index];
+            final report = _asApiMap(q['report_details']);
+            final status = q['status']?.toString() ?? 'open';
+            return Card(child: ListTile(
+              title: Text(q['question_text']?.toString() ?? '-'),
+              subtitle: Text('$status - Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}'),
+              onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => ProductQuestionReportPage(report: report))),
+              trailing: status == 'answered' ? const Icon(Icons.check_circle_outline) : IconButton(icon: const Icon(Icons.reply_outlined), onPressed: () => _answer(q)),
+            ));
+          },
+        );
+      },
+    ),
+  );
+}
+
+class ProductQuestionReportPage extends StatelessWidget {
+  final Map<String, dynamic> report;
+  const ProductQuestionReportPage({super.key, required this.report});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Linked report (read-only)')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        _InfoCard(title: 'Customer context', children: [
+          _InfoRow(label: 'Customer', value: _entityValue(report['customer_name'])),
+          _InfoRow(label: 'Type', value: _entityValue(report['customer_type'])),
+          _InfoRow(label: 'Area', value: _entityValue(report['customer_area_name'])),
+          _InfoRow(label: 'Representative', value: _entityValue(report['representative_name'])),
+          _InfoRow(label: 'Visit date', value: _entityValue(report['visit_date'])),
+        ]),
+        const SizedBox(height: 12),
+        _InfoCard(title: 'Full report', children: [Text(_entityValue(report['report']))]),
+      ]),
+    );
+  }
+}
+
 class AppSessionController {
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
   Future<void>? _invalidation;
@@ -270,6 +464,8 @@ class _AuthGateState extends State<AuthGate> {
 
       if (role == 'representative') {
         nextPage = DoctorListPage(representativeName: name);
+      } else if (role == 'product_manager') {
+        nextPage = ProductManagerHomePage(signedInName: name);
       } else if (role == 'manager' || role == 'general_manager') {
         nextPage = AdminDashboardPage(role: role, signedInName: name);
       } else {
@@ -282,7 +478,8 @@ class _AuthGateState extends State<AuthGate> {
 
       if (role == 'representative' ||
           role == 'manager' ||
-          role == 'general_manager') {
+          role == 'general_manager' ||
+          role == 'product_manager') {
         unawaited(pushNotificationService.startAuthenticatedSession());
       }
 
@@ -2088,6 +2285,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
   late Future<Map<String, dynamic>> _doctorDetails;
   late Future<List<CompletedVisitReport>> _reports;
   late Future<List<GiftOccurrence>> _gifts;
+  int? _doctorProfileId;
 
   @override
   void initState() {
@@ -2116,7 +2314,9 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
       throw Exception('Failed to load doctor: ${response.statusCode}');
     }
 
-    return _decodeApiMap(response.body);
+    final doctor = _decodeApiMap(response.body);
+    _doctorProfileId = _asInt(doctor['doctor_profile']);
+    return doctor;
   }
 
   @override
@@ -2167,6 +2367,11 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     label: 'Name',
                     value: doctor['name']?.toString() ?? '-',
                   ),
+                  if (doctor['doctor_profile'] != null)
+                    _InfoRow(
+                      label: 'Shared doctor profile',
+                      value: doctor['doctor_profile_name']?.toString() ?? '-',
+                    ),
                   _InfoRow(
                     label: 'Specialty',
                     value: doctor['specialty']?.toString() ?? '-',
@@ -2182,6 +2387,10 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   _InfoRow(
                     label: 'Area',
                     value: doctor['area_name']?.toString() ?? '-',
+                  ),
+                  _InfoRow(
+                    label: 'Clinic hours',
+                    value: doctor['clinic_hours']?.toString() ?? '-',
                   ),
                   _InfoRow(
                     label: 'Detailed address',
@@ -2245,6 +2454,20 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
             },
           ),
           const SizedBox(height: 12),
+          if (_doctorProfileId != null)
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => DoctorProfilePage(
+                    profileId: _doctorProfileId!,
+                    profileName: widget.doctorName,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.group_outlined),
+              label: const Text('Shared doctor profile & relationships'),
+            ),
           OutlinedButton.icon(
             onPressed: () async {
               final updated = await Navigator.push<bool>(
@@ -3160,6 +3383,7 @@ class AddVisitReportPage extends StatefulWidget {
 class _AddVisitReportPageState extends State<AddVisitReportPage> {
   late final TextEditingController dateController;
   late final TextEditingController reportController;
+  late final TextEditingController questionController;
   Timer? _autosaveTimer;
   int? draftId;
   bool _hasSessionEdits = false;
@@ -3171,6 +3395,8 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
   bool _submitted = false;
   bool _isFinalizing = false;
   String? errorMessage;
+  List<Map<String, dynamic>> productManagers = [];
+  int? selectedProductManagerId;
   bool get _editingCompletedReport => widget.existingReport != null;
 
   @override
@@ -3185,8 +3411,30 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
     reportController = TextEditingController(
       text: draft?['report']?.toString() ?? '',
     );
+    final questions = (draft?['product_questions'] as List?) ?? const [];
+    final firstQuestion = questions.isNotEmpty ? _asApiMap(questions.first) : null;
+    questionController = TextEditingController(
+      text: firstQuestion?['question_text']?.toString() ?? '',
+    );
+    selectedProductManagerId = _asInt(firstQuestion?['assigned_product_manager']);
     dateController.addListener(_handleChanged);
     reportController.addListener(_handleChanged);
+    questionController.addListener(_handleChanged);
+    _loadProductManagers();
+  }
+
+  Future<void> _loadProductManagers() async {
+    try {
+      final response = await apiClient.get('/product-managers/');
+      if (response.statusCode != 200 || !mounted) return;
+      final managers = _decodeApiList(_decodeApiJson(response.body), allowWrappedResults: true);
+      setState(() {
+        productManagers = managers;
+        if (managers.length == 1 && selectedProductManagerId == null) {
+          selectedProductManagerId = _asInt(managers.first['id']);
+        }
+      });
+    } catch (_) {}
   }
 
   String _formatDate(DateTime date) =>
@@ -3218,8 +3466,10 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
     _autosaveTimer?.cancel();
     dateController.removeListener(_handleChanged);
     reportController.removeListener(_handleChanged);
+    questionController.removeListener(_handleChanged);
     dateController.dispose();
     reportController.dispose();
+    questionController.dispose();
 
     super.dispose();
   }
@@ -3350,6 +3600,22 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
             );
       if (response.statusCode != 200 && response.statusCode != 201) {
         throw Exception('Submit failed: ${response.statusCode}');
+      }
+      final submitted = _decodeApiMap(response.body);
+      final submittedId = _asInt(submitted['id']) ?? targetDraftId;
+      final questionText = questionController.text.trim();
+      if (questionText.isNotEmpty && !_editingCompletedReport) {
+        if (selectedProductManagerId == null || submittedId == null) {
+          throw Exception('Select a Product Manager for the question.');
+        }
+        final questionResponse = await apiClient.post('/product-questions/', body: {
+          'report': submittedId,
+          'assigned_product_manager': selectedProductManagerId,
+          'question_text': questionText,
+        });
+        if (questionResponse.statusCode != 201) {
+          throw Exception('The report was submitted, but the Product Manager question could not be created.');
+        }
       }
       _submitted = true;
       if (!mounted) return;
@@ -3554,6 +3820,28 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
                   border: OutlineInputBorder(),
                 ),
               ),
+
+              const SizedBox(height: 16),
+              TextField(
+                controller: questionController,
+                readOnly: _editingCompletedReport,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'Question for Product Manager (optional)',
+                  hintText: 'Ask a product-related question after submitting this report...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (questionController.text.trim().isNotEmpty && productManagers.length != 1) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  initialValue: productManagers.any((m) => _asInt(m['id']) == selectedProductManagerId) ? selectedProductManagerId : null,
+                  decoration: const InputDecoration(labelText: 'Assign Product Manager', border: OutlineInputBorder()),
+                  items: productManagers.map((m) => DropdownMenuItem<int>(value: _asInt(m['id']), child: Text(m['name']?.toString() ?? '-'))).toList(),
+                  onChanged: (value) => setState(() => selectedProductManagerId = value),
+                ),
+              ],
 
               const SizedBox(height: 12),
 
@@ -3841,6 +4129,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
   bool socialMediaInterested = false;
 
   final phoneController = TextEditingController();
+  final clinicHoursController = TextEditingController();
+  final locationNotesController = TextEditingController();
   final reasonController = TextEditingController();
 
   bool isLoading = true;
@@ -3893,6 +4183,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
         socialMediaInterested = doctor['interested_in_social_media'] == true;
 
         phoneController.text = doctor['phone']?.toString() ?? '';
+        clinicHoursController.text = doctor['clinic_hours']?.toString() ?? '';
+        locationNotesController.text = doctor['location_notes']?.toString() ?? '';
 
         reasonController.text =
             doctor['not_supportive_reason']?.toString() ?? '';
@@ -3934,6 +4226,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
         '/doctors/${widget.doctorId}/',
         body: {
           'phone': phoneController.text.trim(),
+          'clinic_hours': clinicHoursController.text.trim(),
+          'location_notes': locationNotesController.text.trim(),
           'rating': rating,
           'is_supportive': supportive,
           'interested_in_social_media': socialMediaInterested,
@@ -3969,6 +4263,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
   @override
   void dispose() {
     phoneController.dispose();
+    clinicHoursController.dispose();
+    locationNotesController.dispose();
     reasonController.dispose();
     super.dispose();
   }
@@ -4006,6 +4302,25 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
               maxLength: kCustomerPhoneMaxLength,
               decoration: const InputDecoration(
                 labelText: 'Phone',
+                border: OutlineInputBorder(),
+              ),
+            ),
+
+            const SizedBox(height: 16),
+            TextField(
+              controller: clinicHoursController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Clinic hours (this location)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: locationNotesController,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Location notes',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -8958,6 +9273,17 @@ class _AdminRecentReportDetailsPageState
                     ),
                   ),
                 ),
+                if ((report!['product_questions'] as List?)?.isNotEmpty == true) ...[
+                  const SizedBox(height: 16),
+                  const Text('Product Manager questions', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
+                  ...((report!['product_questions'] as List?) ?? const []).map((raw) {
+                    final question = _asApiMap(raw);
+                    return Card(child: ListTile(
+                      title: Text(question['question_text']?.toString() ?? '-'),
+                      subtitle: Text('${question['status'] ?? 'open'}\n${question['answer_text'] ?? 'Awaiting answer'}'),
+                    ));
+                  }),
+                ],
                 if ((report!['related_customers'] as List?)?.isNotEmpty ==
                     true) ...[
                   const SizedBox(height: 16),
@@ -11748,15 +12074,19 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       secondary,
       phone,
       address,
+      clinicHours,
+      locationNotes,
       reason,
       areaName,
       pharmacySearch;
   String type = 'Doctor', rating = 'A';
   int? areaId, representativeId, nearestPharmacyId;
+  int? doctorProfileId;
   bool? supportive;
   bool social = false, loading = true, saving = false;
+  bool sharedLocation = false;
   String? loadError, saveError;
-  List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [];
+  List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [], doctorProfiles = [];
   final List<int> selectedNearestPharmacyIds = [];
   bool get editing => widget.entity != null;
   bool get doctor => type == 'Doctor';
@@ -11780,6 +12110,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     secondary = TextEditingController(text: secondaryValue?.toString());
     phone = TextEditingController(text: e?['phone']?.toString());
     address = TextEditingController(text: e?['address']?.toString());
+    clinicHours = TextEditingController(text: e?['clinic_hours']?.toString());
+    locationNotes = TextEditingController(text: e?['location_notes']?.toString());
     reason = TextEditingController(
       text: e?['not_supportive_reason']?.toString(),
     );
@@ -11787,6 +12119,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     pharmacySearch = TextEditingController();
     rating = e?['rating']?.toString() ?? 'A';
     areaId = _asInt(e?['area']);
+    doctorProfileId = _asInt(e?['doctor_profile']);
+    sharedLocation = doctorProfileId != null;
     representativeId = _asInt(e?['representative']);
     nearestPharmacyId = _asInt(e?['nearest_pharmacy']);
     final related = (e?['related_pharmacies'] as List?) ?? const [];
@@ -11807,6 +12141,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     secondary.dispose();
     phone.dispose();
     address.dispose();
+    clinicHours.dispose();
+    locationNotes.dispose();
     reason.dispose();
     areaName.dispose();
     pharmacySearch.dispose();
@@ -11823,6 +12159,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
         if (!widget.representativeOnly) apiClient.get('/representatives/'),
         areaReferenceDataCache.load(apiClient),
         if (doctor) apiClient.get('/pharmacies/'),
+        if (doctor && !editing) apiClient.get('/doctor-profiles/'),
       ];
       final responses = await Future.wait(calls);
       if (responses.whereType<http.Response>().any((r) => r.statusCode != 200))
@@ -11849,6 +12186,12 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 allowWrappedResults: true,
               )
             : [];
+        final profileResponse = doctor && !editing
+            ? responses.last as http.Response
+            : null;
+        doctorProfiles = profileResponse == null
+            ? []
+            : _decodeApiList(_decodeApiJson(profileResponse.body), allowWrappedResults: true);
         loading = false;
       });
     } catch (_) {
@@ -11875,6 +12218,10 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       if (areaId == null && areaName.text.trim().isNotEmpty)
         'area_name': areaName.text.trim(),
       'address': address.text.trim(),
+      if (doctor) 'clinic_hours': clinicHours.text.trim(),
+      if (doctor) 'location_notes': locationNotes.text.trim(),
+      if (doctor && sharedLocation && doctorProfileId != null)
+        'doctor_profile': doctorProfileId,
       if (!widget.representativeOnly) 'representative': representativeId,
       'is_supportive': supportive,
       'interested_in_social_media': social,
@@ -11982,6 +12329,42 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 const SizedBox(height: 16),
                 field(phone, 'Phone', maxLength: kCustomerPhoneMaxLength),
                 const SizedBox(height: 16),
+                if (doctor) ...[
+                  if (!editing)
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('Independent doctor')),
+                        ButtonSegment(value: true, label: Text('Works at another location')),
+                      ],
+                      selected: {sharedLocation},
+                      onSelectionChanged: (v) => setState(() {
+                        sharedLocation = v.first;
+                        if (!sharedLocation) doctorProfileId = null;
+                      }),
+                    ),
+                  if (!editing && sharedLocation) ...[
+                    const SizedBox(height: 12),
+                    Autocomplete<Map<String, dynamic>>(
+                      displayStringForOption: (p) => p['name']?.toString() ?? '',
+                      optionsBuilder: (value) {
+                        final q = value.text.trim().toLowerCase();
+                        return doctorProfiles.where((p) => q.isEmpty || (p['name']?.toString().toLowerCase().contains(q) ?? false));
+                      },
+                      onSelected: (p) => doctorProfileId = _asInt(p['id']),
+                      fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextFormField(
+                        controller: controller,
+                        focusNode: focusNode,
+                        decoration: const InputDecoration(labelText: 'Search shared doctor', border: OutlineInputBorder()),
+                        validator: (_) => doctorProfileId == null ? 'Select an existing shared doctor' : null,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  field(clinicHours, 'Clinic hours (this location)', lines: 2),
+                  const SizedBox(height: 16),
+                  field(locationNotes, 'Location notes', lines: 3),
+                  const SizedBox(height: 16),
+                ],
                 DropdownButtonFormField<String>(
                   initialValue: rating,
                   decoration: const InputDecoration(

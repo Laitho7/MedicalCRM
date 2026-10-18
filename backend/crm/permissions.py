@@ -13,6 +13,9 @@ def get_user_role(user):
     if hasattr(user, "manager_profile"):
         return user.manager_profile.role
 
+    if hasattr(user, "product_manager_profile"):
+        return "product_manager"
+
     if hasattr(user, "representative_profile"):
         return "representative"
 
@@ -93,6 +96,9 @@ def scope_notification_queryset(queryset, user):
 
     if role == "representative":
         return queryset.filter(representative__user=user)
+
+    if role == "product_manager":
+        return queryset.filter(product_manager__user=user)
 
     return queryset.none()
 
@@ -406,6 +412,7 @@ class NotificationAccessPermission(BasePermission):
             "general_manager",
             "manager",
             "representative",
+            "product_manager",
         ]
 
     def has_object_permission(self, request, view, obj):
@@ -416,6 +423,9 @@ class NotificationAccessPermission(BasePermission):
                 hasattr(request.user, "manager_profile")
                 and obj.manager_id == request.user.manager_profile.id
             )
+
+        if role == "product_manager":
+            return obj.product_manager_id == request.user.product_manager_profile.id
 
         if role == "representative":
             return (

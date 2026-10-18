@@ -18,15 +18,21 @@ from .models import (
     Area,
     CustomerEvent,
     Doctor,
+    DoctorProfile,
+    DoctorProfileRelationship,
     Gift,
     Manager,
     Notification,
+    ProductManager,
+    ProductQuestion,
     Pharmacy,
     Representative,
     RepresentativeLeave,
     VisitReport,
     VisitReportUserState,
 )
+from .serializers import DoctorProfileSerializer, DoctorProfileRelationshipSerializer, ProductQuestionSerializer, ProductManagerSerializer
+from .services import create_notification_if_missing
 from .permissions import (
     CustomerEventAccessPermission,
     DashboardAccessPermission,
@@ -53,6 +59,151 @@ class StaffDeletionConflict(APIException):
         "This staff account has related business history and cannot be deleted. "
         "Disable the account instead."
     )
+
+
+class DoctorProfileListCreateView(generics.ListCreateAPIView):
+    serializer_class = DoctorProfileSerializer
+    permission_classes = [IsAuthenticated]
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ["name", "specialty", "phone"]
+    ordering = ["name", "id"]
+
+    def get_queryset(self):
+        return DoctorProfile.objects.all().prefetch_related("locations", "relationships__related_profile", "inverse_relationships__profile")
+
+    def perform_create(self, serializer):
+        if get_user_role(self.request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can create shared doctor profiles.")
+        serializer.save()
+
+
+class DoctorProfileDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = DoctorProfileSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return DoctorProfile.objects.all().prefetch_related("locations", "relationships__related_profile", "inverse_relationships__profile")
+
+    def check_object_permissions(self, request, obj):
+        super().check_object_permissions(request, obj)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and get_user_role(request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can edit shared doctor information.")
+
+
+class DoctorProfileRelationshipListCreateView(generics.ListCreateAPIView):
+    serializer_class = DoctorProfileRelationshipSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        qs = DoctorProfileRelationship.objects.select_related("profile", "related_profile")
+        role = get_user_role(self.request.user)
+        if role == "representative":
+            return qs.filter(Q(profile__locations__representative__user=self.request.user) | Q(related_profile__locations__representative__user=self.request.user)).distinct()
+        if role == "manager":
+            return qs.filter(Q(profile__locations__in=scope_manager_queryset(Doctor.objects.all(), self.request.user)) | Q(related_profile__locations__in=scope_manager_queryset(Doctor.objects.all(), self.request.user))).distinct()
+        if role == "general_manager":
+            return qs
+        return qs.none()
+
+    def perform_create(self, serializer):
+        if get_user_role(self.request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can edit doctor relationships.")
+        serializer.save()
+
+
+class DoctorProfileRelationshipDetailView(generics.RetrieveDestroyAPIView):
+    serializer_class = DoctorProfileRelationshipSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return DoctorProfileRelationship.objects.select_related("profile", "related_profile")
+
+    def perform_destroy(self, instance):
+        if get_user_role(self.request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can remove doctor relationships.")
+        instance.delete()
+
+
+class ProductQuestionListCreateView(generics.ListCreateAPIView):
+    serializer_class = ProductQuestionSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        role = get_user_role(self.request.user)
+        qs = ProductQuestion.objects.select_related("report", "report__doctor", "report__pharmacy", "asking_representative__user", "assigned_product_manager__user")
+        if role == "product_manager":
+            return qs.filter(assigned_product_manager__user=self.request.user)
+        if role == "representative":
+            return qs.filter(asking_representative__user=self.request.user)
+        return qs.none()
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        if get_user_role(user) != "representative":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only representatives can ask product questions.")
+        managers = ProductManager.objects.filter(is_active=True)
+        assigned = serializer.validated_data.get("assigned_product_manager")
+        if not assigned:
+            if managers.count() != 1:
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"assigned_product_manager": "Choose a Product Manager."})
+            assigned = managers.first()
+        if not assigned.is_active:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({"assigned_product_manager": "The Product Manager is inactive."})
+        question = serializer.save(asking_representative=user.representative_profile, assigned_product_manager=assigned)
+        create_notification_if_missing(
+            product_manager=assigned,
+            notification_type=Notification.TYPE_OTHER,
+            source_key=f"product-question:{question.pk}",
+            title="New product question",
+            message=f"{user.get_username()} asked a question about report #{question.report_id}.",
+        )
+
+
+class ProductManagerListView(generics.ListAPIView):
+    serializer_class = ProductManagerSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if get_user_role(self.request.user) not in {"representative", "product_manager", "general_manager", "manager"}:
+            return ProductManager.objects.none()
+        return ProductManager.objects.filter(is_active=True).select_related("user").order_by("user__first_name", "user__username")
+
+
+class ProductQuestionDetailView(generics.RetrieveUpdateAPIView):
+    serializer_class = ProductQuestionSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        role = get_user_role(self.request.user)
+        qs = ProductQuestion.objects.select_related("report", "report__doctor", "report__pharmacy", "asking_representative__user", "assigned_product_manager__user")
+        if role == "product_manager":
+            return qs.filter(assigned_product_manager__user=self.request.user)
+        if role == "representative":
+            return qs.filter(asking_representative__user=self.request.user)
+        return qs.none()
+
+    def perform_update(self, serializer):
+        if get_user_role(self.request.user) != "product_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the assigned Product Manager can answer this question.")
+        if set(self.request.data.keys()) - {"answer_text"}:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({"detail": "Only answer_text can be changed by a Product Manager."})
+        question = serializer.save(status=ProductQuestion.STATUS_ANSWERED, answered_at=timezone.now())
+        create_notification_if_missing(
+            representative=question.asking_representative,
+            notification_type=Notification.TYPE_OTHER,
+            source_key=f"product-question-answered:{question.pk}",
+            title="Product question answered",
+            message=f"Your product question for report #{question.report_id} has been answered.",
+        )
     default_code = "staff_deletion_conflict"
 
 
@@ -74,6 +225,10 @@ from .serializers import (
     GiftSerializer,
     ManagerSerializer,
     NotificationSerializer,
+    DoctorProfileSerializer,
+    DoctorProfileRelationshipSerializer,
+    ProductQuestionSerializer,
+    ProductManagerSerializer,
     PharmacySerializer,
     PushDeviceRegistrationSerializer,
     PushDeviceUnregisterSerializer,
@@ -703,6 +858,7 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
                 "user_states",
                 queryset=VisitReportUserState.objects.filter(user=user),
             ),
+            "product_questions",
         )
 
         doctor_id = self.request.query_params.get("doctor_id")
@@ -820,6 +976,7 @@ class VisitReportDetailView(
                 "user_states",
                 queryset=VisitReportUserState.objects.filter(user=user),
             ),
+            "product_questions",
         )
 
         if role == "general_manager":
@@ -1555,6 +1712,8 @@ class NotificationListView(generics.ListAPIView):
             "representative__user",
             "manager",
             "manager__user",
+            "product_manager",
+            "product_manager__user",
         )
 
         is_read = self.request.query_params.get("is_read")
@@ -1599,6 +1758,8 @@ class NotificationDetailView(
             "representative__user",
             "manager",
             "manager__user",
+            "product_manager",
+            "product_manager__user",
         )
 
         return scope_notification_queryset(queryset, user)

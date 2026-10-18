@@ -157,7 +157,44 @@ class Representative(models.Model):
 # Doctors
 # =========================================================
 
+class DoctorProfile(models.Model):
+    """Shared identity for a doctor who has multiple operational locations."""
+    name = models.CharField(max_length=150)
+    specialty = models.CharField(max_length=150, blank=True, null=True)
+    phone = models.CharField(max_length=CUSTOMER_PHONE_MAX_LENGTH, blank=True, null=True)
+    contact_information = models.TextField(blank=True, null=True)
+    rating = models.CharField(max_length=2, choices=RATING_CHOICES, blank=True, null=True)
+    feedback = models.TextField(blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.name
+
+
+class DoctorProfileRelationship(models.Model):
+    RELATION_CHOICES = [
+        ("parent", "Parent"), ("child", "Child"), ("spouse", "Spouse"),
+        ("sibling", "Sibling"), ("colleague_partner", "Colleague/Partner"),
+        ("professional_referral", "Professional Referral"), ("other", "Other"),
+    ]
+    profile = models.ForeignKey(DoctorProfile, on_delete=models.CASCADE, related_name="relationships")
+    related_profile = models.ForeignKey(DoctorProfile, on_delete=models.CASCADE, related_name="inverse_relationships")
+    relation_type = models.CharField(max_length=30, choices=RELATION_CHOICES)
+    note = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(profile=models.F("related_profile")), name="doctor_profile_relationship_not_self"),
+            models.UniqueConstraint(fields=["profile", "related_profile"], name="unique_doctor_profile_relationship"),
+        ]
+
 class Doctor(models.Model):
+    doctor_profile = models.ForeignKey(
+        DoctorProfile, on_delete=models.SET_NULL, related_name="locations", null=True, blank=True
+    )
     representative = models.ForeignKey(
         Representative,
         on_delete=models.SET_NULL,
@@ -170,6 +207,8 @@ class Doctor(models.Model):
     specialty = models.CharField(max_length=150, blank=True, null=True)
     phone = models.CharField(max_length=CUSTOMER_PHONE_MAX_LENGTH, blank=True, null=True)
     address = models.TextField(blank=True, null=True)
+    clinic_hours = models.TextField(blank=True, null=True)
+    location_notes = models.TextField(blank=True, null=True)
 
     rating = models.CharField(
         max_length=2,
@@ -662,6 +701,10 @@ class Notification(models.Model):
         blank=True,
     )
 
+    product_manager = models.ForeignKey(
+        "ProductManager", on_delete=models.CASCADE, related_name="notifications", null=True, blank=True
+    )
+
     notification_type = models.CharField(
         max_length=30,
         choices=TYPE_CHOICES,
@@ -706,16 +749,47 @@ class Notification(models.Model):
                 ),
                 name="notification_unique_manager_source",
             ),
+            models.UniqueConstraint(
+                fields=["product_manager", "source_key"],
+                condition=models.Q(product_manager__isnull=False, source_key__isnull=False),
+                name="notification_unique_product_manager_source",
+            ),
         ]
 
     def clean(self):
-        if not self.representative and not self.manager:
+        if not self.representative and not self.manager and not self.product_manager:
             raise ValidationError(
                 "A notification must have a representative or manager."
             )
 
     def __str__(self):
         return self.title
+
+
+class ProductManager(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="product_manager_profile")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.user.get_full_name() or self.user.username
+
+
+class ProductQuestion(models.Model):
+    STATUS_OPEN = "open"
+    STATUS_ANSWERED = "answered"
+    STATUS_CHOICES = [(STATUS_OPEN, "Open"), (STATUS_ANSWERED, "Answered")]
+    report = models.ForeignKey(VisitReport, on_delete=models.CASCADE, related_name="product_questions")
+    asking_representative = models.ForeignKey(Representative, on_delete=models.CASCADE, related_name="product_questions")
+    assigned_product_manager = models.ForeignKey(ProductManager, on_delete=models.PROTECT, related_name="questions")
+    question_text = models.TextField()
+    answer_text = models.TextField(blank=True, null=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OPEN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
 
 
 class PushDevice(models.Model):
