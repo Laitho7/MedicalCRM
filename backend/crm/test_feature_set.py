@@ -152,3 +152,70 @@ class SharedDoctorAndProductQuestionTests(TestCase):
             format="json",
         )
         self.assertEqual(duplicate.status_code, 400)
+
+    def test_direct_doctor_relationship_atomically_profiles_locations_and_preserves_history(self):
+        standalone = Doctor.objects.create(
+            name="Standalone Doctor",
+            specialty="Cardiology",
+            phone="0100",
+            representative=self.rep,
+            clinic_hours="Monday 09:00-12:00",
+            location_notes="Front desk",
+        )
+        related = Doctor.objects.create(
+            name="Related Doctor",
+            specialty="Neurology",
+            representative=self.rep,
+        )
+        report = VisitReport.objects.create(
+            doctor=standalone,
+            representative=self.rep,
+            visit_date=date.today(),
+            report="Keep this report",
+        )
+        gm = User.objects.create_superuser("direct-relationship-gm", password="pw", email="direct@example.com")
+        self.authenticate(gm)
+
+        response = self.client.post(
+            f"/api/doctors/{standalone.pk}/relationships/",
+            {
+                "related_doctor": related.pk,
+                "relation_type": "professional_referral",
+                "note": "Refer patients when appropriate",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        standalone.refresh_from_db()
+        related.refresh_from_db()
+        self.assertIsNotNone(standalone.doctor_profile_id)
+        self.assertIsNotNone(related.doctor_profile_id)
+        self.assertEqual(standalone.representative_id, self.rep.pk)
+        self.assertEqual(standalone.clinic_hours, "Monday 09:00-12:00")
+        self.assertEqual(standalone.location_notes, "Front desk")
+        self.assertTrue(VisitReport.objects.filter(pk=report.pk, doctor=standalone).exists())
+        relationship = DoctorProfileRelationship.objects.get(
+            profile=standalone.doctor_profile,
+            related_profile=related.doctor_profile,
+        )
+        self.assertEqual(relationship.note, "Refer patients when appropriate")
+
+        duplicate = self.client.post(
+            f"/api/doctors/{standalone.pk}/relationships/",
+            {"related_doctor": related.pk, "relation_type": "other"},
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
+
+    def test_direct_doctor_relationship_requires_gm_and_scopes_locations(self):
+        related = Doctor.objects.create(name="Other Representative Doctor", representative=self.other_rep)
+        self.authenticate(self.user)
+
+        denied = self.client.post(
+            f"/api/doctors/{self.doctor.pk}/relationships/",
+            {"related_doctor": related.pk, "relation_type": "sibling"},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(DoctorProfile.objects.filter(name="Other Representative Doctor").count(), 0)

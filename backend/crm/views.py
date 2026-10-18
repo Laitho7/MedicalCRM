@@ -143,6 +143,80 @@ class DoctorProfileRelationshipDetailView(generics.RetrieveUpdateDestroyAPIView)
         instance.delete()
 
 
+class DoctorRelationshipView(APIView):
+    permission_classes = [DoctorAccessPermission]
+
+    def _doctor_queryset(self, request):
+        user = request.user
+        role = get_user_role(user)
+        queryset = Doctor.objects.select_related("doctor_profile")
+        if role == "general_manager":
+            return queryset
+        if role == "manager":
+            return scope_manager_queryset(queryset, user)
+        if role == "representative":
+            return queryset.filter(representative__user=user)
+        return queryset.none()
+
+    def _payload(self, doctor):
+        relationships = []
+        if doctor.doctor_profile_id:
+            profile = DoctorProfile.objects.prefetch_related(
+                "relationships__related_profile",
+                "inverse_relationships__profile",
+            ).get(pk=doctor.doctor_profile_id)
+            relationships = DoctorProfileSerializer(profile).data["relationships"]
+        return {
+            "doctor_profile_id": doctor.doctor_profile_id,
+            "relationships": relationships,
+        }
+
+    def get(self, request, pk):
+        doctor = get_object_or_404(self._doctor_queryset(request), pk=pk)
+        return Response(self._payload(doctor))
+
+    def post(self, request, pk):
+        if get_user_role(request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can edit doctor relationships.")
+
+        doctor_id = request.data.get("related_doctor")
+        if not doctor_id:
+            return Response({"related_doctor": "This field is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        scoped_doctors = self._doctor_queryset(request)
+        with transaction.atomic():
+            doctor = get_object_or_404(scoped_doctors.select_for_update(), pk=pk)
+            related_doctor = get_object_or_404(scoped_doctors.select_for_update(), pk=doctor_id)
+            if doctor.pk == related_doctor.pk:
+                return Response({"detail": "A doctor cannot relate to itself."}, status=status.HTTP_400_BAD_REQUEST)
+
+            def ensure_profile(location):
+                if location.doctor_profile_id:
+                    return location.doctor_profile
+                profile = DoctorProfile.objects.create(
+                    name=location.name,
+                    specialty=location.specialty,
+                    phone=location.phone,
+                    rating=location.rating,
+                )
+                Doctor.objects.filter(pk=location.pk).update(doctor_profile=profile)
+                location.doctor_profile = profile
+                return profile
+
+            profile = ensure_profile(doctor)
+            related_profile = ensure_profile(related_doctor)
+            serializer = DoctorProfileRelationshipSerializer(data={
+                "profile": profile.pk,
+                "related_profile": related_profile.pk,
+                "relation_type": request.data.get("relation_type"),
+                "note": request.data.get("note", ""),
+            })
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            return Response(self._payload(doctor), status=status.HTTP_201_CREATED)
+
+
 class ProductQuestionListCreateView(generics.ListCreateAPIView):
     serializer_class = ProductQuestionSerializer
     permission_classes = [IsAuthenticated]

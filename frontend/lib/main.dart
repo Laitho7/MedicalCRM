@@ -118,7 +118,7 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
   }
   Future<void> _removeRelationship(int id) async {
     final response = await apiClient.delete('/doctor-profile-relationships/$id/');
-    if (response.statusCode == 204 || response.statusCode == 200) setState(() => _profile = _load());
+    if (response.statusCode == 204 || response.statusCode == 200) setState(() { _profile = _load(); });
     else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to remove this relationship.')));
   }
   Future<void> _editRelationship({Map<String, dynamic>? relationship}) async {
@@ -158,11 +158,10 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
             ? await apiClient.patch('/doctor-profile-relationships/${relationship['id']}/', body: payload)
             : await apiClient.post('/doctor-profile-relationships/', body: payload);
         if (dialogContext.mounted) Navigator.pop(dialogContext);
-        if (response.statusCode == (editing ? 200 : 201)) setState(() => _profile = _load());
+        if (response.statusCode == (editing ? 200 : 201)) setState(() { _profile = _load(); });
         else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to save this relationship.')));
       }, child: Text(editing ? 'Save' : 'Add'))],
     )));
-    note.dispose();
   }
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -182,7 +181,7 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
           onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
         )).toList()), const SizedBox(height: 12),
         _InfoCard(title: 'Relationships', children: [
-          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: _canEditRelationships ? Wrap(children: [IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(relationship: r)), IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id'])))]) : null)),
+          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: _canEditRelationships ? Wrap(children: [IconButton(key: const Key('profile-relationship-edit'), icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(relationship: r)), IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id'])))]) : null)),
           if (_canEditRelationships) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
         ]),
       ]);
@@ -2284,6 +2283,127 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   }
 }
 
+class DoctorRelationshipsPanel extends StatefulWidget {
+  final int doctorId;
+
+  const DoctorRelationshipsPanel({super.key, required this.doctorId});
+
+  @override
+  State<DoctorRelationshipsPanel> createState() => _DoctorRelationshipsPanelState();
+}
+
+class _DoctorRelationshipsPanelState extends State<DoctorRelationshipsPanel> {
+  static const relationTypes = <String, String>{
+    'parent': 'Parent',
+    'child': 'Child',
+    'spouse': 'Spouse',
+    'sibling': 'Sibling',
+    'colleague_partner': 'Colleague/Partner',
+    'professional_referral': 'Professional Referral',
+    'other': 'Other',
+  };
+  late Future<Map<String, dynamic>> relationships;
+  bool get canEdit => AppSession.user?['role']?.toString() == 'general_manager';
+
+  @override
+  void initState() {
+    super.initState();
+    relationships = _load();
+  }
+
+  Future<Map<String, dynamic>> _load() async {
+    final response = await apiClient.get('/doctors/${widget.doctorId}/relationships/');
+    if (response.statusCode != 200) throw Exception('Could not load doctor relationships.');
+    return _asApiMap(_decodeApiJson(response.body));
+  }
+
+  String inverseRelation(String relation) => relation == 'parent' ? 'child' : relation == 'child' ? 'parent' : relation;
+
+  Future<void> _deleteRelationship(int id) async {
+    final response = await apiClient.delete('/doctor-profile-relationships/$id/');
+    if (response.statusCode == 204 || response.statusCode == 200) setState(() { relationships = _load(); });
+  }
+
+  Future<void> _editRelationship({Map<String, dynamic>? existing}) async {
+    final doctorsResponse = await apiClient.get('/doctors/?page_size=100');
+    if (doctorsResponse.statusCode != 200 || !mounted) return;
+    final doctors = _decodeApiList(_decodeApiJson(doctorsResponse.body), allowWrappedResults: true)
+        .where((doctor) => _asInt(doctor['id']) != widget.doctorId).toList();
+    final editing = existing != null;
+    int? relatedDoctorId = editing ? _asInt(existing['related_doctor_id']) : null;
+    String relation = existing?['relation_type']?.toString() ?? 'colleague_partner';
+    final note = TextEditingController(text: existing?['note']?.toString() ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(editing ? 'Edit doctor relationship' : 'Add doctor relationship'),
+          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (editing)
+              TextFormField(initialValue: existing['related_profile_name']?.toString() ?? '-', readOnly: true, decoration: const InputDecoration(labelText: 'Related doctor', border: OutlineInputBorder()))
+            else
+              Autocomplete<Map<String, dynamic>>(
+                displayStringForOption: (doctor) => doctor['name']?.toString() ?? '',
+                optionsBuilder: (value) {
+                  final query = value.text.trim().toLowerCase();
+                  return doctors.where((doctor) => query.isEmpty || (doctor['name']?.toString().toLowerCase().contains(query) ?? false));
+                },
+                onSelected: (doctor) => setDialogState(() => relatedDoctorId = _asInt(doctor['id'])),
+                fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextFormField(key: const Key('doctor-relationship-search'), controller: controller, focusNode: focusNode, decoration: const InputDecoration(labelText: 'Search another doctor', border: OutlineInputBorder())),
+              ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: relation,
+              decoration: const InputDecoration(labelText: 'Relationship', border: OutlineInputBorder()),
+              items: relationTypes.entries.map((entry) => DropdownMenuItem(value: entry.key, child: Text(entry.value))).toList(),
+              onChanged: (value) => setDialogState(() => relation = value ?? relation),
+            ),
+            const SizedBox(height: 12),
+            TextField(controller: note, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', border: OutlineInputBorder())),
+          ])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: relatedDoctorId == null && !editing ? null : () async {
+                final response = editing
+                    ? await apiClient.patch('/doctor-profile-relationships/${existing['id']}/', body: {'relation_type': existing['inverse'] == true ? inverseRelation(relation) : relation, 'note': note.text.trim()})
+                    : await apiClient.post('/doctors/${widget.doctorId}/relationships/', body: {'related_doctor': relatedDoctorId, 'relation_type': relation, 'note': note.text.trim()});
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if ((editing && response.statusCode == 200) || (!editing && response.statusCode == 201)) setState(() { relationships = _load(); });
+                else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to save this relationship.')));
+              },
+              child: Text(editing ? 'Save' : 'Add'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
+    future: relationships,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState == ConnectionState.waiting) return const Card(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()));
+      if (snapshot.hasError || !snapshot.hasData) return const _InfoCard(title: 'Doctor relationships', children: [Text('Could not load doctor relationships.')]);
+      final rows = (snapshot.data!['relationships'] as List?)?.map((raw) => _asApiMap(raw)).toList() ?? const <Map<String, dynamic>>[];
+      return _InfoCard(title: 'Doctor relationships', children: [
+        if (rows.isEmpty) const Text('No relationships recorded.'),
+        ...rows.map((row) => ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('${_entityValue(row['related_profile_name'])} (${relationTypes[row['relation_type']] ?? _entityValue(row['relation_type'])})'),
+          subtitle: Text(_entityValue(row['note'])),
+          trailing: canEdit ? Wrap(children: [
+            IconButton(key: const Key('doctor-relationship-edit'), icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(existing: row)),
+            IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _deleteRelationship(_requiredApiInt(row['id']))),
+          ]) : null,
+        )),
+        if (canEdit) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
+      ]);
+    },
+  );
+}
+
 class DoctorDetailsPage extends StatefulWidget {
   final int? doctorId;
   final String doctorName;
@@ -2466,6 +2586,8 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
               );
             },
           ),
+          const SizedBox(height: 12),
+          if (widget.doctorId != null) DoctorRelationshipsPanel(doctorId: widget.doctorId!),
           const SizedBox(height: 12),
           if (_doctorProfileId != null)
             OutlinedButton.icon(
@@ -12378,7 +12500,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                         final q = value.text.trim().toLowerCase();
                         return doctorProfiles.where((p) => q.isEmpty || (p['name']?.toString().toLowerCase().contains(q) ?? false));
                       },
-                      onSelected: (p) => doctorProfileId = _asInt(p['id']),
+                      onSelected: (p) => setState(() => doctorProfileId = _asInt(p['id'])),
                       fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextFormField(
                         controller: controller,
                         focusNode: focusNode,
@@ -12601,6 +12723,10 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                   value: social,
                   onChanged: saving ? null : (v) => setState(() => social = v),
                 ),
+                if (doctor && editing && widget.entity?['id'] != null) ...[
+                  const SizedBox(height: 12),
+                  DoctorRelationshipsPanel(doctorId: _asInt(widget.entity!['id'])!),
+                ],
                 if (saveError != null)
                   Text(
                     saveError!,
@@ -12610,6 +12736,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                   ),
                 const SizedBox(height: 20),
                 FilledButton.icon(
+                  key: doctor ? const Key('doctor-save-button') : null,
                   onPressed: saving ? null : _save,
                   icon: saving
                       ? const SizedBox(

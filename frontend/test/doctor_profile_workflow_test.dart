@@ -162,4 +162,46 @@ void main() {
       expect(profileLoads, greaterThanOrEqualTo(2));
     },
   );
+
+  testWidgets(
+    'doctor screen searches another doctor and creates profiles through direct relationships',
+    (tester) async {
+      final originalClient = apiClient;
+      Map<String, dynamic>? submitted;
+      AppSession.user = {'role': 'general_manager'};
+      apiClient = ApiClient(
+        client: MockClient((request) async {
+          if (request.method == 'GET' && request.url.path.endsWith('/relationships/')) {
+            return http.Response(jsonEncode({'doctor_profile_id': null, 'relationships': []}), 200);
+          }
+          if (request.method == 'GET' && request.url.path.endsWith('/doctors/')) {
+            return http.Response(jsonEncode([{'id': 2, 'name': 'Other Doctor'}]), 200);
+          }
+          if (request.method == 'POST' && request.url.path.endsWith('/relationships/')) {
+            submitted = jsonDecode(request.body) as Map<String, dynamic>;
+            return http.Response(jsonEncode({'doctor_profile_id': 7, 'relationships': []}), 201);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      addTearDown(() {
+        apiClient.close();
+        apiClient = originalClient;
+      });
+
+      await tester.pumpWidget(const MaterialApp(home: DoctorRelationshipsPanel(doctorId: 1)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add relationship'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('doctor-relationship-search')), 'Other');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other Doctor').last);
+      await tester.pump();
+      await tester.tap(find.text('Add').last);
+      await tester.pumpAndSettle();
+
+      expect(submitted?['related_doctor'], 2);
+      expect(submitted?['relation_type'], 'colleague_partner');
+    },
+  );
 }

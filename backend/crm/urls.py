@@ -10,6 +10,7 @@ from .views import (
     DoctorProfileListCreateView,
     DoctorProfileRelationshipListCreateView,
     DoctorProfileRelationshipDetailView,
+    DoctorRelationshipView,
     DraftReportListView,
     LoginView,
     LogoutView,
@@ -134,6 +135,7 @@ path(
     path("doctor-profiles/<int:pk>/", DoctorProfileDetailView.as_view(), name="doctor-profile-detail"),
     path("doctor-profile-relationships/", DoctorProfileRelationshipListCreateView.as_view(), name="doctor-profile-relationship-list-create"),
     path("doctor-profile-relationships/<int:pk>/", DoctorProfileRelationshipDetailView.as_view(), name="doctor-profile-relationship-detail"),
+    path("doctors/<int:pk>/relationships/", DoctorRelationshipView.as_view(), name="doctor-relationships"),
 path(
     "pharmacies/",
     PharmacyListCreateView.as_view(),
