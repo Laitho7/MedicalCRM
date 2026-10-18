@@ -1096,6 +1096,17 @@ class VisitReportDetailView(
 
         return queryset.none()
 
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        if not instance.is_draft:
+            # Surface submitted edits again in every manager/GM inbox that
+            # previously opened the report. Representative state/bookmarks
+            # and ProductQuestion records remain untouched.
+            VisitReportUserState.objects.filter(
+                report=instance,
+                user__manager_profile__isnull=False,
+            ).update(is_read=False, updated_at=timezone.now())
+
 
 def _manager_report_queryset(user):
     role = get_user_role(user)

@@ -194,7 +194,7 @@ class DoctorAccessPermission(BasePermission):
             return True
 
         if role == "manager":
-            return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
+            return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"]
 
         if role == "representative":
             return request.method in SAFE_METHODS or request.method in ["POST", "PATCH", "DELETE"]
@@ -209,7 +209,7 @@ class DoctorAccessPermission(BasePermission):
 
         if role == "manager":
             return (
-                (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"])
+                (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"])
                 and obj.representative is not None
                 and manager_can_access_representative(request.user, obj.representative)
             )
@@ -234,7 +234,7 @@ class PharmacyAccessPermission(BasePermission):
             return True
 
         if role == "manager":
-            return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"]
+            return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"]
 
         if role == "representative":
             return request.method in SAFE_METHODS or request.method in ["POST", "PATCH", "DELETE"]
@@ -249,7 +249,7 @@ class PharmacyAccessPermission(BasePermission):
 
         if role == "manager":
             return (
-                (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH"])
+                (request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"])
                 and obj.representative is not None
                 and manager_can_access_representative(request.user, obj.representative)
             )

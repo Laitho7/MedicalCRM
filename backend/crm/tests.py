@@ -20,6 +20,8 @@ from .models import (
     ManagerGovernorateScope,
     Notification,
     Pharmacy,
+    ProductManager,
+    ProductQuestion,
     Representative,
     RepresentativeLeave,
     VisitReport,
@@ -100,6 +102,122 @@ class CRMAPITestCase(APITestCase):
 
     def authenticate(self, user):
         self.client.force_authenticate(user=user)
+
+
+class SubmittedReportAndManagerCustomerTests(CRMAPITestCase):
+    def test_representative_can_edit_submitted_report_and_resets_manager_reads(self):
+        report = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=date(2026, 10, 1),
+            report="Original submitted text",
+        )
+        product_manager_user = User.objects.create_user(
+            "report-edit-pm", password=self.password
+        )
+        product_manager = ProductManager.objects.create(user=product_manager_user)
+        question = ProductQuestion.objects.create(
+            report=report,
+            asking_representative=self.rep,
+            assigned_product_manager=product_manager,
+            question_text="Keep this question",
+            answer_text="Keep this answer",
+            status=ProductQuestion.STATUS_ANSWERED,
+            answered_at=timezone.now(),
+        )
+        manager_state = VisitReportUserState.objects.create(
+            report=report,
+            user=self.manager_user,
+            is_read=True,
+            is_bookmarked=True,
+        )
+        general_manager_state = VisitReportUserState.objects.create(
+            report=report,
+            user=self.general_user,
+            is_read=True,
+        )
+
+        self.authenticate(self.rep_user)
+        response = self.client.patch(
+            reverse("report-detail", args=[report.pk]),
+            {"visit_date": "2026-10-05", "report": "Edited submitted text"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        report.refresh_from_db()
+        self.assertFalse(report.is_draft)
+        self.assertEqual(report.visit_date, date(2026, 10, 5))
+        self.assertEqual(report.report, "Edited submitted text")
+        manager_state.refresh_from_db()
+        general_manager_state.refresh_from_db()
+        self.assertFalse(manager_state.is_read)
+        self.assertTrue(manager_state.is_bookmarked)
+        self.assertFalse(general_manager_state.is_read)
+        question.refresh_from_db()
+        self.assertEqual(question.answer_text, "Keep this answer")
+        self.assertEqual(question.status, ProductQuestion.STATUS_ANSWERED)
+
+        self.authenticate(self.other_rep_user)
+        denied = self.client.patch(
+            reverse("report-detail", args=[report.pk]),
+            {"report": "Cross-owner edit"},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_manager_can_edit_and_delete_in_scope_customers_only(self):
+        self.authenticate(self.manager_user)
+
+        doctor_update = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.pk]),
+            {"name": "Updated Doctor"},
+            format="json",
+        )
+        self.assertEqual(doctor_update.status_code, status.HTTP_200_OK)
+        self.doctor.refresh_from_db()
+        self.assertEqual(self.doctor.name, "Updated Doctor")
+        self.assertEqual(self.doctor.representative_id, self.rep.pk)
+
+        pharmacy_update = self.client.patch(
+            reverse("pharmacy-detail", args=[self.pharmacy.pk]),
+            {"name": "Updated Pharmacy"},
+            format="json",
+        )
+        self.assertEqual(pharmacy_update.status_code, status.HTTP_200_OK)
+        self.pharmacy.refresh_from_db()
+        self.assertEqual(self.pharmacy.name, "Updated Pharmacy")
+        self.assertEqual(self.pharmacy.representative_id, self.rep.pk)
+
+        outside_doctor_update = self.client.patch(
+            reverse("doctor-detail", args=[self.other_doctor.pk]),
+            {"name": "Must Stay Private"},
+            format="json",
+        )
+        outside_pharmacy_update = self.client.patch(
+            reverse("pharmacy-detail", args=[self.other_pharmacy.pk]),
+            {"name": "Must Stay Private"},
+            format="json",
+        )
+        self.assertEqual(outside_doctor_update.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(outside_pharmacy_update.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.assertEqual(
+            self.client.delete(reverse("doctor-detail", args=[self.doctor.pk])).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+        self.assertEqual(
+            self.client.delete(reverse("pharmacy-detail", args=[self.pharmacy.pk])).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+        self.assertEqual(
+            self.client.delete(reverse("doctor-detail", args=[self.other_doctor.pk])).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            self.client.delete(reverse("pharmacy-detail", args=[self.other_pharmacy.pk])).status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
 
 
 class ManagerGovernorateScopeTests(CRMAPITestCase):

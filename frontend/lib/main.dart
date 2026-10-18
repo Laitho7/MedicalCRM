@@ -2020,7 +2020,8 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(widget.pharmacistName)),
-      body: ListView(
+      body: SafeArea(
+        child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           FutureBuilder<Map<String, dynamic>>(
@@ -2297,6 +2298,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
           ),
         ],
       ),
+      ),
     );
   }
 }
@@ -2474,7 +2476,8 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(widget.doctorName)),
-      body: ListView(
+      body: SafeArea(
+        child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           FutureBuilder<Map<String, dynamic>>(
@@ -2793,6 +2796,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
             label: const Text('Add Gift'),
           ),
         ],
+      ),
       ),
     );
   }
@@ -4166,9 +4170,15 @@ class _AddGiftPageState extends State<AddGiftPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Add Gift')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: ListView(
+      body: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            16 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: ListView(
           children: [
             Text(
               widget.customerName,
@@ -4256,6 +4266,7 @@ class _AddGiftPageState extends State<AddGiftPage> {
               label: Text(isSaving ? 'Saving...' : 'Save Gift'),
             ),
           ],
+          ),
         ),
       ),
     );
@@ -11949,7 +11960,8 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
   String? error;
   bool get doctor => widget.entityType == 'Doctor';
   String get base => doctor ? 'doctors' : 'pharmacies';
-  bool get canDelete => widget.role == 'general_manager';
+  bool get canDelete =>
+      widget.role == 'general_manager' || widget.role == 'manager';
   @override
   void initState() {
     super.initState();
