@@ -81,6 +81,9 @@ class UserSerializer(serializers.ModelSerializer):
         if hasattr(obj, "representative_profile"):
             return "representative"
 
+        if hasattr(obj, "product_manager_profile"):
+            return "product_manager"
+
         if obj.is_superuser:
             return "general_manager"
 
@@ -92,6 +95,9 @@ class UserSerializer(serializers.ModelSerializer):
 
         if hasattr(obj, "representative_profile"):
             return obj.representative_profile.id
+
+        if hasattr(obj, "product_manager_profile"):
+            return obj.product_manager_profile.id
 
         return None
 

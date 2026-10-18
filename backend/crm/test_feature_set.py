@@ -66,6 +66,56 @@ class SharedDoctorAndProductQuestionTests(TestCase):
         response = self.client.patch(f"/api/product-questions/{question.pk}/", {"answer_text": "Answer", "report": self.other_doctor.pk}, format="json")
         self.assertEqual(response.status_code, 400)
 
+    def test_product_manager_login_auth_me_and_operational_access_boundaries(self):
+        pm_user = User.objects.create_user("reham.halloum", password="pm-password")
+        pm = ProductManager.objects.create(user=pm_user, is_active=True)
+        report = VisitReport.objects.create(
+            doctor=self.doctor,
+            representative=self.rep,
+            visit_date=date.today(),
+            report="Submitted report",
+        )
+        question = ProductQuestion.objects.create(
+            report=report,
+            asking_representative=self.rep,
+            assigned_product_manager=pm,
+            question_text="What should we recommend?",
+        )
+
+        login = self.client.post(
+            "/api/auth/login/",
+            {"username": "reham.halloum", "password": "pm-password"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.data["user"]["role"], "product_manager")
+        self.assertEqual(login.data["user"]["profile_id"], pm.pk)
+
+        self.client.force_authenticate(user=pm_user)
+        auth_me = self.client.get("/api/auth/me/")
+        self.assertEqual(auth_me.status_code, 200)
+        self.assertEqual(auth_me.data["user"]["role"], "product_manager")
+
+        for path in (
+            "/api/doctors/",
+            "/api/pharmacies/",
+            "/api/reports/",
+            "/api/gifts/",
+            "/api/events/",
+            "/api/dashboard/",
+        ):
+            self.assertEqual(self.client.get(path).status_code, 403, path)
+
+        inbox = self.client.get("/api/product-questions/")
+        self.assertEqual(inbox.status_code, 200)
+        self.assertEqual([item["id"] for item in inbox.data], [question.pk])
+        answered = self.client.patch(
+            f"/api/product-questions/{question.pk}/",
+            {"answer_text": "Use the approved product guidance."},
+            format="json",
+        )
+        self.assertEqual(answered.status_code, 200)
+
     def test_representative_can_link_owned_standalone_location_without_merging_history(self):
         standalone = Doctor.objects.create(
             name="Standalone Doctor",

@@ -366,6 +366,19 @@ void _authenticatedNavigationReady() {
   if (token != null) notificationTapNavigation.authenticated(token);
 }
 
+Widget? authenticatedHomeForRole({required String role, required String signedInName}) {
+  if (role == 'representative') {
+    return DoctorListPage(representativeName: signedInName);
+  }
+  if (role == 'product_manager') {
+    return ProductManagerHomePage(signedInName: signedInName);
+  }
+  if (role == 'manager' || role == 'general_manager') {
+    return AdminDashboardPage(role: role, signedInName: signedInName);
+  }
+  return null;
+}
+
 dynamic _decodeApiJson(String responseBody) {
   return decodeApiJson(responseBody);
 }
@@ -472,20 +485,11 @@ class _AuthGateState extends State<AuthGate> {
           ? user['full_name'].toString()
           : user['username'].toString();
 
-      Widget nextPage;
-
-      if (role == 'representative') {
-        nextPage = DoctorListPage(representativeName: name);
-      } else if (role == 'product_manager') {
-        nextPage = ProductManagerHomePage(signedInName: name);
-      } else if (role == 'manager' || role == 'general_manager') {
-        nextPage = AdminDashboardPage(role: role, signedInName: name);
-      } else {
+      final nextPage = authenticatedHomeForRole(role: role, signedInName: name);
+      if (nextPage == null) {
         await AuthStorage.deleteToken();
         apiClient.clearToken();
         AppSession.clear();
-
-        nextPage = const LoginPage();
       }
 
       if (role == 'representative' ||
@@ -497,7 +501,7 @@ class _AuthGateState extends State<AuthGate> {
 
       if (!mounted) return;
       setState(() {
-        destination = nextPage;
+        destination = nextPage ?? const LoginPage();
         isLoading = false;
       });
       if (AppSession.user != null) _authenticatedNavigationReady();
@@ -744,6 +748,20 @@ class _LoginPageState extends State<LoginPage> {
           context,
           MaterialPageRoute(
             builder: (_) => DoctorListPage(representativeName: name),
+          ),
+        );
+
+        _authenticatedNavigationReady();
+
+        return;
+      }
+
+      if (role == 'product_manager') {
+        unawaited(pushNotificationService.startAuthenticatedSession());
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ProductManagerHomePage(signedInName: name),
           ),
         );
 

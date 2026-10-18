@@ -445,9 +445,20 @@ class LoginView(APIView):
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
+        if hasattr(user, "product_manager_profile"):
+            if not user.product_manager_profile.is_active:
+                return Response(
+                    {
+                        "success": False,
+                        "message": "This Product Manager account is disabled.",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
         valid_role = (
             hasattr(user, "manager_profile")
             or hasattr(user, "representative_profile")
+            or hasattr(user, "product_manager_profile")
             or user.is_superuser
         )
 
