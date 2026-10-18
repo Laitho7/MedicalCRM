@@ -114,12 +114,27 @@ class DoctorProfileRelationshipListCreateView(generics.ListCreateAPIView):
         serializer.save()
 
 
-class DoctorProfileRelationshipDetailView(generics.RetrieveDestroyAPIView):
+class DoctorProfileRelationshipDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = DoctorProfileRelationshipSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return DoctorProfileRelationship.objects.select_related("profile", "related_profile")
+        qs = DoctorProfileRelationship.objects.select_related("profile", "related_profile")
+        role = get_user_role(self.request.user)
+        if role == "representative":
+            return qs.filter(Q(profile__locations__representative__user=self.request.user) | Q(related_profile__locations__representative__user=self.request.user)).distinct()
+        if role == "manager":
+            scoped_doctors = scope_manager_queryset(Doctor.objects.all(), self.request.user)
+            return qs.filter(Q(profile__locations__in=scoped_doctors) | Q(related_profile__locations__in=scoped_doctors)).distinct()
+        if role == "general_manager":
+            return qs
+        return qs.none()
+
+    def perform_update(self, serializer):
+        if get_user_role(self.request.user) != "general_manager":
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Only the general manager can edit doctor relationships.")
+        serializer.save()
 
     def perform_destroy(self, instance):
         if get_user_role(self.request.user) != "general_manager":

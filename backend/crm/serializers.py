@@ -687,14 +687,26 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
 
 class DoctorProfileRelationshipSerializer(serializers.ModelSerializer):
     related_profile_name = serializers.CharField(source="related_profile.name", read_only=True)
+
     class Meta:
         model = DoctorProfileRelationship
         fields = ["id", "profile", "related_profile", "related_profile_name", "relation_type", "note", "created_at"]
         read_only_fields = ["created_at"]
 
     def validate(self, attrs):
-        if attrs.get("profile") == attrs.get("related_profile"):
+        profile = attrs.get("profile", getattr(self.instance, "profile", None))
+        related_profile = attrs.get("related_profile", getattr(self.instance, "related_profile", None))
+        if profile == related_profile:
             raise serializers.ValidationError("A doctor profile cannot relate to itself.")
+        if profile and related_profile:
+            duplicate = DoctorProfileRelationship.objects.filter(
+                Q(profile=profile, related_profile=related_profile)
+                | Q(profile=related_profile, related_profile=profile)
+            )
+            if self.instance:
+                duplicate = duplicate.exclude(pk=self.instance.pk)
+            if duplicate.exists():
+                raise serializers.ValidationError("These doctor profiles already have a relationship.")
         return attrs
 
 
@@ -709,11 +721,20 @@ class DoctorProfileSerializer(serializers.ModelSerializer):
     def get_relationships(self, obj):
         direct = obj.relationships.select_related("related_profile")
         inverse = obj.inverse_relationships.select_related("profile")
+        inverse_relation_types = {
+            "parent": "child",
+            "child": "parent",
+            "spouse": "spouse",
+            "sibling": "sibling",
+            "colleague_partner": "colleague_partner",
+            "professional_referral": "professional_referral",
+            "other": "other",
+        }
         return [
             {"id": row.id, "profile": obj.id, "related_profile": row.related_profile_id, "related_profile_name": row.related_profile.name, "relation_type": row.relation_type, "note": row.note, "inverse": False}
             for row in direct
         ] + [
-            {"id": row.id, "profile": obj.id, "related_profile": row.profile_id, "related_profile_name": row.profile.name, "relation_type": row.relation_type, "note": row.note, "inverse": True}
+            {"id": row.id, "profile": obj.id, "related_profile": row.profile_id, "related_profile_name": row.profile.name, "relation_type": inverse_relation_types.get(row.relation_type, row.relation_type), "note": row.note, "inverse": True}
             for row in inverse
         ]
 

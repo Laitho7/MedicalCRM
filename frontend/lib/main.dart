@@ -103,6 +103,12 @@ class DoctorProfilePage extends StatefulWidget {
 
 class _DoctorProfilePageState extends State<DoctorProfilePage> {
   late Future<Map<String, dynamic>> _profile;
+  static const _relationTypes = <String, String>{
+    'parent': 'Parent', 'child': 'Child', 'spouse': 'Spouse', 'sibling': 'Sibling',
+    'colleague_partner': 'Colleague/Partner', 'professional_referral': 'Professional Referral', 'other': 'Other',
+  };
+  bool get _canEditRelationships => AppSession.user?['role']?.toString() == 'general_manager';
+  String _inverseRelation(String relation) => relation == 'parent' ? 'child' : relation == 'child' ? 'parent' : relation;
   @override
   void initState() { super.initState(); _profile = _load(); }
   Future<Map<String, dynamic>> _load() async {
@@ -115,39 +121,46 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
     if (response.statusCode == 204 || response.statusCode == 200) setState(() => _profile = _load());
     else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to remove this relationship.')));
   }
-  Future<void> _addRelationship(Map<String, dynamic> profile) async {
+  Future<void> _editRelationship({Map<String, dynamic>? relationship}) async {
     final allResponse = await apiClient.get('/doctor-profiles/?page_size=100');
     if (allResponse.statusCode != 200 || !mounted) return;
     final profiles = _decodeApiList(_decodeApiJson(allResponse.body), allowWrappedResults: true)
         .where((p) => _asInt(p['id']) != widget.profileId).toList();
-    int? relatedId;
-    String relation = 'colleague_partner';
-    final note = TextEditingController();
+    final editing = relationship != null;
+    int? relatedId = editing ? _asInt(relationship['related_profile']) : null;
+    String relation = editing ? relationship['relation_type']?.toString() ?? 'colleague_partner' : 'colleague_partner';
+    final note = TextEditingController(text: editing ? relationship['note']?.toString() ?? '' : '');
     await showDialog<void>(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
-      title: const Text('Add doctor relationship'),
+      title: Text(editing ? 'Edit doctor relationship' : 'Add doctor relationship'),
       content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         DropdownButtonFormField<int>(
           decoration: const InputDecoration(labelText: 'Related doctor', border: OutlineInputBorder()),
           items: profiles.map((p) => DropdownMenuItem<int>(value: _asInt(p['id']), child: Text(p['name']?.toString() ?? '-'))).toList(),
-          onChanged: (v) => setDialogState(() => relatedId = v),
+          initialValue: relatedId,
+          onChanged: editing ? null : (v) => setDialogState(() => relatedId = v),
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
           initialValue: relation,
           decoration: const InputDecoration(labelText: 'Relationship', border: OutlineInputBorder()),
-          items: const [
-            DropdownMenuItem(value: 'parent', child: Text('Parent')), DropdownMenuItem(value: 'child', child: Text('Child')),
-            DropdownMenuItem(value: 'spouse', child: Text('Spouse')), DropdownMenuItem(value: 'sibling', child: Text('Sibling')),
-            DropdownMenuItem(value: 'colleague_partner', child: Text('Colleague/Partner')), DropdownMenuItem(value: 'professional_referral', child: Text('Professional Referral')), DropdownMenuItem(value: 'other', child: Text('Other')),
-          ], onChanged: (v) => setDialogState(() => relation = v ?? relation),
+          items: _relationTypes.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
+          onChanged: (v) => setDialogState(() => relation = v ?? relation),
         ),
         const SizedBox(height: 12), TextField(controller: note, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', border: OutlineInputBorder())),
       ])),
       actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')), FilledButton(onPressed: relatedId == null ? null : () async {
-        final response = await apiClient.post('/doctor-profile-relationships/', body: {'profile': widget.profileId, 'related_profile': relatedId, 'relation_type': relation, 'note': note.text.trim()});
+        final payload = <String, dynamic>{
+          'relation_type': editing && relationship['inverse'] == true ? _inverseRelation(relation) : relation,
+          'note': note.text.trim(),
+          if (!editing) ...{'profile': widget.profileId, 'related_profile': relatedId},
+        };
+        final response = editing
+            ? await apiClient.patch('/doctor-profile-relationships/${relationship['id']}/', body: payload)
+            : await apiClient.post('/doctor-profile-relationships/', body: payload);
         if (dialogContext.mounted) Navigator.pop(dialogContext);
-        if (response.statusCode == 201) setState(() => _profile = _load());
-      }, child: const Text('Add'))],
+        if (response.statusCode == (editing ? 200 : 201)) setState(() => _profile = _load());
+        else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to save this relationship.')));
+      }, child: Text(editing ? 'Save' : 'Add'))],
     )));
     note.dispose();
   }
@@ -169,8 +182,8 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
           onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
         )).toList()), const SizedBox(height: 12),
         _InfoCard(title: 'Relationships', children: [
-          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id']))))),
-          OutlinedButton.icon(onPressed: () => _addRelationship(p), icon: const Icon(Icons.add), label: const Text('Add relationship')),
+          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: _canEditRelationships ? Wrap(children: [IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(relationship: r)), IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id'])))]) : null)),
+          if (_canEditRelationships) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
         ]),
       ]);
     }),
@@ -12082,6 +12095,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
   String type = 'Doctor', rating = 'A';
   int? areaId, representativeId, nearestPharmacyId;
   int? doctorProfileId;
+  int? originalDoctorProfileId;
   bool? supportive;
   bool social = false, loading = true, saving = false;
   bool sharedLocation = false;
@@ -12120,6 +12134,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     rating = e?['rating']?.toString() ?? 'A';
     areaId = _asInt(e?['area']);
     doctorProfileId = _asInt(e?['doctor_profile']);
+    originalDoctorProfileId = doctorProfileId;
     sharedLocation = doctorProfileId != null;
     representativeId = _asInt(e?['representative']);
     nearestPharmacyId = _asInt(e?['nearest_pharmacy']);
@@ -12159,7 +12174,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
         if (!widget.representativeOnly) apiClient.get('/representatives/'),
         areaReferenceDataCache.load(apiClient),
         if (doctor) apiClient.get('/pharmacies/'),
-        if (doctor && !editing) apiClient.get('/doctor-profiles/'),
+        if (doctor) apiClient.get('/doctor-profiles/'),
       ];
       final responses = await Future.wait(calls);
       if (responses.whereType<http.Response>().any((r) => r.statusCode != 200))
@@ -12186,7 +12201,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 allowWrappedResults: true,
               )
             : [];
-        final profileResponse = doctor && !editing
+        final profileResponse = doctor
             ? responses.last as http.Response
             : null;
         doctorProfiles = profileResponse == null
@@ -12206,6 +12221,20 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
 
   Future<void> _save() async {
     if (!key.currentState!.validate() || saving) return;
+    if (doctor && editing && doctorProfileId != null && doctorProfileId != originalDoctorProfileId) {
+      final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('Link doctor location to shared profile?'),
+              content: const Text('This links the current doctor location to the selected shared profile. Existing representative, reports, gifts, events, nearest pharmacies, clinic hours, notes, and other location data will be preserved.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+                FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Link profile')),
+              ],
+            ),
+          ) ?? false;
+      if (!confirmed) return;
+    }
     setState(() {
       saving = true;
       saveError = null;
@@ -12220,8 +12249,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       'address': address.text.trim(),
       if (doctor) 'clinic_hours': clinicHours.text.trim(),
       if (doctor) 'location_notes': locationNotes.text.trim(),
-      if (doctor && sharedLocation && doctorProfileId != null)
-        'doctor_profile': doctorProfileId,
+      if (doctor) 'doctor_profile': sharedLocation ? doctorProfileId : null,
       if (!widget.representativeOnly) 'representative': representativeId,
       'is_supportive': supportive,
       'interested_in_social_media': social,
@@ -12330,21 +12358,21 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 field(phone, 'Phone', maxLength: kCustomerPhoneMaxLength),
                 const SizedBox(height: 16),
                 if (doctor) ...[
-                  if (!editing)
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(value: false, label: Text('Independent doctor')),
-                        ButtonSegment(value: true, label: Text('Works at another location')),
-                      ],
-                      selected: {sharedLocation},
-                      onSelectionChanged: (v) => setState(() {
-                        sharedLocation = v.first;
-                        if (!sharedLocation) doctorProfileId = null;
-                      }),
-                    ),
-                  if (!editing && sharedLocation) ...[
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Independent doctor')),
+                      ButtonSegment(value: true, label: Text('Works at another location')),
+                    ],
+                    selected: {sharedLocation},
+                    onSelectionChanged: (v) => setState(() {
+                      sharedLocation = v.first;
+                      if (!sharedLocation) doctorProfileId = null;
+                    }),
+                  ),
+                  if (sharedLocation) ...[
                     const SizedBox(height: 12),
                     Autocomplete<Map<String, dynamic>>(
+                      initialValue: TextEditingValue(text: widget.entity?['doctor_profile_name']?.toString() ?? ''),
                       displayStringForOption: (p) => p['name']?.toString() ?? '',
                       optionsBuilder: (value) {
                         final q = value.text.trim().toLowerCase();

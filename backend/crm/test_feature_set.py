@@ -8,6 +8,7 @@ from .models import (
     Area,
     Doctor,
     DoctorProfile,
+    DoctorProfileRelationship,
     Manager,
     ProductManager,
     ProductQuestion,
@@ -64,3 +65,90 @@ class SharedDoctorAndProductQuestionTests(TestCase):
         self.authenticate(pm_user)
         response = self.client.patch(f"/api/product-questions/{question.pk}/", {"answer_text": "Answer", "report": self.other_doctor.pk}, format="json")
         self.assertEqual(response.status_code, 400)
+
+    def test_representative_can_link_owned_standalone_location_without_merging_history(self):
+        standalone = Doctor.objects.create(
+            name="Standalone Doctor",
+            representative=self.rep,
+            clinic_hours="Sunday 09:00-13:00",
+            location_notes="Second floor",
+        )
+        report = VisitReport.objects.create(
+            doctor=standalone,
+            representative=self.rep,
+            visit_date=date.today(),
+            report="Existing location report",
+        )
+
+        self.authenticate(self.user)
+        response = self.client.patch(
+            f"/api/doctors/{standalone.pk}/",
+            {"doctor_profile": self.profile.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        standalone.refresh_from_db()
+        self.assertEqual(standalone.doctor_profile_id, self.profile.pk)
+        self.assertEqual(standalone.representative_id, self.rep.pk)
+        self.assertEqual(standalone.clinic_hours, "Sunday 09:00-13:00")
+        self.assertEqual(standalone.location_notes, "Second floor")
+        self.assertTrue(VisitReport.objects.filter(pk=report.pk, doctor=standalone).exists())
+
+    def test_representative_cannot_link_another_representatives_location(self):
+        standalone = Doctor.objects.create(name="Other Doctor", representative=self.other_rep)
+        self.authenticate(self.user)
+
+        response = self.client.patch(
+            f"/api/doctors/{standalone.pk}/",
+            {"doctor_profile": self.profile.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_relationship_update_inverse_display_and_duplicate_scope(self):
+        other_profile = DoctorProfile.objects.create(name="Related Doctor")
+        relationship = DoctorProfileRelationship.objects.create(
+            profile=self.profile,
+            related_profile=other_profile,
+            relation_type="parent",
+            note="Original note",
+        )
+
+        self.authenticate(self.user)
+        inverse_response = self.client.get(f"/api/doctor-profiles/{other_profile.pk}/")
+        self.assertEqual(inverse_response.status_code, 200)
+        inverse = inverse_response.data["relationships"][0]
+        self.assertTrue(inverse["inverse"])
+        self.assertEqual(inverse["relation_type"], "child")
+
+        denied = self.client.patch(
+            f"/api/doctor-profile-relationships/{relationship.pk}/",
+            {"relation_type": "spouse", "note": "Denied"},
+            format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        gm = User.objects.create_superuser("relationship-gm", password="pw", email="gm@example.com")
+        self.authenticate(gm)
+        updated = self.client.patch(
+            f"/api/doctor-profile-relationships/{relationship.pk}/",
+            {"relation_type": "spouse", "note": "Updated note"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        relationship.refresh_from_db()
+        self.assertEqual(relationship.relation_type, "spouse")
+        self.assertEqual(relationship.note, "Updated note")
+
+        duplicate = self.client.post(
+            "/api/doctor-profile-relationships/",
+            {
+                "profile": other_profile.pk,
+                "related_profile": self.profile.pk,
+                "relation_type": "sibling",
+            },
+            format="json",
+        )
+        self.assertEqual(duplicate.status_code, 400)
