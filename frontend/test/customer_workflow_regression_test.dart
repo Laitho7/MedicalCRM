@@ -63,7 +63,8 @@ void main() {
     };
     apiClient = ApiClient(
       client: MockClient((request) async {
-        if (request.method == 'GET' && request.url.path.endsWith('/reports/41/')) {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/reports/41/')) {
           return _json(200, report);
         }
         if (request.method == 'GET' &&
@@ -160,5 +161,55 @@ void main() {
     await tester.tap(find.text('Delete').last);
     await tester.pumpAndSettle();
     expect(deleted, isTrue);
+  });
+
+  testWidgets('doctor detail shows stored clinic hours and hides blank hours', (
+    tester,
+  ) async {
+    final originalClient = apiClient;
+    var clinicHours = 'Sunday 09:00-13:00';
+    apiClient = ApiClient(
+      client: MockClient((request) async {
+        return _json(200, {
+          'id': 12,
+          'name': 'Scoped Doctor',
+          'specialty': 'Dermatology',
+          'area_name': 'North',
+          'representative_name': 'Rep One',
+          'clinic_hours': clinicHours,
+          'is_supportive': true,
+        });
+      }),
+    );
+    addTearDown(() {
+      apiClient.close();
+      apiClient = originalClient;
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AdminEntityDetailsPage(
+          entityType: 'Doctor',
+          entityId: 12,
+          role: 'representative',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Clinic hours'), findsOneWidget);
+    expect(find.text(clinicHours), findsOneWidget);
+
+    clinicHours = '   ';
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: AdminEntityDetailsPage(
+          entityType: 'Doctor',
+          entityId: 12,
+          role: 'representative',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Clinic hours'), findsNothing);
   });
 }

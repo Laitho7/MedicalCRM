@@ -176,10 +176,18 @@ class _DoctorProfilePageState extends State<DoctorProfilePage> {
           _InfoRow(label: 'Name', value: _entityValue(p['name'])), _InfoRow(label: 'Specialty', value: _entityValue(p['specialty'])),
           _InfoRow(label: 'Phone', value: _entityValue(p['phone'])), _InfoRow(label: 'General notes', value: _entityValue(p['notes'])),
         ]), const SizedBox(height: 12),
-        _InfoCard(title: 'Locations', children: locations.isEmpty ? [const Text('No locations are visible in your scope.')] : locations.map((location) => ListTile(
-          contentPadding: EdgeInsets.zero, title: Text(_entityValue(location['name'])), subtitle: Text('${_entityValue(location['representative_name'])} • ${_entityValue(location['area_name'])}\nClinic hours: ${_entityValue(location['clinic_hours'])}'),
-          onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
-        )).toList()), const SizedBox(height: 12),
+        _InfoCard(title: 'Locations', children: locations.isEmpty ? [const Text('No locations are visible in your scope.')] : locations.map((location) {
+          final clinicHours = _optionalStoredText(location['clinic_hours']);
+          return ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(_entityValue(location['name'])),
+            subtitle: Text([
+              '${_entityValue(location['representative_name'])} • ${_entityValue(location['area_name'])}',
+              if (clinicHours != null) 'Clinic hours: $clinicHours',
+            ].join('\n')),
+            onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
+          );
+        }).toList()), const SizedBox(height: 12),
         _InfoCard(title: 'Relationships', children: [
           ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: _canEditRelationships ? Wrap(children: [IconButton(key: const Key('profile-relationship-edit'), icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(relationship: r)), IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id'])))]) : null)),
           if (_canEditRelationships) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
@@ -11943,6 +11951,7 @@ class AdminEntityCard extends StatelessWidget {
     final detail = doctor ? entity['specialty'] : entity['pharmacist_name'];
     final rep = entity['representative_name']?.toString().trim() ?? '';
     final area = entity['area_name']?.toString().trim() ?? '';
+    final clinicHours = _optionalStoredText(doctor ? entity['clinic_hours'] : null);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
@@ -11965,6 +11974,7 @@ class AdminEntityCard extends StatelessWidget {
             if (detail?.toString().trim().isNotEmpty == true) detail.toString(),
             area.isEmpty ? 'Not provided' : area,
             rep.isEmpty ? 'Unassigned' : rep,
+            if (clinicHours != null) 'Clinic hours: $clinicHours',
             'Rating: ${_entityValue(entity['rating'])}',
             _supportStatusLabel(entity['is_supportive']),
           ].join(' • '),
@@ -12136,6 +12146,9 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
       MapEntry('Phone', _entityValue(e['phone'])),
       MapEntry('Rating', _entityValue(e['rating'])),
       MapEntry('Area', _entityValue(e['area_name'])),
+      if (doctor)
+        if (_optionalStoredText(e['clinic_hours']) != null)
+          MapEntry('Clinic hours', e['clinic_hours'].toString()),
       MapEntry('Address', _entityValue(e['address'])),
       MapEntry(
         'Representative',
@@ -12820,6 +12833,11 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
 String _entityValue(dynamic value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? 'Not provided' : text;
+}
+
+String? _optionalStoredText(dynamic value) {
+  final text = value?.toString();
+  return text == null || text.trim().isEmpty ? null : text;
 }
 
 const _supportStatusItems = [
