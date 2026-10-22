@@ -124,7 +124,7 @@ def _pending_migrations() -> tuple[set[tuple[str, str]], list[tuple[str, str]]]:
         raise CommandError("crm.0018 is not present in the migration graph.")
     if target_node in applied:
         raise CommandError("crm.0018 is already applied; refusing to run again.")
-    plan = executor.migration_plan([loader.graph.nodes[target_node]])
+    plan = executor.migration_plan([target_node])
     plan_nodes = [(migration.app_label, migration.name) for migration, backwards in plan if not backwards]
     return pending_crm, plan_nodes
 
