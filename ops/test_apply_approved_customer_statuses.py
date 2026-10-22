@@ -20,6 +20,15 @@ from crm.management.commands.apply_approved_customer_statuses import (  # noqa: 
 
 
 class ApprovedCustomerStatusWorkflowTests(unittest.TestCase):
+    def test_wrapper_uses_manifest_and_validates_before_prompts(self):
+        script = (ROOT / "ops" / "apply_approved_customer_statuses.ps1").read_text(encoding="utf-8")
+        self.assertIn("$BackupManifest", script)
+        self.assertNotIn("$BackupSha256", script)
+        self.assertIn("ConvertFrom-Json", script)
+        self.assertIn("$manifestSize -ne $archiveItem.Length", script)
+        self.assertIn("$actualHash -cne $manifestHash.ToLowerInvariant()", script)
+        self.assertLess(script.index("ConvertFrom-Json"), script.index("Read-Host 'DATABASE_URL (hidden)'"))
+
     def test_allowlist_is_exactly_the_seven_approved_doctors(self):
         self.assertEqual(set(APPROVED_UPDATES), {64, 69, 141, 145, 158, 168, 185})
         self.assertEqual(len(APPROVED_UPDATES), EXPECTED_COUNT)
