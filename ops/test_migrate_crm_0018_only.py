@@ -21,6 +21,15 @@ from crm.management.commands.migrate_crm_0018_only import (  # noqa: E402
 
 
 class CRM0018MigrationWorkflowTests(unittest.TestCase):
+    def test_wrapper_uses_manifest_and_validates_before_prompts(self):
+        script = (ROOT / "ops" / "migrate_crm_0018_only.ps1").read_text(encoding="utf-8")
+        self.assertIn("$BackupManifest", script)
+        self.assertNotIn("$BackupSha256", script)
+        self.assertIn("ConvertFrom-Json", script)
+        self.assertIn("$manifestSize -ne $archiveItem.Length", script)
+        self.assertIn("$actualHash -cne $manifestHash.ToLowerInvariant()", script)
+        self.assertLess(script.index("ConvertFrom-Json"), script.index("Read-Host 'DATABASE_URL (hidden)'"))
+
     def test_target_is_exactly_crm_0018(self):
         self.assertEqual(TARGET_APP, "crm")
         self.assertEqual(TARGET_MIGRATION, "0018_doctor_operational_status_and_more")
