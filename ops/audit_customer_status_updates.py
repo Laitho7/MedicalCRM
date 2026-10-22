@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import unicodedata
 from copy import copy
 from difflib import SequenceMatcher
@@ -336,6 +337,18 @@ def main() -> int:
     parser.add_argument("--updates", type=Path, nargs=7, required=True, help="Exactly seven update workbooks.")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
+    try:
+        from ops.verify_customer_status_inputs import verify_input_directory
+    except ModuleNotFoundError:
+        from verify_customer_status_inputs import verify_input_directory
+
+    input_dirs = {path.resolve().parent for path in args.updates}
+    if len(input_dirs) != 1:
+        parser.error("all seven update workbooks must come from one input directory")
+    verified, _ = verify_input_directory(next(iter(input_dirs)))
+    if not verified:
+        print("Audit blocked: verify the seven local input workbooks first.", file=sys.stderr)
+        return 2
     result = audit(args.baseline.resolve(), [path.resolve() for path in args.updates], args.output_dir.resolve())
     print(f"Created read-only status audit: {result['workbook_path']}")
     print(f"JSON: {result['json_path']}")
