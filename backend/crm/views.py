@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.db.models import Count, Q, Prefetch
+from django.db.models import Count, Exists, OuterRef, Q, Prefetch
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, generics, status
@@ -1165,26 +1165,23 @@ class VisitReportMetadataView(APIView):
             )
 
         counts = {name: 0 for name in visible_governorates}
-        read_report_ids = set(
-            VisitReportUserState.objects.filter(
-                user=request.user,
-                report__in=queryset,
-                is_read=True,
-            ).values_list("report_id", flat=True)
+        read_state = VisitReportUserState.objects.filter(
+            report_id=OuterRef("pk"), user=request.user, is_read=True
+        )
+        unread_queryset = queryset.annotate(_viewer_has_read=Exists(read_state)).filter(
+            _viewer_has_read=False
         )
         # The metadata response only needs governorate values. Avoid building
         # every report model (and its nested customer graph) just to count
         # unread reports; authorization and filtering remain on `queryset`.
         for report_id, representative_governorate, doctor_governorate, pharmacy_governorate in (
-            queryset.values_list(
+            unread_queryset.values_list(
                 "id",
                 "representative__governorate",
                 "doctor__representative__governorate",
                 "pharmacy__representative__governorate",
             )
         ):
-            if report_id in read_report_ids:
-                continue
             governorate = (
                 representative_governorate
                 or doctor_governorate
@@ -1193,10 +1190,7 @@ class VisitReportMetadataView(APIView):
             if governorate in counts:
                 counts[governorate] += 1
         return Response({
-            "unread_count": queryset.exclude(
-                user_states__user=request.user,
-                user_states__is_read=True,
-            ).count(),
+            "unread_count": unread_queryset.count(),
             "bookmarked_count": states.filter(is_bookmarked=True, report__in=queryset).count(),
             "governorates": [
                 {"name": name, "unread_count": count}
@@ -1264,7 +1258,14 @@ class VisitReportBulkReadView(APIView):
                 ],
                 ignore_conflicts=True,
             )
-        return Response({"updated_count": len(unread_ids), "updated_ids": unread_ids})
+        states = VisitReportUserState.objects.filter(
+            user=request.user, report_id__in=unread_ids
+        ).values("report_id", "is_read", "is_bookmarked")
+        return Response({
+            "updated_count": len(unread_ids),
+            "updated_ids": unread_ids,
+            "states": list(states),
+        })
 
 class DraftReportListView(generics.ListAPIView):
     serializer_class = VisitReportSerializer

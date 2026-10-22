@@ -8482,6 +8482,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       final metadata = reference['metadata'] as Map<String, dynamic>;
       final loadedGovernorates = _decodeApiList(metadata['governorates']);
       if (!mounted) return;
+      final stateChangedWhileLoading =
+          _reportStateStore.captureVersion() != requestStateVersion;
       setState(() {
         reports = _reportStateStore.mergePage(
           loadedReports,
@@ -8490,10 +8492,12 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         );
         hasMoreReports = page.hasMore;
         if (page.hasMore) reportsPage += 1;
-        representatives = loadedRepresentatives;
-        governorates = loadedGovernorates;
-        unreadCount = _asInt(metadata['unread_count']) ?? 0;
-        bookmarkedCount = _asInt(metadata['bookmarked_count']) ?? 0;
+        if (!stateChangedWhileLoading) {
+          representatives = loadedRepresentatives;
+          governorates = loadedGovernorates;
+          unreadCount = _asInt(metadata['unread_count']) ?? 0;
+          bookmarkedCount = _asInt(metadata['bookmarked_count']) ?? 0;
+        }
         if (selectedRepresentativeId != null &&
             !representatives.any(
               (row) => _asInt(row['id']) == selectedRepresentativeId,
@@ -8583,54 +8587,57 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       },
     );
     if (response.statusCode != 200) throw Exception();
+    final returnedState = _asApiMap(_decodeApiJson(response.body));
+    final confirmedRead = returnedState['is_read'] is bool
+        ? returnedState['is_read'] as bool
+        : isRead;
+    final confirmedBookmarked = returnedState['is_bookmarked'] is bool
+        ? returnedState['is_bookmarked'] as bool
+        : isBookmarked;
     if (isRead != null || isBookmarked != null) {
       _reportStateStore.confirmLocalState(
         id,
-        isRead: isRead,
-        isBookmarked: isBookmarked,
+        isRead: confirmedRead,
+        isBookmarked: confirmedBookmarked,
       );
       for (final row in reports) {
         if (_asInt(row['id']) == id) {
-          if (isRead != null) row['is_read'] = isRead;
-          if (isBookmarked != null) row['is_bookmarked'] = isBookmarked;
+          if (confirmedRead != null) row['is_read'] = confirmedRead;
+          if (confirmedBookmarked != null) row['is_bookmarked'] = confirmedBookmarked;
         }
       }
-      if (isRead != null) report['is_read'] = isRead;
-      if (isBookmarked != null) report['is_bookmarked'] = isBookmarked;
+      if (confirmedRead != null) report['is_read'] = confirmedRead;
+      if (confirmedBookmarked != null) report['is_bookmarked'] = confirmedBookmarked;
+      _referenceDataLoad = null;
     }
     if (mounted) {
       setState(() {
-        if (isRead != null && wasRead != isRead) {
-          if (isRead) {
-            _adjustUnreadCounts(report);
-          } else {
-            unreadCount += 1;
-          }
+        if (confirmedRead != null && wasRead != confirmedRead) {
+          _changeUnreadCounts(report, confirmedRead ? -1 : 1);
         }
-        if (isBookmarked != null && wasBookmarked != isBookmarked) {
-          bookmarkedCount += isBookmarked ? 1 : -1;
+        if (confirmedBookmarked != null && wasBookmarked != confirmedBookmarked) {
+          bookmarkedCount += confirmedBookmarked ? 1 : -1;
         }
       });
     }
   }
 
-  void _adjustUnreadCounts(Map<String, dynamic> report) {
-    unreadCount = unreadCount > 0 ? unreadCount - 1 : 0;
+  void _changeUnreadCounts(Map<String, dynamic> report, int delta) {
+    unreadCount = (unreadCount + delta).clamp(0, 1 << 30) as int;
     final governorate = report['governorate']?.toString();
     for (final row in governorates) {
       if (row['name']?.toString() == governorate) {
         final count = _asInt(row['unread_count']) ?? 0;
-        row['unread_count'] = count > 0 ? count - 1 : 0;
+        row['unread_count'] = (count + delta).clamp(0, 1 << 30);
       }
     }
     final representativeId = _asInt(report['representative']);
     for (final row in representatives) {
       if (_asInt(row['id']) == representativeId) {
         final count = _asInt(row['unread_report_count']) ?? 0;
-        row['unread_report_count'] = count > 0 ? count - 1 : 0;
+        row['unread_report_count'] = (count + delta).clamp(0, 1 << 30);
       }
     }
-    report['is_read'] = true;
   }
 
   Future<void> _markReportsAsRead(List<Map<String, dynamic>> candidates) async {
@@ -8648,8 +8655,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       },
     );
     if (response.statusCode != 200) throw Exception();
+    final responseData = _asApiMap(_decodeApiJson(response.body));
     final updatedIds =
-        (_asApiMap(_decodeApiJson(response.body))['updated_ids'] as List?)
+        (responseData['updated_ids'] as List?)
             ?.whereType<int>()
             .toSet() ??
         <int>{};
@@ -8659,7 +8667,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         final id = _asInt(report['id']);
         if (id != null && updatedIds.contains(id)) {
           _reportStateStore.confirmLocalState(id, isRead: true);
-          _adjustUnreadCounts(report);
+          report['is_read'] = true;
+          _changeUnreadCounts(report, -1);
         }
       }
       selectedReportIds.removeAll(updatedIds);
@@ -12137,6 +12146,10 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
 
   Widget _details() {
     final e = entity!;
+    final relatedPharmacies = ((e['related_pharmacies'] as List?) ?? const [])
+        .map((raw) => _asApiMap(raw))
+        .where((pharmacy) => pharmacy['id'] != null)
+        .toList();
     final rows = <MapEntry<String, String>>[
       MapEntry('Name', _entityValue(e['name'])),
       if (doctor)
@@ -12156,8 +12169,6 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
             ? 'Unassigned'
             : _entityValue(e['representative_name']),
       ),
-      if (doctor)
-         MapEntry('Nearest Pharmacies', _entityValue(e['nearest_pharmacy_name'])),
       MapEntry('Supportive', _supportStatusLabel(e['is_supportive'])),
       MapEntry(
         'Social Media Interest',
@@ -12182,9 +12193,31 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
                 ],
               ],
             ),
+         ),
+       ),
+        if (doctor && relatedPharmacies.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Nearest Pharmacies',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  for (var i = 0; i < relatedPharmacies.length; i++) ...[
+                    Text(_entityValue(relatedPharmacies[i]['name'])),
+                    if (i < relatedPharmacies.length - 1) const Divider(),
+                  ],
+                ],
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+       ],
     );
   }
 }

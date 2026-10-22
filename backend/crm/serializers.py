@@ -24,6 +24,7 @@ from .models import (
     Representative,
     RepresentativeLeave,
     VisitReport,
+    VisitReportUserState,
 )
 from .services import next_recurrence_date
 from .permissions import area_in_user_scope, allowed_governorates, manager_can_access_representative
@@ -392,10 +393,9 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         return VisitReport.objects.filter(
             representative=obj,
             is_draft=False,
-        ).exclude(
-            user_states__user=user,
-            user_states__is_read=True,
-        ).count()
+        ).filter(
+            ~Q(user_states__user=user, user_states__is_read=True)
+        ).distinct().count()
 
     def validate_area_name(self, value):
         return value.strip()
@@ -616,7 +616,7 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
             return []
         return [
             {"id": pharmacy.id, "name": pharmacy.name, "area_name": pharmacy.area.name if pharmacy.area else None, "rating": pharmacy.rating}
-            for pharmacy in obj.related_pharmacies.all()
+            for pharmacy in obj.related_pharmacies.all().order_by("name", "id")
         ]
 
     def validate_representative(self, representative):

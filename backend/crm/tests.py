@@ -590,6 +590,76 @@ class ReportManagementTests(CRMAPITestCase):
             ],
         )
 
+    def test_tartus_one_representative_counts_and_bulk_state_are_viewer_private(self):
+        tartus_user = User.objects.create_user("tartus-rep", password=self.password)
+        tartus_rep = Representative.objects.create(
+            user=tartus_user,
+            manager=self.manager,
+            governorate="Tartus",
+        )
+        reports = [
+            VisitReport.objects.create(
+                doctor=self.doctor,
+                representative=tartus_rep,
+                visit_date=date(2026, 10, 19),
+                report=f"Tartus report {index}",
+            )
+            for index in range(7)
+        ]
+        VisitReportUserState.objects.create(
+            report=reports[0], user=self.general_user, is_read=True
+        )
+        VisitReportUserState.objects.create(
+            report=reports[1], user=self.manager_user, is_read=True
+        )
+
+        self.authenticate(self.manager_user)
+        metadata = self.client.get(reverse("report-metadata"))
+        tartus = next(row for row in metadata.data["governorates"] if row["name"] == "Tartus")
+        self.assertEqual(tartus["unread_count"], 6)
+        representatives = self.client.get(reverse("representative-list-create"))
+        tartus_row = next(row for row in representatives.data if row["id"] == tartus_rep.id)
+        self.assertEqual(tartus_row["unread_report_count"], 6)
+
+        first_page = self.client.get(
+            reverse("report-list-create"),
+            {"view": "all", "governorate": "Tartus", "representative": tartus_rep.id, "page": 1, "page_size": 3},
+        )
+        second_page = self.client.get(
+            reverse("report-list-create"),
+            {"view": "all", "governorate": "Tartus", "representative": tartus_rep.id, "page": 2, "page_size": 3},
+        )
+        page_ids = [row["id"] for row in first_page.data["results"] + second_page.data["results"]]
+        self.assertEqual(first_page.data["count"], 7)
+        self.assertEqual(len(set(page_ids)), 6)
+
+        marked = self.client.post(
+            reverse("report-bulk-read"), {"report_ids": [report.id for report in reports]}, format="json"
+        )
+        self.assertEqual(marked.data["updated_count"], 6)
+        self.assertEqual(
+            {state["report_id"] for state in marked.data["states"]},
+            {reports[0].id, *[report.id for report in reports[2:]]},
+        )
+        self.assertTrue(
+            VisitReportUserState.objects.get(report=reports[0], user=self.general_user).is_read
+        )
+        self.assertEqual(
+            next(row for row in self.client.get(reverse("report-metadata")).data["governorates"] if row["name"] == "Tartus")["unread_count"],
+            0,
+        )
+
+        unread = self.client.patch(
+            reverse("report-state", args=[reports[2].id]), {"is_read": False}, format="json"
+        )
+        self.assertEqual(unread.data, {"is_read": False, "is_bookmarked": False})
+        detail = self.client.get(reverse("report-detail", args=[reports[2].id]))
+        self.assertFalse(detail.data["is_read"])
+        self.assertEqual(
+            next(row for row in self.client.get(reverse("report-metadata")).data["governorates"] if row["name"] == "Tartus")["unread_count"],
+            1,
+        )
+
     def test_manager_can_delete_team_report_and_cascade_private_state(self):
         state = VisitReportUserState.objects.create(
             report=self.recent_report,

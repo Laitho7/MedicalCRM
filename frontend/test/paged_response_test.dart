@@ -82,4 +82,17 @@ void main() {
     ], reset: true, requestVersion: store.captureVersion());
     expect(store.rows.single['is_read'], isTrue);
   });
+
+  test('read to unread survives a stale paginated response', () {
+    final store = ReportStateMergeStore();
+    store.mergePage([
+      {'id': 12, 'is_read': true, 'is_bookmarked': false},
+    ], reset: true, requestVersion: 0);
+    final requestVersion = store.captureVersion();
+    store.confirmLocalState(12, isRead: false);
+    store.mergePage([
+      {'id': 12, 'is_read': true, 'is_bookmarked': false},
+    ], reset: true, requestVersion: requestVersion);
+    expect(store.rows.single['is_read'], isFalse);
+  });
 }
