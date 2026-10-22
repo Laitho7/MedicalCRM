@@ -27,6 +27,11 @@ ops/repair_manager_assignments.py
 
 # Environment variables / secrets
 .env
+
+# Local customer reconciliation export and production-safe wrapper
+reconciliation/
+ops/export_customer_reconciliation.ps1
+ops/audit_customer_status.ps1
 .env.*
 !.env.example
 

@@ -14,6 +14,20 @@ RATING_CHOICES = [
     ("C", "C"),
 ]
 
+OPERATIONAL_STATUS_ACTIVE = "ACTIVE"
+OPERATIONAL_STATUS_CLOSED = "CLOSED"
+OPERATIONAL_STATUS_INACTIVE_TRAVELLED = "INACTIVE_TRAVELLED"
+OPERATIONAL_STATUS_AWAITING_NEW_LOCATION = "AWAITING_NEW_LOCATION"
+OPERATIONAL_STATUS_DECEASED = "DECEASED"
+
+OPERATIONAL_STATUS_CHOICES = [
+    (OPERATIONAL_STATUS_ACTIVE, "Active"),
+    (OPERATIONAL_STATUS_CLOSED, "Closed"),
+    (OPERATIONAL_STATUS_INACTIVE_TRAVELLED, "Inactive – travelled"),
+    (OPERATIONAL_STATUS_AWAITING_NEW_LOCATION, "Awaiting new location"),
+    (OPERATIONAL_STATUS_DECEASED, "Deceased"),
+]
+
 CUSTOMER_PHONE_MAX_LENGTH = 50
 
 GOVERNORATE_CHOICES = [
@@ -216,6 +230,13 @@ class Doctor(models.Model):
         default="B",
     )
 
+    operational_status = models.CharField(
+        max_length=32,
+        choices=OPERATIONAL_STATUS_CHOICES,
+        default=OPERATIONAL_STATUS_ACTIVE,
+    )
+    operational_status_note = models.TextField(blank=True, null=True)
+
     area = models.ForeignKey(
         Area,
         on_delete=models.SET_NULL,
@@ -283,6 +304,13 @@ class Pharmacy(models.Model):
         choices=RATING_CHOICES,
         default="B",
     )
+
+    operational_status = models.CharField(
+        max_length=32,
+        choices=OPERATIONAL_STATUS_CHOICES,
+        default=OPERATIONAL_STATUS_ACTIVE,
+    )
+    operational_status_note = models.TextField(blank=True, null=True)
 
     area = models.ForeignKey(
         Area,

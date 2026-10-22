@@ -776,6 +776,39 @@ class AuthenticationTests(CRMAPITestCase):
 
 
 class RolePermissionTests(CRMAPITestCase):
+    def test_operational_status_defaults_is_visible_filterable_and_scoped(self):
+        self.assertEqual(self.doctor.operational_status, "ACTIVE")
+        self.assertEqual(self.pharmacy.operational_status, "ACTIVE")
+
+        self.authenticate(self.rep_user)
+        doctor_update = self.client.patch(
+            reverse("doctor-detail", args=[self.doctor.id]),
+            {"operational_status": "CLOSED", "operational_status_note": "مغلق مؤقتا", "rating": "B"},
+            format="json",
+        )
+        pharmacy_update = self.client.patch(
+            reverse("pharmacy-detail", args=[self.pharmacy.id]),
+            {"operational_status": "INACTIVE_TRAVELLED", "operational_status_note": "سافر"},
+            format="json",
+        )
+        self.assertEqual(doctor_update.status_code, status.HTTP_200_OK)
+        self.assertEqual(pharmacy_update.status_code, status.HTTP_200_OK)
+        self.assertEqual(doctor_update.data["operational_status"], "CLOSED")
+        self.assertEqual(pharmacy_update.data["operational_status"], "INACTIVE_TRAVELLED")
+        self.assertEqual(doctor_update.data["rating"], "B")
+
+        detail = self.client.get(reverse("doctor-detail", args=[self.doctor.id]))
+        self.assertEqual(detail.data["operational_status_note"], "مغلق مؤقتا")
+        filtered = self.client.get(reverse("doctor-list-create"), {"operational_status": "CLOSED"})
+        self.assertEqual([row["id"] for row in filtered.data], [self.doctor.id])
+
+        forbidden = self.client.patch(
+            reverse("doctor-detail", args=[self.other_doctor.id]),
+            {"operational_status": "DECEASED"},
+            format="json",
+        )
+        self.assertEqual(forbidden.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_general_manager_can_manage_managers_representatives_and_areas(self):
         self.authenticate(self.general_user)
         manager_response = self.client.post(

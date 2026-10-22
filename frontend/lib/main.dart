@@ -419,6 +419,29 @@ int? _asInt(dynamic value) {
   return apiInt(value);
 }
 
+const operationalStatusValues = <String>[
+  'ACTIVE',
+  'CLOSED',
+  'INACTIVE_TRAVELLED',
+  'AWAITING_NEW_LOCATION',
+  'DECEASED',
+];
+
+String operationalStatusLabel(dynamic value) {
+  switch (value) {
+    case 'CLOSED':
+      return 'Closed';
+    case 'INACTIVE_TRAVELLED':
+      return 'Inactive – travelled';
+    case 'AWAITING_NEW_LOCATION':
+      return 'Awaiting new location';
+    case 'DECEASED':
+      return 'Deceased';
+    default:
+      return 'Active';
+  }
+}
+
 int parseReportsLast7DaysCount(Map<String, dynamic> data) {
   final value = data['reports_last_7_days_count'];
   if (value is num) return value.toInt();
@@ -1647,8 +1670,13 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
     final filteredList = currentList
         .where(
-          (item) =>
-              (item['name']?.toString() ?? '').toLowerCase().contains(query),
+          (item) => [
+            item['name'],
+            item['area_name'],
+            item['representative_name'],
+            item['operational_status'],
+            item['operational_status_note'],
+          ].map((v) => (v ?? '').toString().toLowerCase()).join(' ').contains(query),
         )
         .toList();
 
@@ -1950,6 +1978,9 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
                     return ListTile(
                       title: Text(name),
+                      subtitle: Text(
+                        '${operationalStatusLabel(item['operational_status'])} · ${item['area_name'] ?? ''}',
+                      ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () async {
                         await Navigator.push(
@@ -2095,6 +2126,15 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     label: 'Rating',
                     value: _displayValue(pharmacy['rating']),
                   ),
+                  _InfoRow(
+                    label: 'Operational status',
+                    value: operationalStatusLabel(pharmacy['operational_status']),
+                  ),
+                  if (_optionalStoredText(pharmacy['operational_status_note']) != null)
+                    _InfoRow(
+                      label: 'Status note',
+                      value: pharmacy['operational_status_note'].toString(),
+                    ),
                   _InfoRow(
                     label: 'Area',
                     value: _displayValue(pharmacy['area_name']),
@@ -2556,6 +2596,15 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     label: 'Rating',
                     value: doctor['rating']?.toString() ?? '-',
                   ),
+                  _InfoRow(
+                    label: 'Operational status',
+                    value: operationalStatusLabel(doctor['operational_status']),
+                  ),
+                  if (_optionalStoredText(doctor['operational_status_note']) != null)
+                    _InfoRow(
+                      label: 'Status note',
+                      value: doctor['operational_status_note'].toString(),
+                    ),
                   _InfoRow(
                     label: 'Area',
                     value: doctor['area_name']?.toString() ?? '-',
@@ -11704,7 +11753,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
   List<Map<String, dynamic>> entities = [], representatives = [];
   bool loading = true;
   String? error;
-  String type = 'All', support = 'All', search = '';
+  String type = 'All', support = 'All', search = '', operationalStatus = 'All';
   int? representativeId;
   bool get canCreate => widget.role == 'general_manager';
   @override
@@ -11773,6 +11822,8 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
       final matchesRep =
           representativeId == null ||
           _asInt(e['representative']) == representativeId;
+      final matchesOperationalStatus =
+          operationalStatus == 'All' || e['operational_status'] == operationalStatus;
       final haystack = [
         e['name'],
         e['area_name'],
@@ -11781,10 +11832,13 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
         e['pharmacist_name'],
         e['phone'],
         e['address'],
+        e['operational_status'],
+        e['operational_status_note'],
       ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
       return matchesType &&
           matchesSupport &&
           matchesRep &&
+          matchesOperationalStatus &&
           haystack.contains(q);
     }).toList();
   }
@@ -11923,6 +11977,24 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
                     ],
                     onChanged: (v) => setState(() => representativeId = v),
                   ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: operationalStatus,
+                    decoration: const InputDecoration(
+                      labelText: 'Operational status',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem(value: 'All', child: Text('All')),
+                      ...operationalStatusValues.map(
+                        (status) => DropdownMenuItem(
+                          value: status,
+                          child: Text(operationalStatusLabel(status)),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => operationalStatus = v ?? 'All'),
+                  ),
                   const SizedBox(height: 20),
                   Text(
                     '${items.length} Results',
@@ -11985,6 +12057,7 @@ class AdminEntityCard extends StatelessWidget {
             rep.isEmpty ? 'Unassigned' : rep,
             if (clinicHours != null) 'Clinic hours: $clinicHours',
             'Rating: ${_entityValue(entity['rating'])}',
+            'Status: ${operationalStatusLabel(entity['operational_status'])}',
             _supportStatusLabel(entity['is_supportive']),
           ].join(' • '),
         ),
@@ -12158,6 +12231,9 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
         MapEntry('Pharmacist Name', _entityValue(e['pharmacist_name'])),
       MapEntry('Phone', _entityValue(e['phone'])),
       MapEntry('Rating', _entityValue(e['rating'])),
+      MapEntry('Operational status', operationalStatusLabel(e['operational_status'])),
+      if (_optionalStoredText(e['operational_status_note']) != null)
+        MapEntry('Status note', e['operational_status_note'].toString()),
       MapEntry('Area', _entityValue(e['area_name'])),
       if (doctor)
         if (_optionalStoredText(e['clinic_hours']) != null)
@@ -12320,11 +12396,12 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       phone,
       address,
       clinicHours,
-      locationNotes,
-      reason,
-      areaName,
-      pharmacySearch;
-  String type = 'Doctor', rating = 'A';
+       locationNotes,
+       reason,
+       areaName,
+       pharmacySearch,
+       operationalStatusNote;
+  String type = 'Doctor', rating = 'A', operationalStatus = 'ACTIVE';
   int? areaId, representativeId, nearestPharmacyId;
   int? doctorProfileId;
   int? originalDoctorProfileId;
@@ -12363,7 +12440,13 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     );
     areaName = TextEditingController(text: e?['area_name']?.toString());
     pharmacySearch = TextEditingController();
+    operationalStatusNote = TextEditingController(
+      text: e?['operational_status_note']?.toString(),
+    );
     rating = e?['rating']?.toString() ?? 'A';
+    if (operationalStatusValues.contains(e?['operational_status'])) {
+      operationalStatus = e!['operational_status'].toString();
+    }
     areaId = _asInt(e?['area']);
     doctorProfileId = _asInt(e?['doctor_profile']);
     originalDoctorProfileId = doctorProfileId;
@@ -12393,6 +12476,7 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     reason.dispose();
     areaName.dispose();
     pharmacySearch.dispose();
+    operationalStatusNote.dispose();
     super.dispose();
   }
 
@@ -12475,6 +12559,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
       'name': name.text.trim(),
       'phone': phone.text.trim(),
       'rating': rating,
+      'operational_status': operationalStatus,
+      'operational_status_note': operationalStatusNote.text.trim(),
       if (areaId != null) 'area': areaId,
       if (areaId == null && areaName.text.trim().isNotEmpty)
         'area_name': areaName.text.trim(),
@@ -12638,6 +12724,25 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     if (v != null) setState(() => rating = v);
                   },
                 ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  initialValue: operationalStatus,
+                  decoration: const InputDecoration(
+                    labelText: 'Operational status',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: operationalStatusValues
+                      .map((v) => DropdownMenuItem(
+                            value: v,
+                            child: Text(operationalStatusLabel(v)),
+                          ))
+                      .toList(),
+                  onChanged: saving
+                      ? null
+                      : (v) => setState(() => operationalStatus = v ?? 'ACTIVE'),
+                ),
+                const SizedBox(height: 16),
+                field(operationalStatusNote, 'Status note', lines: 2),
                 const SizedBox(height: 16),
                 Autocomplete<String>(
                   initialValue: TextEditingValue(text: areaName.text),

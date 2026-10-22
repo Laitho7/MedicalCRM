@@ -735,6 +735,8 @@ class DoctorListCreateView(generics.ListCreateAPIView):
         "name",
         "area__name",
         "nearest_pharmacy__name",
+        "operational_status",
+        "operational_status_note",
         "not_supportive_reason",
         "representative__user__username",
         "representative__user__first_name",
@@ -746,6 +748,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
         "name",
         "rating",
         "is_supportive",
+        "operational_status",
     ]
 
     ordering = [
@@ -763,6 +766,10 @@ class DoctorListCreateView(generics.ListCreateAPIView):
             "representative__manager",
             "area",
         ).prefetch_related("related_pharmacies__area")
+
+        operational_status = self.request.query_params.get("operational_status")
+        if operational_status:
+            queryset = queryset.filter(operational_status=operational_status)
 
         if role == "general_manager":
             return queryset
@@ -825,6 +832,8 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
         "pharmacist_name",
         "phone",
         "area__name",
+        "operational_status",
+        "operational_status_note",
         "not_supportive_reason",
         "representative__user__username",
         "representative__user__first_name",
@@ -836,6 +845,7 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
         "name",
         "pharmacist_name",
         "rating",
+        "operational_status",
         "is_supportive",
     ]
 
@@ -854,6 +864,10 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
             "representative__manager",
             "area",
         ).prefetch_related("related_doctors__area")
+
+        operational_status = self.request.query_params.get("operational_status")
+        if operational_status:
+            queryset = queryset.filter(operational_status=operational_status)
 
         if role == "general_manager":
             return queryset
