@@ -7,8 +7,16 @@ the four human-confirmed decisions only; every write path re-checks it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 
 from .models import CustomerEvent, Doctor, DoctorProfileRelationship, Gift, Notification, Pharmacy, ProductQuestion, VisitReport
+
+
+def _xlsx_cell_value(value):
+    """Convert structured report values to values Excel can store in one cell."""
+    if isinstance(value, (dict, list, tuple, set)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str)
+    return value
 
 
 def write_xlsx(path, sheets: dict[str, list[dict]]) -> None:
@@ -22,7 +30,7 @@ def write_xlsx(path, sheets: dict[str, list[dict]]) -> None:
         columns = sorted({key for row in rows for key in row})
         sheet.append(columns)
         for row in rows:
-            sheet.append([row.get(column) for column in columns])
+            sheet.append([_xlsx_cell_value(row.get(column)) for column in columns])
         sheet.freeze_panes = "A2"
         sheet.auto_filter.ref = sheet.dimensions
     workbook.save(path)
