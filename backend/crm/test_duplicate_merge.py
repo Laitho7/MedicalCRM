@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -5,7 +6,7 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase
 
-from .duplicate_merge import build_merge_plan, source_links
+from .duplicate_merge import _verify_backup, build_merge_plan, source_links
 from .models import Area, Doctor, Pharmacy, Representative, VisitReport, VisitReportUserState, ProductManager, ProductQuestion
 
 
@@ -48,3 +49,25 @@ class DuplicateMergePlanTests(TestCase):
     def test_preflight_command_is_postgresql_only(self):
         with self.assertRaises(Exception):
             call_command("preflight_duplicate_merge", output=Path("preflight.json"))
+
+    def test_local_backup_manifest_fixture_accepts_utf8_bom_and_absolute_paths(self):
+        fixture = Path(__file__).resolve().parents[2] / "ops" / "test-fixtures" / "MedicalCRM-20261024-173831.dump.json"
+        fixture_payload = json.loads(fixture.read_text(encoding="utf-8-sig"))
+        test_root = Path.cwd() / "reconciliation" / "test-duplicate-merge-manifest"
+        test_root.mkdir(parents=True, exist_ok=True)
+        archive = test_root / fixture_payload["filename"]
+        manifest = test_root / fixture.name
+        archive_bytes = b"representative local backup archive"
+        archive.write_bytes(archive_bytes)
+        fixture_payload["filename"] = archive.name
+        fixture_payload["size_bytes"] = len(archive_bytes)
+        fixture_payload["sha256"] = hashlib.sha256(archive_bytes).hexdigest()
+        manifest.write_text("\ufeff" + json.dumps(fixture_payload), encoding="utf-8")
+        try:
+            verified = _verify_backup(archive.resolve(), manifest.resolve(), max_age_minutes=60)
+            self.assertEqual(verified["filename"], archive.name)
+            self.assertEqual(verified["size_bytes"], len(archive_bytes))
+        finally:
+            archive.unlink(missing_ok=True)
+            manifest.unlink(missing_ok=True)
+            test_root.rmdir()

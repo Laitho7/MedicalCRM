@@ -59,10 +59,16 @@ def _verify_backup(archive: Path, manifest_path: Path, max_age_minutes: int = 60
     if age_seconds < 0 or age_seconds > max_age_minutes * 60:
         raise CommandError("The backup archive is not fresh enough.")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        # The existing Windows local-backup workflow writes UTF-8 JSON with a
+        # BOM. utf-8-sig accepts that file and remains valid for BOM-free JSON.
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise CommandError("The backup manifest is not valid JSON.") from exc
-    if not isinstance(manifest, dict) or manifest.get("filename") != archive.name or int(manifest.get("size_bytes", 0)) != archive.stat().st_size:
+    try:
+        manifest_size = int(manifest.get("size_bytes", 0)) if isinstance(manifest, dict) else 0
+    except (TypeError, ValueError):
+        manifest_size = 0
+    if not isinstance(manifest, dict) or manifest.get("filename") != archive.name or manifest_size != archive.stat().st_size:
         raise CommandError("The backup manifest does not match the archive filename or size.")
     expected = str(manifest.get("sha256", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
