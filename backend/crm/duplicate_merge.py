@@ -1,9 +1,4 @@
-"""Allowlisted duplicate merge plan and guarded transaction implementation.
-
-The apply function is intentionally not exposed as a management command.  The
-preflight and dry-run commands are the only production-facing entry points in
-this change.
-"""
+"""Allowlisted duplicate merge plan and guarded transaction implementation."""
 
 from __future__ import annotations
 
@@ -53,19 +48,25 @@ MERGES = (
 )
 
 
-def _verify_backup(archive: Path, checksum_file: Path, max_age_minutes: int = 60) -> dict[str, object]:
+def _verify_backup(archive: Path, manifest_path: Path, max_age_minutes: int = 60) -> dict[str, object]:
     archive = archive.resolve()
-    checksum_file = checksum_file.resolve()
+    manifest_path = manifest_path.resolve()
     if not archive.is_file() or archive.stat().st_size <= 0:
         raise CommandError("The required fresh backup archive is missing or empty.")
-    if not checksum_file.is_file():
-        raise CommandError("The required backup checksum file is missing.")
+    if not manifest_path.is_file() or manifest_path.name != f"{archive.name}.json":
+        raise CommandError("The matching .dump.json backup manifest is missing.")
     age_seconds = datetime.now(timezone.utc).timestamp() - archive.stat().st_mtime
     if age_seconds < 0 or age_seconds > max_age_minutes * 60:
         raise CommandError("The backup archive is not fresh enough.")
-    expected = checksum_file.read_text(encoding="ascii").strip().split()[0]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CommandError("The backup manifest is not valid JSON.") from exc
+    if not isinstance(manifest, dict) or manifest.get("filename") != archive.name or int(manifest.get("size_bytes", 0)) != archive.stat().st_size:
+        raise CommandError("The backup manifest does not match the archive filename or size.")
+    expected = str(manifest.get("sha256", "")).strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
-        raise CommandError("The backup checksum is invalid.")
+        raise CommandError("The backup manifest SHA-256 is invalid.")
     digest = hashlib.sha256()
     with archive.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -250,13 +251,13 @@ def _transfer_pharmacy_links(source_id: int, target_id: int) -> None:
     Doctor.objects.filter(nearest_pharmacy_id=source_id).update(nearest_pharmacy_id=target_id)
 
 
-def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive: Path, backup_sha256: Path, diagnostics: Path) -> None:
-    """Internal future apply hook; intentionally no management command calls it."""
+def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive: Path, backup_manifest: Path, diagnostics: Path) -> dict:
+    """Apply only the immutable approved five-row merge plan."""
     if connection.vendor != "postgresql":
         raise CommandError("Duplicate merge requires PostgreSQL; no write attempted.")
     if os.getenv("DUPLICATE_MERGE_CONFIRMATION") != MERGE_CONFIRMATION:
         raise CommandError("Exact merge confirmation is required; no write attempted.")
-    backup = _verify_backup(backup_archive, backup_sha256)
+    backup = _verify_backup(backup_archive, backup_manifest)
     preflight = _load_report(preflight_report, "duplicate_customer_merge_read_only_plan")
     dry_run = _load_report(dry_run_report, "duplicate_customer_merge_read_only_plan")
     if not dry_run.get("preflight_matches_current"):
@@ -287,6 +288,18 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                     for question in ProductQuestion.objects.filter(report_id__in=report_ids):
                         question_fingerprints[question.pk] = (question.report_id, question.asking_representative_id, question.assigned_product_manager_id, question.question_text, question.answer_text, question.status, question.created_at, question.answered_at)
             customer_counts_before = (Doctor.objects.count(), Pharmacy.objects.count())
+            history_counts_before = {
+                "visit_reports": VisitReport.objects.count(),
+                "gifts": Gift.objects.count(),
+                "events": CustomerEvent.objects.count(),
+                "product_questions": ProductQuestion.objects.count(),
+                "report_user_states": VisitReportUserState.objects.count(),
+            }
+            if 603 not in current["rows"][3]["source_links"]["visit_reports"] or 1371 not in current["rows"][4]["source_links"]["visit_reports"]:
+                raise CommandError("Approved report IDs 603 and 1371 are not both present in the reviewed source links.")
+            source_909_links = current["rows"][4]["source_links"]["related_doctors"]
+            if 232 not in source_909_links:
+                raise CommandError("Doctor 232's approved Pharmacy 909 relationship is not present in the reviewed source links.")
             for merge in MERGES:
                 model = _model(merge.record_type)
                 canonical = model.objects.get(pk=merge.canonical_id)
@@ -329,6 +342,8 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 raise CommandError("Customer count changed unexpectedly; rollback.")
             if not Doctor.objects.filter(pk=187).exists() or Pharmacy.objects.filter(pk__in=[155, 301, 872]).count() != 3:
                 raise CommandError("A canonical customer is missing; rollback.")
+            if any(model.objects.filter(pk=identifier).exists() for model, identifier in ((Pharmacy, 2501), (Pharmacy, 2502), (Pharmacy, 2498), (Doctor, 455), (Pharmacy, 909))):
+                raise CommandError("An approved duplicate still exists; rollback.")
             for target_id, report_ids in report_ids_by_target.items():
                 attached = set(VisitReport.objects.filter(**({"doctor_id": target_id} if target_id == 187 else {"pharmacy_id": target_id})).values_list("pk", flat=True))
                 if not set(report_ids).issubset(attached):
@@ -345,8 +360,40 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 question = ProductQuestion.objects.get(pk=question_id)
                 if (question.report_id, question.asking_representative_id, question.assigned_product_manager_id, question.question_text, question.answer_text, question.status, question.created_at, question.answered_at) != fingerprint:
                     raise CommandError("A ProductQuestion changed during merge; rollback.")
+            if any(model.objects.filter(pk=identifier).count() != 1 for model, identifier in ((Pharmacy, 155), (Pharmacy, 301), (Doctor, 187), (Pharmacy, 872))):
+                raise CommandError("A canonical record is missing or duplicated; rollback.")
+            through = Doctor.related_pharmacies.through
+            if through.objects.filter(doctor_id=232, pharmacy_id=909).exists() or through.objects.filter(doctor_id=232, pharmacy_id=872).count() != 1:
+                raise CommandError("Doctor 232's Pharmacy 872 relationship was not safely deduplicated; rollback.")
+            history_counts_after = {
+                "visit_reports": VisitReport.objects.count(),
+                "gifts": Gift.objects.count(),
+                "events": CustomerEvent.objects.count(),
+                "product_questions": ProductQuestion.objects.count(),
+                "report_user_states": VisitReportUserState.objects.count(),
+            }
+            if history_counts_after != history_counts_before:
+                raise CommandError("Report or operational-history counts changed unexpectedly; rollback.")
+            verification = {
+                "status": "verified_in_transaction",
+                "deleted_ids": {"pharmacy": [2501, 2502, 2498, 909], "doctor": [455]},
+                "canonical_ids": {"pharmacy": [155, 301, 872], "doctor": [187]},
+                "reports": {
+                    "603": {"from": 455, "to": 187, "attached": VisitReport.objects.filter(pk=603, doctor_id=187).exists(), "user_state_ids": _ids(VisitReportUserState.objects.filter(report_id=603))},
+                    "1371": {"from": 909, "to": 872, "attached": VisitReport.objects.filter(pk=1371, pharmacy_id=872).exists(), "user_state_ids": _ids(VisitReportUserState.objects.filter(report_id=1371))},
+                },
+                "doctor_232_pharmacy_872_link_count": through.objects.filter(doctor_id=232, pharmacy_id=872).count(),
+                "doctor_187": {"rating": Doctor.objects.get(pk=187).rating, "area": Doctor.objects.get(pk=187).area.name if Doctor.objects.get(pk=187).area else None, "address": Doctor.objects.get(pk=187).address},
+                "pharmacy_872_rating": Pharmacy.objects.get(pk=872).rating,
+                "customer_counts_before": {"doctors": customer_counts_before[0], "pharmacies": customer_counts_before[1]},
+                "customer_counts_after": {"doctors": Doctor.objects.count(), "pharmacies": Pharmacy.objects.count()},
+                "history_counts": history_counts_after,
+                "no_new_customers": (Doctor.objects.count(), Pharmacy.objects.count()) == expected_customer_counts,
+                "no_lost_reports_or_history": history_counts_after == history_counts_before,
+            }
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
-        diagnostics.write_text(json.dumps({"status": "committed", "production_writes": True, "backup": backup, "target_count": len(MERGES)}, indent=2) + "\n", encoding="utf-8")
+        diagnostics.write_text(json.dumps({"status": "committed", "production_writes": True, "backup": backup, "target_count": len(MERGES), "verification": verification}, indent=2) + "\n", encoding="utf-8")
+        return verification
     except Exception as exc:
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
         diagnostics.write_text(json.dumps({"status": "rolled_back_or_not_started", "error_type": type(exc).__name__, "production_writes": False}, indent=2) + "\n", encoding="utf-8")
