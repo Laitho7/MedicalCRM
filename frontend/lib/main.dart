@@ -381,7 +381,7 @@ Widget? authenticatedHomeForRole({required String role, required String signedIn
   if (role == 'product_manager') {
     return ProductManagerHomePage(signedInName: signedInName);
   }
-  if (role == 'manager' || role == 'general_manager') {
+  if (role == 'manager' || role == 'general_manager' || role == 'report_monitor') {
     return AdminDashboardPage(role: role, signedInName: signedInName);
   }
   return null;
@@ -5672,6 +5672,7 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   String get signedInName => widget.signedInName;
 
   bool get isGeneralManager => role == 'general_manager';
+  bool get isReportMonitor => role == 'report_monitor';
 
   @override
   void initState() {
@@ -5743,9 +5744,10 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Admin Dashboard'),
+        title: Text(isReportMonitor ? 'Report Monitor Dashboard' : 'Admin Dashboard'),
         actions: [
-          NotificationButton(role: role, signedInName: signedInName),
+          if (!isReportMonitor)
+            NotificationButton(role: role, signedInName: signedInName),
           IconButton(
             tooltip: 'Logout',
             onPressed: () => confirmLogout(context),
@@ -5941,15 +5943,16 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                         );
                       },
                     ),
-                  CustomerImportDashboardEntry(
-                    role: role,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => CustomerImportPage()),
-                      );
-                    },
-                  ),
+                  if (!isReportMonitor)
+                    CustomerImportDashboardEntry(
+                      role: role,
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => CustomerImportPage()),
+                        );
+                      },
+                    ),
                   AdminDashboardTile(
                     title: 'Monthly Summary',
                     subtitle: isGeneralManager
@@ -5995,8 +5998,9 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       );
                     },
                   ),
-                  AdminDashboardTile(
-                    title: 'All Gifts & Reminders',
+                  if (!isReportMonitor)
+                    AdminDashboardTile(
+                      title: 'All Gifts & Reminders',
                     subtitle: isGeneralManager
                         ? 'View all gifts and reminders'
                         : 'View gifts and reminders for your team',
@@ -6010,8 +6014,9 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       );
                     },
                   ),
-                  AdminDashboardTile(
-                    title: 'Representative Leaves',
+                  if (!isReportMonitor)
+                    AdminDashboardTile(
+                      title: 'Representative Leaves',
                     subtitle: isGeneralManager
                         ? 'View all current, upcoming and previous leaves'
                         : 'View leave records for your team',
@@ -9086,7 +9091,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                           isRead: isRead,
                                           isBookmarked: isBookmarked,
                                         ),
-                                onDelete: widget.role == 'representative'
+                                onDelete: widget.role == 'representative' ||
+                                        widget.role == 'report_monitor'
                                     ? null
                                     : () => _deleteReport(report),
                                 allowEdit: widget.role == 'representative',
@@ -12086,6 +12092,7 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
   String? error;
   bool get doctor => widget.entityType == 'Doctor';
   String get base => doctor ? 'doctors' : 'pharmacies';
+  bool get canEdit => widget.role == 'general_manager' || widget.role == 'manager';
   bool get canDelete =>
       widget.role == 'general_manager' || widget.role == 'manager';
   @override
@@ -12186,7 +12193,7 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
           icon: const Icon(Icons.arrow_back),
         ),
         actions: [
-          if (entity != null)
+          if (canEdit && entity != null)
             IconButton(
               onPressed: deleting ? null : _edit,
               icon: const Icon(Icons.edit_outlined),

@@ -77,7 +77,7 @@ class UserSerializer(serializers.ModelSerializer):
             if manager.role == "general_manager":
                 return "general_manager"
 
-            return "manager"
+            return manager.role
 
         if hasattr(obj, "representative_profile"):
             return "representative"
@@ -388,7 +388,7 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         user = getattr(request, "user", None)
         role = get_user_role_for_serializer(user)
-        if role not in {"manager", "general_manager"}:
+        if role not in {"manager", "general_manager", "report_monitor"}:
             return 0
         return VisitReport.objects.filter(
             representative=obj,
@@ -1728,7 +1728,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             return "representative"
 
         if obj.manager:
-            return "manager"
+            return manager.role
 
         if obj.product_manager:
             return "product_manager"

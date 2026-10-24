@@ -59,10 +59,12 @@ class Area(models.Model):
 class Manager(models.Model):
     ROLE_MANAGER = "manager"
     ROLE_GENERAL_MANAGER = "general_manager"
+    ROLE_REPORT_MONITOR = "report_monitor"
 
     ROLE_CHOICES = [
         (ROLE_MANAGER, "Manager"),
         (ROLE_GENERAL_MANAGER, "General Manager"),
+        (ROLE_REPORT_MONITOR, "Report Monitor"),
     ]
 
     user = models.OneToOneField(
@@ -92,6 +94,10 @@ class Manager(models.Model):
     @property
     def is_general_manager(self):
         return self.role == self.ROLE_GENERAL_MANAGER
+
+    @property
+    def is_report_monitor(self):
+        return self.role == self.ROLE_REPORT_MONITOR
 
 
 class ManagerGovernorateScope(models.Model):

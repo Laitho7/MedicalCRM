@@ -105,6 +105,8 @@ class DoctorProfileRelationshipListCreateView(generics.ListCreateAPIView):
             return qs.filter(Q(profile__locations__in=scope_manager_queryset(Doctor.objects.all(), self.request.user)) | Q(related_profile__locations__in=scope_manager_queryset(Doctor.objects.all(), self.request.user))).distinct()
         if role == "general_manager":
             return qs
+        if role == "report_monitor":
+            return qs
         return qs.none()
 
     def perform_create(self, serializer):
@@ -127,6 +129,8 @@ class DoctorProfileRelationshipDetailView(generics.RetrieveUpdateDestroyAPIView)
             scoped_doctors = scope_manager_queryset(Doctor.objects.all(), self.request.user)
             return qs.filter(Q(profile__locations__in=scoped_doctors) | Q(related_profile__locations__in=scoped_doctors)).distinct()
         if role == "general_manager":
+            return qs
+        if role == "report_monitor":
             return qs
         return qs.none()
 
@@ -151,6 +155,9 @@ class DoctorRelationshipView(APIView):
         role = get_user_role(user)
         queryset = Doctor.objects.select_related("doctor_profile")
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
         if role == "manager":
             return scope_manager_queryset(queryset, user)
@@ -360,6 +367,8 @@ class PushDeviceRegisterView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if get_user_role(request.user) == "report_monitor":
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         serializer = PushDeviceRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         register_push_device(
@@ -373,6 +382,8 @@ class PushDeviceUnregisterView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if get_user_role(request.user) == "report_monitor":
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         serializer = PushDeviceUnregisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         unregister_push_device(
@@ -559,6 +570,9 @@ class RepresentativeListCreateView(generics.ListCreateAPIView):
         if role == "general_manager":
             return queryset
 
+        if role == "report_monitor":
+            return queryset
+
         if role == "manager":
             return scope_manager_representatives(queryset, user)
 
@@ -588,6 +602,9 @@ class RepresentativeDetailView(
         )
 
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
 
         if role == "manager":
@@ -645,6 +662,9 @@ class AreaListCreateView(generics.ListCreateAPIView):
         role = get_user_role(user)
         queryset = Area.objects.all().order_by("name")
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
         from .permissions import allowed_governorates
         return queryset.filter(Q(governorate__isnull=True) | Q(governorate__in=allowed_governorates(user)))
@@ -774,6 +794,9 @@ class DoctorListCreateView(generics.ListCreateAPIView):
         if role == "general_manager":
             return queryset
 
+        if role == "report_monitor":
+            return queryset
+
         if role == "manager":
             return scope_manager_queryset(queryset, user)
 
@@ -800,6 +823,9 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             "area",
         ).prefetch_related("related_pharmacies__area")
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
 
         if role == "manager":
@@ -872,6 +898,9 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
         if role == "general_manager":
             return queryset
 
+        if role == "report_monitor":
+            return queryset
+
         if role == "manager":
             return scope_manager_queryset(queryset, user)
 
@@ -900,6 +929,9 @@ class PharmacyDetailView(
             "area",
         ).prefetch_related("related_doctors__area")
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
 
         if role == "manager":
@@ -1048,6 +1080,9 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
         if role == "general_manager":
             return queryset
 
+        if role == "report_monitor":
+            return queryset.filter(is_draft=False)
+
         if role == "manager":
             return scope_manager_queryset(
                 queryset,
@@ -1096,6 +1131,9 @@ class VisitReportDetailView(
         if role == "general_manager":
             return queryset
 
+        if role == "report_monitor":
+            return queryset.filter(is_draft=False)
+
         if role == "manager":
             return scope_manager_queryset(
                 queryset,
@@ -1135,6 +1173,8 @@ def _manager_report_queryset(user):
         "representative__manager",
     )
     if role == "general_manager":
+        return queryset
+    if role == "report_monitor":
         return queryset
     if role == "manager":
         return scope_manager_queryset(
@@ -1316,6 +1356,9 @@ class DraftReportListView(generics.ListAPIView):
 
         if role == "general_manager":
             return queryset
+
+        if role == "report_monitor":
+            return queryset.none()
 
         if role == "manager":
             return scope_manager_queryset(queryset, user)
@@ -2029,7 +2072,16 @@ class DashboardSummaryView(APIView):
         notifications = Notification.objects.all()
         events = CustomerEvent.objects.all()
 
-        if role == "manager":
+        if role == "report_monitor":
+            # Report Monitor sees report/customer summary counts only; do not
+            # expose gift, event, leave, or notification data through the
+            # dashboard aggregate.
+            all_reports = all_reports.filter(is_draft=False)
+            gifts = Gift.objects.none()
+            leaves = RepresentativeLeave.objects.none()
+            notifications = Notification.objects.none()
+            events = CustomerEvent.objects.none()
+        elif role == "manager":
             manager = user.manager_profile
 
             representatives = scope_manager_representatives(representatives, user)
@@ -2084,7 +2136,7 @@ class DashboardSummaryView(APIView):
                 representative=representative,
             )
 
-        elif role != "general_manager":
+        elif role not in {"general_manager", "report_monitor"}:
             return Response(
                 {
                     "detail": "Permission denied.",
@@ -2209,7 +2261,9 @@ class MonthlyReportSummaryView(APIView):
             "manager__user",
         )
 
-        if role == "manager":
+        if role == "report_monitor":
+            representatives = representatives
+        elif role == "manager":
             representatives = scope_manager_representatives(representatives, user)
 
         elif role == "representative":
@@ -2217,7 +2271,7 @@ class MonthlyReportSummaryView(APIView):
                 user=user,
             )
 
-        elif role != "general_manager":
+        elif role not in {"general_manager", "report_monitor"}:
             return Response(
                 {
                     "detail": "Permission denied.",
@@ -2328,6 +2382,9 @@ class TodayCompletedReportsView(generics.ListAPIView):
         )
 
         if role == "general_manager":
+            return queryset
+
+        if role == "report_monitor":
             return queryset
 
         if role == "manager":

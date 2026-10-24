@@ -34,6 +34,8 @@ def manager_scope_q(user, representative_path="representative"):
 
 
 def scope_manager_queryset(queryset, user, representative_paths=("representative",)):
+    if get_user_role(user) == "report_monitor":
+        return queryset
     conditions = Q()
     for path in representative_paths:
         conditions |= manager_scope_q(user, path)
@@ -41,6 +43,8 @@ def scope_manager_queryset(queryset, user, representative_paths=("representative
 
 
 def scope_manager_representatives(queryset, user):
+    if get_user_role(user) == "report_monitor":
+        return queryset
     manager = getattr(user, "manager_profile", None)
     if manager is None:
         return queryset.none()
@@ -51,6 +55,8 @@ def scope_manager_representatives(queryset, user):
 
 
 def manager_can_access_representative(user, representative):
+    if get_user_role(user) == "report_monitor":
+        return representative is not None
     manager = getattr(user, "manager_profile", None)
     if manager is None or representative is None:
         return False
@@ -77,6 +83,8 @@ def allowed_governorates(user):
             )
         )
         return {value for value in values if value}
+    if role == "report_monitor":
+        return {value for value, _ in GOVERNORATE_CHOICES}
     return set()
 
 
@@ -132,7 +140,7 @@ class RepresentativeAccessPermission(BasePermission):
         if role == "general_manager":
             return True
 
-        if role in ["manager", "representative"]:
+        if role in ["manager", "representative", "report_monitor"]:
             return request.method in SAFE_METHODS
 
         return False
@@ -142,6 +150,9 @@ class RepresentativeAccessPermission(BasePermission):
 
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
 
         if role == "manager":
             return (
@@ -169,6 +180,7 @@ class GeneralManagerWritePermission(BasePermission):
                 "manager",
                 "general_manager",
                 "representative",
+                "report_monitor",
             ]
 
         return role == "general_manager"
@@ -178,7 +190,7 @@ class AreaAccessPermission(BasePermission):
     message = "You do not have permission to access this area."
 
     def has_permission(self, request, view):
-        return get_user_role(request.user) in {"representative", "manager", "general_manager"}
+        return get_user_role(request.user) in {"representative", "manager", "general_manager", "report_monitor"}
 
     def has_object_permission(self, request, view, obj):
         return get_user_role(request.user) == "general_manager" or area_in_user_scope(request.user, obj)
@@ -193,6 +205,9 @@ class DoctorAccessPermission(BasePermission):
         if role == "general_manager":
             return True
 
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
+
         if role == "manager":
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"]
 
@@ -206,6 +221,9 @@ class DoctorAccessPermission(BasePermission):
 
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
 
         if role == "manager":
             return (
@@ -233,6 +251,9 @@ class PharmacyAccessPermission(BasePermission):
         if role == "general_manager":
             return True
 
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
+
         if role == "manager":
             return request.method in SAFE_METHODS or request.method in ["PUT", "PATCH", "DELETE"]
 
@@ -246,6 +267,9 @@ class PharmacyAccessPermission(BasePermission):
 
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
 
         if role == "manager":
             return (
@@ -274,6 +298,9 @@ class VisitReportAccessPermission(BasePermission):
             return request.method in SAFE_METHODS or request.method == "DELETE"
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
         if role == "representative":
             return True
         return False
@@ -283,6 +310,12 @@ class VisitReportAccessPermission(BasePermission):
 
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
 
         if role == "manager":
             return (
@@ -322,6 +355,9 @@ class GiftAccessPermission(BasePermission):
         if role == "general_manager":
             return True
 
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
+
         if role == "manager":
             return (
                 request.method in SAFE_METHODS
@@ -354,6 +390,9 @@ class CustomerEventAccessPermission(BasePermission):
 
         if role == "general_manager":
             return True
+
+        if role == "report_monitor":
+            return request.method in SAFE_METHODS
 
         if role == "manager":
             return (
@@ -447,4 +486,5 @@ class DashboardAccessPermission(BasePermission):
             "general_manager",
             "manager",
             "representative",
+            "report_monitor",
         ]
