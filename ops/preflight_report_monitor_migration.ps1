@@ -17,7 +17,11 @@ function Test-BackupPair {
     $m = Get-Item -LiteralPath (Resolve-Path -LiteralPath $Manifest -ErrorAction Stop).Path -ErrorAction Stop
     if ($a.PSIsContainer -or $a.Length -le 0) { throw 'The backup archive is missing, empty, or not a file.' }
     if ($m.Name -cne ($a.Name + '.json')) { throw 'The backup manifest must exactly match the archive filename.' }
-    try { $json = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { throw 'The backup manifest is not valid JSON.' }
+    try {
+        $manifestText = [IO.File]::ReadAllText($m.FullName, [Text.UTF8Encoding]::new($false))
+        if ($manifestText.Length -gt 0 -and $manifestText[0] -eq [char]0xFEFF) { $manifestText = $manifestText.Substring(1) }
+        $json = $manifestText | ConvertFrom-Json
+    } catch { throw 'The backup manifest is not valid JSON.' }
     foreach ($p in @('filename','size_bytes','sha256')) { if ($null -eq $json.PSObject.Properties[$p]) { throw "The backup manifest is missing '$p'." } }
     if ([string]$json.filename -cne $a.Name -or [Int64]$json.size_bytes -ne $a.Length) { throw 'The backup manifest does not match the archive.' }
     if ([string]$json.sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'The backup manifest SHA-256 is invalid.' }

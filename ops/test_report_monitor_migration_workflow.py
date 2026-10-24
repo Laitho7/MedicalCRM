@@ -20,6 +20,7 @@ class ReportMonitorMigrationWorkflowTests(unittest.TestCase):
             script = (ROOT / "ops" / filename).read_text(encoding="utf-8")
             self.assertIn("Read-Host 'Production PostgreSQL DATABASE_URL (hidden)' -AsSecureString", script)
             self.assertRegex(script, r"\$(?:a|archive)\.Name \+ '\.json'")
+            self.assertIn("0xFEFF", script)
             self.assertIn("backend\\venv\\Scripts\\python.exe", script)
             self.assertIn("Remove-Item Env:DATABASE_URL", script)
 

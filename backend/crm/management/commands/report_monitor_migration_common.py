@@ -30,7 +30,8 @@ def verify_backup(archive_path: Path, manifest_path: Path, max_age_minutes: int 
     if manifest_file.name != expected_manifest_name:
         raise CommandError("The backup manifest must be the exact matching .dump.json file.")
     try:
-        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        # The existing Windows local-backup workflow writes UTF-8 with BOM.
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise CommandError("The backup manifest is not valid JSON.")
     if not isinstance(manifest, dict):
