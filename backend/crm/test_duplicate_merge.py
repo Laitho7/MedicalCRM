@@ -7,7 +7,7 @@ from django.core.management import call_command
 from django.test import TestCase
 from unittest.mock import patch
 
-from .duplicate_merge import _verify_backup, build_merge_plan, build_read_only_merge_plan, direct_delete_blockers, doctor_187_invariant_diagnostic, source_links, write_merge_xlsx
+from .duplicate_merge import _verify_backup, apply_attempt_status, build_merge_plan, build_post_attempt_verification, build_read_only_merge_plan, direct_delete_blockers, doctor_187_invariant_diagnostic, source_links, write_merge_xlsx
 from .models import Area, Doctor, Pharmacy, Representative, VisitReport, VisitReportUserState, ProductManager, ProductQuestion
 
 
@@ -111,6 +111,27 @@ class DuplicateMergePlanTests(TestCase):
         finally:
             output.unlink(missing_ok=True)
             test_root.rmdir()
+
+    def test_post_attempt_verifier_reports_only_approved_state_fields(self):
+        canonical_doctor = Doctor.objects.create(pk=187, name="Enam", address="Renew", area=self.area, representative=self.rep, rating="B")
+        canonical_pharmacy = Pharmacy.objects.create(pk=872, name="Ishraqat", area=self.area, representative=self.rep, rating="A")
+        report_doctor = VisitReport.objects.create(pk=603, doctor=canonical_doctor, representative=self.rep, visit_date="2026-01-01", report="keep")
+        report_pharmacy = VisitReport.objects.create(pk=1371, pharmacy=canonical_pharmacy, representative=self.rep, visit_date="2026-01-02", report="keep")
+        doctor_232 = Doctor.objects.create(pk=232, name="Link", area=self.area, representative=self.rep, rating="B")
+        doctor_232.related_pharmacies.add(canonical_pharmacy)
+        result = build_post_attempt_verification()
+        self.assertFalse(result["production_writes"])
+        self.assertTrue(result["canonical_existence"]["187"])
+        self.assertFalse(result["duplicate_existence"]["455"])
+        self.assertEqual(result["reports"]["603"]["doctor_id"], 187)
+        self.assertEqual(result["reports"]["1371"]["pharmacy_id"], 872)
+        self.assertEqual(result["doctor_187"]["rating"], "B")
+        self.assertEqual(result["pharmacy_872"]["rating"], "A")
+        self.assertEqual(result["doctor_232_pharmacy_872"]["link_count"], 1)
+
+    def test_apply_failure_status_distinguishes_rollback_from_post_commit_reporting(self):
+        self.assertEqual(apply_attempt_status(False), "rolled_back_or_not_started")
+        self.assertEqual(apply_attempt_status(True, reporting_failed=True), "committed_reporting_failed")
 
     def test_local_backup_manifest_fixture_accepts_utf8_bom_and_absolute_paths(self):
         fixture = Path(__file__).resolve().parents[2] / "ops" / "test-fixtures" / "MedicalCRM-20261024-173831.dump.json"

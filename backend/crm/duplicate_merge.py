@@ -204,8 +204,73 @@ def direct_delete_blockers(record_type: str, record_id: int) -> list[dict[str, o
     ]
 
 
+def build_post_attempt_verification() -> dict:
+    """Read-only state inspection after an uncertain apply attempt."""
+    duplicate_ids = {
+        "2501": Pharmacy.objects.filter(pk=2501).exists(),
+        "2502": Pharmacy.objects.filter(pk=2502).exists(),
+        "2498": Pharmacy.objects.filter(pk=2498).exists(),
+        "455": Doctor.objects.filter(pk=455).exists(),
+        "909": Pharmacy.objects.filter(pk=909).exists(),
+    }
+    canonical_ids = {
+        "155": Pharmacy.objects.filter(pk=155).exists(),
+        "301": Pharmacy.objects.filter(pk=301).exists(),
+        "187": Doctor.objects.filter(pk=187).exists(),
+        "872": Pharmacy.objects.filter(pk=872).exists(),
+    }
+    report_603 = VisitReport.objects.filter(pk=603).values("doctor_id", "pharmacy_id").first()
+    report_1371 = VisitReport.objects.filter(pk=1371).values("doctor_id", "pharmacy_id").first()
+    doctor_187 = Doctor.objects.filter(pk=187).select_related("area").values(
+        "rating", "area_id", "area__name", "address"
+    ).first()
+    doctor_232_pharmacy_872_count = Doctor.related_pharmacies.through.objects.filter(
+        doctor_id=232, pharmacy_id=872
+    ).count()
+    pharmacy_872 = Pharmacy.objects.filter(pk=872).values("rating").first()
+    return {
+        "verification_type": "duplicate_merge_post_attempt_read_only_verification",
+        "production_writes": False,
+        "duplicate_existence": duplicate_ids,
+        "canonical_existence": canonical_ids,
+        "reports": {
+            "603": {
+                "exists": report_603 is not None,
+                "doctor_id": report_603["doctor_id"] if report_603 else None,
+                "pharmacy_id": report_603["pharmacy_id"] if report_603 else None,
+            },
+            "1371": {
+                "exists": report_1371 is not None,
+                "doctor_id": report_1371["doctor_id"] if report_1371 else None,
+                "pharmacy_id": report_1371["pharmacy_id"] if report_1371 else None,
+            },
+        },
+        "doctor_187": {
+            "exists": doctor_187 is not None,
+            "rating": doctor_187["rating"] if doctor_187 else None,
+            "area_id": doctor_187["area_id"] if doctor_187 else None,
+            "area_name": doctor_187["area__name"] if doctor_187 else None,
+            "address": doctor_187["address"] if doctor_187 else None,
+        },
+        "pharmacy_872": {
+            "exists": pharmacy_872 is not None,
+            "rating": pharmacy_872["rating"] if pharmacy_872 else None,
+        },
+        "doctor_232_pharmacy_872": {
+            "exists": doctor_232_pharmacy_872_count == 1,
+            "link_count": doctor_232_pharmacy_872_count,
+        },
+    }
+
+
 def _total_links(links: dict[str, list[int]]) -> int:
     return sum(len(values) for values in links.values())
+
+
+def apply_attempt_status(transaction_committed: bool, reporting_failed: bool = False) -> str:
+    if transaction_committed and reporting_failed:
+        return "committed_reporting_failed"
+    return "rolled_back_or_not_started"
 
 
 def build_merge_plan() -> dict:
@@ -346,6 +411,7 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
         raise CommandError("The supplied dry run is not a stable review of the preflight.")
     if preflight.get("invariants", {}).get("expected_duplicate_ids") != [merge.duplicate_id for merge in MERGES]:
         raise CommandError("Preflight does not cover exactly five approved duplicates.")
+    transaction_committed = False
     try:
         with transaction.atomic():
             with connection.cursor() as cursor:
@@ -477,10 +543,11 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 "no_new_customers": (Doctor.objects.count(), Pharmacy.objects.count()) == expected_customer_counts,
                 "no_lost_reports_or_history": history_counts_after == history_counts_before,
             }
+        transaction_committed = True
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
         diagnostics.write_text(json.dumps({"status": "committed", "production_writes": True, "backup": backup, "target_count": len(MERGES), "verification": verification}, indent=2) + "\n", encoding="utf-8")
         return verification
     except Exception as exc:
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
-        diagnostics.write_text(json.dumps({"status": "rolled_back_or_not_started", "error_type": type(exc).__name__, "production_writes": False}, indent=2) + "\n", encoding="utf-8")
+        diagnostics.write_text(json.dumps({"status": apply_attempt_status(transaction_committed, reporting_failed=transaction_committed), "error_type": type(exc).__name__, "production_writes": transaction_committed}, indent=2) + "\n", encoding="utf-8")
         raise

@@ -39,10 +39,23 @@ class Command(BaseCommand):
         }
         output = options["verification"].resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        rows = []
-        for category, values in report.items():
-            if isinstance(values, dict):
-                rows.append({"category": category, **{key: value for key, value in values.items() if not isinstance(value, (dict, list))}})
-        write_xlsx(output.with_suffix(".xlsx"), {"Verification": rows})
+        try:
+            output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            rows = []
+            for category, values in report.items():
+                if isinstance(values, dict):
+                    rows.append({"category": category, **{key: value for key, value in values.items() if not isinstance(value, (dict, list))}})
+            write_xlsx(output.with_suffix(".xlsx"), {"Verification": rows})
+        except Exception as exc:
+            # apply_merge has already committed at this point; never describe
+            # a report-generation failure as a transaction rollback.
+            options["diagnostics"].resolve().write_text(
+                json.dumps({
+                    "status": "committed_reporting_failed",
+                    "production_writes": True,
+                    "error_type": type(exc).__name__,
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            raise CommandError("Duplicate merge committed, but post-commit verification report generation failed; run the read-only post-attempt verifier.") from None
         self.stdout.write(json.dumps(report, ensure_ascii=False, sort_keys=True))

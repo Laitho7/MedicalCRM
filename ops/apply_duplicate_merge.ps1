@@ -46,7 +46,11 @@ function Sanitize-DiagnosticText {
 }
 
 function Write-SanitizedDiagnostic {
-    param([AllowNull()][object[]] $Output, [string] $ErrorMessage)
+    param(
+        [AllowNull()][string] $Stdout,
+        [AllowNull()][string] $Stderr,
+        [string] $ErrorMessage
+    )
 
     New-Item -ItemType Directory -Path $diagnosticDirectory -Force | Out-Null
     $lines = @(
@@ -54,11 +58,46 @@ function Write-SanitizedDiagnostic {
         ('Started: {0}' -f (Get-Date -Format o))
         'Production apply attempted: true'
         'Transaction rollback is enforced by the guarded Django command.'
+        'If the command failed after commit, transaction outcome is unknown until read-only post-attempt verification.'
         ('Error: {0}' -f (Sanitize-DiagnosticText $ErrorMessage))
-        'Child output:'
-        (Sanitize-DiagnosticText (($Output | Out-String).TrimEnd()))
+        'Child stdout:'
+        (Sanitize-DiagnosticText $Stdout).TrimEnd()
+        'Child stderr:'
+        (Sanitize-DiagnosticText $Stderr).TrimEnd()
     )
     Set-Content -LiteralPath $diagnosticPath -Value ($lines -join "`r`n") -Encoding UTF8
+}
+
+function Read-TextFileOrEmpty {
+    param([string] $Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    return [string](Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
+}
+
+function Invoke-ApplyProcess {
+    param([object[]] $Arguments)
+
+    New-Item -ItemType Directory -Path $diagnosticDirectory -Force | Out-Null
+    $stdoutPath = Join-Path $diagnosticDirectory 'duplicate-merge-apply.stdout.log'
+    $stderrPath = Join-Path $diagnosticDirectory 'duplicate-merge-apply.stderr.log'
+    $argumentList = @($Arguments | ForEach-Object { [string]$_ })
+    try {
+        $process = Start-Process -FilePath $pythonPath `
+            -ArgumentList $argumentList `
+            -WorkingDirectory $repoRoot `
+            -RedirectStandardOutput $stdoutPath `
+            -RedirectStandardError $stderrPath `
+            -NoNewWindow -Wait -PassThru
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Stdout = Read-TextFileOrEmpty -Path $stdoutPath
+            Stderr = Read-TextFileOrEmpty -Path $stderrPath
+        }
+    }
+    catch {
+        return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = $_.Exception.ToString() }
+    }
 }
 
 function Assert-BackupManifest {
@@ -95,37 +134,41 @@ if ([string]::IsNullOrWhiteSpace($script:DatabaseUrl)) { throw 'Production DATAB
 $databaseUri = $null
 if (-not [Uri]::TryCreate($script:DatabaseUrl, [UriKind]::Absolute, [ref]$databaseUri) -or $databaseUri.Scheme -notin @('postgres', 'postgresql') -or [string]::IsNullOrWhiteSpace($databaseUri.Host)) { throw 'DATABASE_URL must be a PostgreSQL URL with a host.' }
 
-$captured = @()
-$exitCode = 1
+$result = $null
 $previousLocation = Get-Location
 try {
     Set-Location $repoRoot
     try {
         $env:DATABASE_URL = $script:DatabaseUrl
         $env:DUPLICATE_MERGE_CONFIRMATION = $confirmationPhrase
-        $captured = @(& $pythonPath (Join-Path $backendDirectory 'manage.py') apply_duplicate_merge `
-            --preflight $preflightPath `
-            --dry-run $dryRunPath `
-            --backup-archive $backup.Archive `
-            --backup-manifest $backup.Manifest `
-            --diagnostics $diagnosticPath `
-            --verification $verificationPath 2>&1)
-        $exitCode = $LASTEXITCODE
+        $result = Invoke-ApplyProcess -Arguments @(
+            (Join-Path $backendDirectory 'manage.py'), 'apply_duplicate_merge',
+            '--preflight', $preflightPath,
+            '--dry-run', $dryRunPath,
+            '--backup-archive', $backup.Archive,
+            '--backup-manifest', $backup.Manifest,
+            '--diagnostics', $diagnosticPath,
+            '--verification', $verificationPath
+        )
     }
     finally {
         Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
         Remove-Item Env:DUPLICATE_MERGE_CONFIRMATION -ErrorAction SilentlyContinue
     }
-    $captured | ForEach-Object { Write-Output $_ }
-    if ($exitCode -ne 0) {
-        Write-SanitizedDiagnostic -Output $captured -ErrorMessage "Guarded apply command exited with code $exitCode."
-        throw "Duplicate merge apply failed with exit code $exitCode. Sanitized diagnostic: $diagnosticPath"
+    if ($result.ExitCode -ne 0) {
+        Write-SanitizedDiagnostic -Stdout $result.Stdout -Stderr $result.Stderr -ErrorMessage "Guarded apply command exited with code $($result.ExitCode)."
+        throw "Duplicate merge apply failed with exit code $($result.ExitCode). Sanitized diagnostic: $diagnosticPath. Outcome is unknown; run the read-only post-attempt verifier."
     }
     Write-Output "Post-apply verification JSON: $verificationPath"
     Write-Output "Post-apply verification XLSX: $([IO.Path]::ChangeExtension($verificationPath, '.xlsx'))"
 }
 catch {
-    if (-not (Test-Path -LiteralPath $diagnosticPath -PathType Leaf)) { Write-SanitizedDiagnostic -Output $captured -ErrorMessage $_.Exception.Message }
+    if (-not (Test-Path -LiteralPath $diagnosticPath -PathType Leaf)) {
+        Write-SanitizedDiagnostic `
+            -Stdout $(if ($null -ne $result) { $result.Stdout } else { '' }) `
+            -Stderr $(if ($null -ne $result) { $result.Stderr } else { $_.Exception.ToString() }) `
+            -ErrorMessage $_.Exception.Message
+    }
     throw
 }
 finally {
