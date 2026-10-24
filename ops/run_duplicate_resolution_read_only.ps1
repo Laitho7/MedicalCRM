@@ -9,6 +9,7 @@ $backendDirectory = Join-Path $repoRoot 'backend'
 $pythonPath = Join-Path $backendDirectory 'venv\Scripts\python.exe'
 $outputDirectory = Join-Path $repoRoot 'reconciliation\duplicate-resolution'
 $diagnosticDirectory = Join-Path $outputDirectory 'diagnostics'
+$stagingDirectory = Join-Path $outputDirectory ('.staging-{0}' -f [guid]::NewGuid().ToString('N'))
 
 function ConvertFrom-SecureStringValue {
     param([Security.SecureString] $SecureValue)
@@ -63,6 +64,14 @@ if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
 }
 
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $diagnosticDirectory -Force | Out-Null
+foreach ($staleReport in @('preflight.json', 'preflight.xlsx', 'dry-run.json', 'dry-run.xlsx')) {
+    $stalePath = Join-Path $outputDirectory $staleReport
+    if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
+        Move-Item -LiteralPath $stalePath -Destination (Join-Path $diagnosticDirectory ('stale-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $staleReport)) -Force
+    }
+}
+New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
 $script:DatabaseUrl = $null
 $secureDatabaseUrl = Read-Host 'Production PostgreSQL DATABASE_URL (hidden)' -AsSecureString
 $script:DatabaseUrl = ConvertFrom-SecureStringValue $secureDatabaseUrl
@@ -83,12 +92,13 @@ try {
     $phases = @(
         @{ Name = 'preflight'; Arguments = @(
             (Join-Path $backendDirectory 'manage.py'), 'preflight_duplicate_merge',
-            '--output', (Join-Path $outputDirectory 'preflight.json')
+            '--output', (Join-Path $stagingDirectory 'preflight.json')
         ) },
         @{ Name = 'dry-run'; Arguments = @(
             (Join-Path $backendDirectory 'manage.py'), 'dry_run_duplicate_merge',
-            '--preflight', (Join-Path $outputDirectory 'preflight.json'),
-            '--output', (Join-Path $outputDirectory 'dry-run.json')
+            '--preflight', (Join-Path $stagingDirectory 'preflight.json'),
+            '--preflight-source-label', (Join-Path $outputDirectory 'preflight.json'),
+            '--output', (Join-Path $stagingDirectory 'dry-run.json')
         ) }
     )
 
@@ -106,15 +116,18 @@ try {
             Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
         }
 
-        $captured | ForEach-Object { Write-Output $_ }
         if ($exitCode -ne 0) {
             $diagnosticPath = Write-SanitizedDiagnostic -Phase $phase.Name -ExitCode $exitCode -Output $captured
-            throw "Read-only $($phase.Name) failed with exit code $exitCode. Sanitized diagnostic: $diagnosticPath"
+            throw "Read-only $($phase.Name) failed. Sanitized diagnostic: $diagnosticPath"
         }
+    }
+    foreach ($report in @('preflight.json', 'preflight.xlsx', 'dry-run.json', 'dry-run.xlsx')) {
+        Move-Item -LiteralPath (Join-Path $stagingDirectory $report) -Destination (Join-Path $outputDirectory $report) -Force
     }
 }
 finally {
     Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $stagingDirectory) { Remove-Item -LiteralPath $stagingDirectory -Recurse -Force -ErrorAction SilentlyContinue }
     Set-Location $previousLocation
     $script:DatabaseUrl = $null
 }

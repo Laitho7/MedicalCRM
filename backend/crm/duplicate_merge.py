@@ -6,6 +6,7 @@ import json
 import os
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,47 @@ MERGES = (
     Merge("doctor", 187, 455, "merge_then_delete"),
     Merge("pharmacy", 872, 909, "merge_then_delete", target_rating="A"),
 )
+
+DOCTOR_187_EXPECTED_AREA_ALIASES = (
+    "abu rummaneh",
+    "أبو رمانة",
+    "ابو رمانة",
+    "أبو رمانه",
+    "ابو رمانه",
+)
+DOCTOR_187_EXPECTED_ADDRESS_TOKEN = "renew"
+
+
+def normalize_business_value(value: object) -> str:
+    """Normalize harmless Unicode/case/whitespace variants only."""
+    text = "" if value is None else str(value)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = "".join(char for char in unicodedata.normalize("NFD", text) if not unicodedata.combining(char))
+    text = text.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا"}))
+    text = re.sub(r"[\u200c\u200d\ufeff]", "", text)
+    return " ".join(text.split())
+
+
+def doctor_187_invariant_diagnostic(doctor: Doctor) -> dict:
+    area_name = doctor.area.name if doctor.area else None
+    actual = {
+        "rating": doctor.rating,
+        "area_id": doctor.area_id,
+        "area_name": normalize_business_value(area_name),
+        "address": normalize_business_value(doctor.address),
+    }
+    expected_area_names = sorted({normalize_business_value(value) for value in DOCTOR_187_EXPECTED_AREA_ALIASES})
+    checks = {
+        "rating_is_B": actual["rating"] == "B",
+        "area_is_Abu_Rummaneh": actual["area_name"] in expected_area_names,
+        "address_contains_Renew": DOCTOR_187_EXPECTED_ADDRESS_TOKEN in actual["address"],
+    }
+    return {
+        "actual": actual,
+        "expected": {"rating": "B", "area_name_aliases": expected_area_names, "address_contains": DOCTOR_187_EXPECTED_ADDRESS_TOKEN},
+        "checks": checks,
+        "passed": all(checks.values()),
+    }
 
 
 def _verify_backup(archive: Path, manifest_path: Path, max_age_minutes: int = 60) -> dict[str, object]:
@@ -190,6 +232,7 @@ def build_merge_plan() -> dict:
             "target_rating": merge.target_rating,
             "canonical_area": canonical.area.name if canonical and canonical.area else None,
             "canonical_address": canonical.address if canonical and hasattr(canonical, "address") else None,
+            "doctor_187_invariant": doctor_187_invariant_diagnostic(canonical) if merge.record_type == "doctor" and merge.canonical_id == 187 and canonical else None,
             "profile_conflict": profile_conflict,
             "source_links": source,
             "relation_coverage": [
@@ -330,8 +373,9 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 canonical = model.objects.get(pk=merge.canonical_id)
                 duplicate = model.objects.get(pk=merge.duplicate_id)
                 if merge.record_type == "doctor" and merge.duplicate_id == 455:
-                    if canonical.rating != "B" or "abu rummaneh" not in (canonical.area.name if canonical.area else "").casefold() or "renew" not in (canonical.address or "").casefold():
-                        raise CommandError("Doctor 187 canonical rating/location invariant failed.")
+                    invariant = doctor_187_invariant_diagnostic(canonical)
+                    if not invariant["passed"]:
+                        raise CommandError("Doctor 187 canonical rating/location invariant failed: " + json.dumps(invariant, ensure_ascii=False, sort_keys=True))
                     if canonical.doctor_profile_id and duplicate.doctor_profile_id and canonical.doctor_profile_id != duplicate.doctor_profile_id:
                         raise CommandError("Doctor profile conflict requires manual review.")
                     VisitReport.objects.filter(doctor_id=duplicate.pk).update(doctor_id=canonical.pk)

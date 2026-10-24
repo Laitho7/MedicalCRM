@@ -6,7 +6,7 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase
 
-from .duplicate_merge import _verify_backup, build_merge_plan, direct_delete_blockers, source_links
+from .duplicate_merge import _verify_backup, build_merge_plan, direct_delete_blockers, doctor_187_invariant_diagnostic, source_links
 from .models import Area, Doctor, Pharmacy, Representative, VisitReport, VisitReportUserState, ProductManager, ProductQuestion
 
 
@@ -54,6 +54,24 @@ class DuplicateMergePlanTests(TestCase):
         self.assertTrue(row["safe_direct_delete"])
         self.assertEqual(direct_delete_blockers("pharmacy", 2501), [])
         self.assertTrue(all(item["included_in_deletion_guard"] for item in row["relation_coverage"]))
+
+    def test_doctor_187_location_diagnostic_accepts_approved_arabic_area_variant(self):
+        area = Area.objects.create(name="ابو رمانة")
+        doctor = Doctor.objects.create(pk=187, name="Enam", address="  مركز   Renew ", area=area, representative=self.rep, rating="B")
+        diagnostic = doctor_187_invariant_diagnostic(doctor)
+        self.assertTrue(diagnostic["passed"])
+        self.assertEqual(diagnostic["actual"], {"rating": "B", "area_id": area.pk, "area_name": "ابو رمانة", "address": "مركز renew"})
+        self.assertEqual(diagnostic["expected"]["address_contains"], "renew")
+
+    def test_doctor_187_location_diagnostic_reports_exact_mismatch(self):
+        area = Area.objects.create(name="Shabandar")
+        doctor = Doctor.objects.create(pk=187, name="Enam", address="Renew", area=area, representative=self.rep, rating="A")
+        diagnostic = doctor_187_invariant_diagnostic(doctor)
+        self.assertFalse(diagnostic["passed"])
+        self.assertEqual(diagnostic["actual"]["rating"], "A")
+        self.assertEqual(diagnostic["actual"]["area_name"], "shabandar")
+        self.assertFalse(diagnostic["checks"]["rating_is_B"])
+        self.assertFalse(diagnostic["checks"]["area_is_Abu_Rummaneh"])
 
     def test_preflight_command_is_postgresql_only(self):
         with self.assertRaises(Exception):

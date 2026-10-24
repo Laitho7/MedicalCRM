@@ -12,6 +12,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--preflight", type=Path, required=True)
+        parser.add_argument("--preflight-source-label", type=Path)
         parser.add_argument("--output", type=Path, required=True)
 
     def handle(self, *args, **options):
@@ -30,7 +31,7 @@ class Command(BaseCommand):
         payload = {
             **current,
             "dry_run": True,
-            "preflight_source": str(options["preflight"].resolve()),
+            "preflight_source": str((options["preflight_source_label"] or options["preflight"]).resolve()),
             "preflight_matches_current": current["rows"] == preflight.get("rows"),
             "proposed_rating_updates": [
                 {"record_type": row["record_type"], "id": row["canonical_id"], "from": row["canonical_rating"], "to": row["target_rating"]}

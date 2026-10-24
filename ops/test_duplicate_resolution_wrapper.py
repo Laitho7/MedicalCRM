@@ -11,6 +11,10 @@ class DuplicateResolutionWrapperTests(unittest.TestCase):
         self.assertIn("dry_run_duplicate_merge", self.script)
         self.assertNotIn("apply_duplicate_resolution", self.script)
         self.assertIn("Production apply command invoked: false", self.script)
+        self.assertIn("$stagingDirectory", self.script)
+        self.assertIn("Move-Item -LiteralPath $stalePath", self.script)
+        self.assertIn("if ($exitCode -ne 0)", self.script)
+        self.assertNotIn("$captured | ForEach-Object { Write-Output $_ }", self.script)
 
     def test_wrapper_uses_secure_prompt_venv_and_clears_database_url(self):
         self.assertIn("Read-Host 'Production PostgreSQL DATABASE_URL (hidden)' -AsSecureString", self.script)
