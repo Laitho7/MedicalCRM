@@ -5,8 +5,9 @@ from pathlib import Path
 from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase
+from unittest.mock import patch
 
-from .duplicate_merge import _verify_backup, build_merge_plan, direct_delete_blockers, doctor_187_invariant_diagnostic, source_links
+from .duplicate_merge import _verify_backup, build_merge_plan, build_read_only_merge_plan, direct_delete_blockers, doctor_187_invariant_diagnostic, source_links
 from .models import Area, Doctor, Pharmacy, Representative, VisitReport, VisitReportUserState, ProductManager, ProductQuestion
 
 
@@ -76,6 +77,11 @@ class DuplicateMergePlanTests(TestCase):
     def test_preflight_command_is_postgresql_only(self):
         with self.assertRaises(Exception):
             call_command("preflight_duplicate_merge", output=Path("preflight.json"))
+
+    def test_read_only_plan_wraps_unexpected_django_failure_without_traceback(self):
+        with patch("crm.duplicate_merge.build_merge_plan", side_effect=RuntimeError("missing column crm_doctor.doctor_profile_id")):
+            with self.assertRaisesMessage(Exception, "Read-only duplicate-merge linked-data inspection failed: RuntimeError: missing column crm_doctor.doctor_profile_id"):
+                build_read_only_merge_plan()
 
     def test_local_backup_manifest_fixture_accepts_utf8_bom_and_absolute_paths(self):
         fixture = Path(__file__).resolve().parents[2] / "ops" / "test-fixtures" / "MedicalCRM-20261024-173831.dump.json"

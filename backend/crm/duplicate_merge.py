@@ -261,6 +261,20 @@ def build_merge_plan() -> dict:
     }
 
 
+def build_read_only_merge_plan() -> dict:
+    """Convert unexpected ORM/schema failures into a useful read-only error."""
+    try:
+        return build_merge_plan()
+    except CommandError:
+        raise
+    except Exception as exc:
+        detail = " ".join(str(exc).split())
+        raise CommandError(
+            "Read-only duplicate-merge linked-data inspection failed: "
+            f"{type(exc).__name__}: {detail}"
+        ) from None
+
+
 def write_merge_xlsx(path: Path, plan: dict) -> None:
     rows = []
     for row in plan["rows"]:

@@ -40,7 +40,8 @@ function Write-SanitizedDiagnostic {
     param(
         [string] $Phase,
         [int] $ExitCode,
-        [AllowNull()][object[]] $Output
+        [AllowNull()][string] $Stdout,
+        [AllowNull()][string] $Stderr
     )
 
     New-Item -ItemType Directory -Path $diagnosticDirectory -Force | Out-Null
@@ -52,11 +53,43 @@ function Write-SanitizedDiagnostic {
         ('ExitCode: {0}' -f $ExitCode)
         'Production writes: false'
         'Production apply command invoked: false'
-        'Output:'
-        (Sanitize-DiagnosticText (($Output | Out-String).TrimEnd()))
+        'Stdout:'
+        (Sanitize-DiagnosticText $Stdout).TrimEnd()
+        'Stderr:'
+        (Sanitize-DiagnosticText $Stderr).TrimEnd()
     )
     Set-Content -LiteralPath $path -Value ($lines -join "`r`n") -Encoding UTF8
     return $path
+}
+
+function Read-TextFileOrEmpty {
+    param([string] $Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    return [string](Get-Content -LiteralPath $Path -Raw -Encoding UTF8)
+}
+
+function Invoke-ReadOnlyPhase {
+    param(
+        [string] $PhaseName,
+        [object[]] $Arguments
+    )
+
+    $stdoutPath = Join-Path $stagingDirectory ("{0}.stdout.log" -f $PhaseName)
+    $stderrPath = Join-Path $stagingDirectory ("{0}.stderr.log" -f $PhaseName)
+    $argumentList = @($Arguments | ForEach-Object { [string]$_ })
+    $process = Start-Process -FilePath $pythonPath `
+        -ArgumentList $argumentList `
+        -WorkingDirectory $repoRoot `
+        -RedirectStandardOutput $stdoutPath `
+        -RedirectStandardError $stderrPath `
+        -NoNewWindow -Wait -PassThru
+
+    [pscustomobject]@{
+        ExitCode = $process.ExitCode
+        Stdout = Read-TextFileOrEmpty -Path $stdoutPath
+        Stderr = Read-TextFileOrEmpty -Path $stderrPath
+    }
 }
 
 if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
@@ -103,22 +136,33 @@ try {
     )
 
     foreach ($phase in $phases) {
-        $captured = @()
-        $exitCode = 1
+        $result = $null
         try {
             # The variable is inherited only by this child invocation and is
             # removed in the finally block before the next phase or exit.
             $env:DATABASE_URL = $script:DatabaseUrl
-            $captured = @(& $pythonPath @($phase.Arguments) 2>&1)
-            $exitCode = $LASTEXITCODE
+            $result = Invoke-ReadOnlyPhase -PhaseName $phase.Name -Arguments $phase.Arguments
+        }
+        catch {
+            # Treat process-start and stream-read failures as phase failures too,
+            # so they receive the same sanitized diagnostic as a nonzero Django exit.
+            $result = [pscustomobject]@{
+                ExitCode = -1
+                Stdout = ''
+                Stderr = $_.Exception.ToString()
+            }
         }
         finally {
             Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
         }
 
-        if ($exitCode -ne 0) {
-            $diagnosticPath = Write-SanitizedDiagnostic -Phase $phase.Name -ExitCode $exitCode -Output $captured
-            throw "Read-only $($phase.Name) failed. Sanitized diagnostic: $diagnosticPath"
+        if ($result.ExitCode -ne 0) {
+            $diagnosticPath = Write-SanitizedDiagnostic `
+                -Phase $phase.Name `
+                -ExitCode $result.ExitCode `
+                -Stdout $result.Stdout `
+                -Stderr $result.Stderr
+            throw "Read-only phase '$($phase.Name)' failed with exit code $($result.ExitCode). Sanitized diagnostic: $diagnosticPath"
         }
     }
     foreach ($report in @('preflight.json', 'preflight.xlsx', 'dry-run.json', 'dry-run.xlsx')) {

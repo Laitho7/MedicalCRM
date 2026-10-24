@@ -13,8 +13,23 @@ class DuplicateResolutionWrapperTests(unittest.TestCase):
         self.assertIn("Production apply command invoked: false", self.script)
         self.assertIn("$stagingDirectory", self.script)
         self.assertIn("Move-Item -LiteralPath $stalePath", self.script)
-        self.assertIn("if ($exitCode -ne 0)", self.script)
+        self.assertIn("if ($result.ExitCode -ne 0)", self.script)
         self.assertNotIn("$captured | ForEach-Object { Write-Output $_ }", self.script)
+
+    def test_failed_django_phase_has_separate_sanitized_diagnostic(self):
+        """Regression contract for a Django traceback on a failed phase."""
+        self.assertNotIn("2>&1", self.script)
+        self.assertIn("Start-Process", self.script)
+        self.assertIn("-RedirectStandardOutput $stdoutPath", self.script)
+        self.assertIn("-RedirectStandardError $stderrPath", self.script)
+        self.assertIn("'Stdout:'", self.script)
+        self.assertIn("'Stderr:'", self.script)
+        self.assertIn("Phase: {0}", self.script)
+        self.assertIn("Sanitized diagnostic: $diagnosticPath", self.script)
+        self.assertIn("Read-only phase '$($phase.Name)' failed with exit code", self.script)
+        self.assertIn("Treat process-start and stream-read failures as phase failures too", self.script)
+        self.assertIn("Stderr = $_.Exception.ToString()", self.script)
+        self.assertNotIn("Write-Output $_", self.script)
 
     def test_wrapper_uses_secure_prompt_venv_and_clears_database_url(self):
         self.assertIn("Read-Host 'Production PostgreSQL DATABASE_URL (hidden)' -AsSecureString", self.script)

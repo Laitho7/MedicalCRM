@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
-from crm.duplicate_merge import build_merge_plan, write_merge_xlsx
+from crm.duplicate_merge import build_read_only_merge_plan, write_merge_xlsx
 
 
 class Command(BaseCommand):
@@ -27,7 +27,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
-            current = build_merge_plan()
+            current = build_read_only_merge_plan()
         payload = {
             **current,
             "dry_run": True,
