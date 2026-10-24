@@ -256,7 +256,7 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
         raise CommandError("Duplicate merge requires PostgreSQL; no write attempted.")
     if os.getenv("DUPLICATE_MERGE_CONFIRMATION") != MERGE_CONFIRMATION:
         raise CommandError("Exact merge confirmation is required; no write attempted.")
-    _verify_backup(backup_archive, backup_sha256)
+    backup = _verify_backup(backup_archive, backup_sha256)
     preflight = _load_report(preflight_report, "duplicate_customer_merge_read_only_plan")
     dry_run = _load_report(dry_run_report, "duplicate_customer_merge_read_only_plan")
     if not dry_run.get("preflight_matches_current"):
@@ -274,12 +274,18 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 raise CommandError("Linked data changed since preflight; transaction rolled back.")
             report_ids_by_target: dict[int, list[int]] = {}
             report_fingerprints: dict[int, tuple] = {}
+            state_fingerprints: dict[int, tuple] = {}
+            question_fingerprints: dict[int, tuple] = {}
             for row in current["rows"]:
                 if row["record_type"] in {"doctor", "pharmacy"} and row["duplicate_id"] in {455, 909}:
                     report_ids = row["source_links"]["visit_reports"]
                     report_ids_by_target[row["canonical_id"]] = report_ids
                     for report in VisitReport.objects.filter(pk__in=report_ids):
                         report_fingerprints[report.pk] = (report.report, report.visit_date, report.representative_id, report.is_draft, report.created_at, report.updated_at)
+                    for state in VisitReportUserState.objects.filter(report_id__in=report_ids):
+                        state_fingerprints[state.pk] = (state.report_id, state.user_id, state.is_read, state.is_bookmarked, state.updated_at)
+                    for question in ProductQuestion.objects.filter(report_id__in=report_ids):
+                        question_fingerprints[question.pk] = (question.report_id, question.asking_representative_id, question.assigned_product_manager_id, question.question_text, question.answer_text, question.status, question.created_at, question.answered_at)
             customer_counts_before = (Doctor.objects.count(), Pharmacy.objects.count())
             for merge in MERGES:
                 model = _model(merge.record_type)
@@ -324,7 +330,6 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
             if not Doctor.objects.filter(pk=187).exists() or Pharmacy.objects.filter(pk__in=[155, 301, 872]).count() != 3:
                 raise CommandError("A canonical customer is missing; rollback.")
             for target_id, report_ids in report_ids_by_target.items():
-                model = Doctor if target_id == 187 else Pharmacy
                 attached = set(VisitReport.objects.filter(**({"doctor_id": target_id} if target_id == 187 else {"pharmacy_id": target_id})).values_list("pk", flat=True))
                 if not set(report_ids).issubset(attached):
                     raise CommandError("A transferred report is not attached to its canonical customer; rollback.")
@@ -332,6 +337,16 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                 report = VisitReport.objects.get(pk=report_id)
                 if (report.report, report.visit_date, report.representative_id, report.is_draft, report.created_at, report.updated_at) != fingerprint:
                     raise CommandError("A report field changed during merge; rollback.")
+            for state_id, fingerprint in state_fingerprints.items():
+                state = VisitReportUserState.objects.get(pk=state_id)
+                if (state.report_id, state.user_id, state.is_read, state.is_bookmarked, state.updated_at) != fingerprint:
+                    raise CommandError("A report user state changed during merge; rollback.")
+            for question_id, fingerprint in question_fingerprints.items():
+                question = ProductQuestion.objects.get(pk=question_id)
+                if (question.report_id, question.asking_representative_id, question.assigned_product_manager_id, question.question_text, question.answer_text, question.status, question.created_at, question.answered_at) != fingerprint:
+                    raise CommandError("A ProductQuestion changed during merge; rollback.")
+        diagnostics.parent.mkdir(parents=True, exist_ok=True)
+        diagnostics.write_text(json.dumps({"status": "committed", "production_writes": True, "backup": backup, "target_count": len(MERGES)}, indent=2) + "\n", encoding="utf-8")
     except Exception as exc:
         diagnostics.parent.mkdir(parents=True, exist_ok=True)
         diagnostics.write_text(json.dumps({"status": "rolled_back_or_not_started", "error_type": type(exc).__name__, "production_writes": False}, indent=2) + "\n", encoding="utf-8")
