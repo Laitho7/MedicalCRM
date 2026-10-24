@@ -101,7 +101,7 @@ def _notification_ids(gift_ids: list[int], event_ids: list[int], question_ids: l
     })
 
 
-def source_links(record_type: str, record_id: int) -> dict[str, list[int]]:
+def inspect_linked_data(record_type: str, record_id: int) -> dict[str, list[int]]:
     """Return IDs of every known object/link attached to a source customer."""
     if record_type == "doctor":
         report_ids = _ids(VisitReport.objects.filter(doctor_id=record_id))
@@ -147,6 +147,21 @@ def source_links(record_type: str, record_id: int) -> dict[str, list[int]]:
     raise ValueError(f"Unsupported record type: {record_type}")
 
 
+def source_links(record_type: str, record_id: int) -> dict[str, list[int]]:
+    """Backward-compatible name for the shared linked-data inspection."""
+    return inspect_linked_data(record_type, record_id)
+
+
+def direct_delete_blockers(record_type: str, record_id: int) -> list[dict[str, object]]:
+    """Return only non-empty relations that block a direct deletion."""
+    links = inspect_linked_data(record_type, record_id)
+    return [
+        {"relation": relation, "count": len(ids), "ids": ids}
+        for relation, ids in links.items()
+        if ids
+    ]
+
+
 def _total_links(links: dict[str, list[int]]) -> int:
     return sum(len(values) for values in links.values())
 
@@ -177,6 +192,10 @@ def build_merge_plan() -> dict:
             "canonical_address": canonical.address if canonical and hasattr(canonical, "address") else None,
             "profile_conflict": profile_conflict,
             "source_links": source,
+            "relation_coverage": [
+                {"relation": relation, "count": len(ids), "ids": ids, "included_in_deletion_guard": True}
+                for relation, ids in source.items()
+            ],
             "canonical_links_before": target,
             "source_link_total": _total_links(source),
             "planned_transfers": {key: values for key, values in source.items() if values and key not in {"notifications", "report_user_states", "product_questions", "profile_relationships"}},
@@ -332,10 +351,13 @@ def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive:
                     if canonical.rating != "A":
                         canonical.rating = "A"
                         canonical.save(update_fields=["rating"])
-                elif source_links(merge.record_type, duplicate.pk) and merge.action == "direct_delete":
-                    raise CommandError(f"Direct-delete duplicate {duplicate.pk} is no longer empty.")
-                if source_links(merge.record_type, duplicate.pk) != {key: [] for key in source_links(merge.record_type, duplicate.pk)}:
-                    raise CommandError(f"Duplicate {duplicate.pk} still has linked data; rollback.")
+                blockers = direct_delete_blockers(merge.record_type, duplicate.pk)
+                if blockers:
+                    blocker = blockers[0]
+                    raise CommandError(
+                        f"Duplicate {duplicate.pk} still has linked data; "
+                        f"relation={blocker['relation']} count={blocker['count']}; rollback."
+                    )
                 duplicate.delete()
             if set(_model("pharmacy").objects.filter(pk__in=[2501, 2502, 2498, 909]).values_list("pk", flat=True)):
                 raise CommandError("A pharmacy duplicate still exists; rollback.")

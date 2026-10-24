@@ -6,7 +6,7 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase
 
-from .duplicate_merge import _verify_backup, build_merge_plan, source_links
+from .duplicate_merge import _verify_backup, build_merge_plan, direct_delete_blockers, source_links
 from .models import Area, Doctor, Pharmacy, Representative, VisitReport, VisitReportUserState, ProductManager, ProductQuestion
 
 
@@ -45,6 +45,15 @@ class DuplicateMergePlanTests(TestCase):
         links = source_links("pharmacy", duplicate.pk)
         self.assertEqual(links["nearby_doctors"], [doctor.pk])
         self.assertEqual(links["related_doctors"], [doctor.pk])
+
+    def test_empty_2501_is_not_rejected_by_the_direct_delete_guard(self):
+        Pharmacy.objects.create(pk=2501, name="Ghfarji", area=self.area, representative=self.rep)
+        plan = build_merge_plan()
+        row = next(item for item in plan["rows"] if item["duplicate_id"] == 2501)
+        self.assertEqual(row["source_link_total"], 0)
+        self.assertTrue(row["safe_direct_delete"])
+        self.assertEqual(direct_delete_blockers("pharmacy", 2501), [])
+        self.assertTrue(all(item["included_in_deletion_guard"] for item in row["relation_coverage"]))
 
     def test_preflight_command_is_postgresql_only(self):
         with self.assertRaises(Exception):
