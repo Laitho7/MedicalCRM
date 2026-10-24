@@ -1,0 +1,338 @@
+"""Allowlisted duplicate merge plan and guarded transaction implementation.
+
+The apply function is intentionally not exposed as a management command.  The
+preflight and dry-run commands are the only production-facing entry points in
+this change.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import hashlib
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from django.core.management.base import CommandError
+from django.db import connection, transaction
+
+from .duplicate_resolution import write_xlsx
+from .models import (
+    CustomerEvent,
+    Doctor,
+    DoctorProfileRelationship,
+    Gift,
+    Notification,
+    Pharmacy,
+    ProductQuestion,
+    VisitReport,
+    VisitReportUserState,
+)
+
+
+MERGE_CONFIRMATION = "APPLY_APPROVED_DUPLICATE_MERGES"
+
+
+@dataclass(frozen=True)
+class Merge:
+    record_type: str
+    canonical_id: int
+    duplicate_id: int
+    action: str
+    target_rating: str | None = None
+
+
+MERGES = (
+    Merge("pharmacy", 155, 2501, "direct_delete"),
+    Merge("pharmacy", 155, 2502, "direct_delete"),
+    Merge("pharmacy", 301, 2498, "direct_delete"),
+    Merge("doctor", 187, 455, "merge_then_delete"),
+    Merge("pharmacy", 872, 909, "merge_then_delete", target_rating="A"),
+)
+
+
+def _verify_backup(archive: Path, checksum_file: Path, max_age_minutes: int = 60) -> dict[str, object]:
+    archive = archive.resolve()
+    checksum_file = checksum_file.resolve()
+    if not archive.is_file() or archive.stat().st_size <= 0:
+        raise CommandError("The required fresh backup archive is missing or empty.")
+    if not checksum_file.is_file():
+        raise CommandError("The required backup checksum file is missing.")
+    age_seconds = datetime.now(timezone.utc).timestamp() - archive.stat().st_mtime
+    if age_seconds < 0 or age_seconds > max_age_minutes * 60:
+        raise CommandError("The backup archive is not fresh enough.")
+    expected = checksum_file.read_text(encoding="ascii").strip().split()[0]
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        raise CommandError("The backup checksum is invalid.")
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest().casefold() != expected.casefold():
+        raise CommandError("The backup checksum does not match the archive.")
+    return {"filename": archive.name, "sha256": digest.hexdigest(), "size_bytes": archive.stat().st_size}
+
+
+def _model(record_type: str):
+    return Pharmacy if record_type == "pharmacy" else Doctor
+
+
+def _ids(queryset) -> list[int]:
+    return list(queryset.order_by("pk").values_list("pk", flat=True))
+
+
+def _notification_ids(gift_ids: list[int], event_ids: list[int], question_ids: list[int]) -> list[int]:
+    prefixes = [*(f"gift:{value}:" for value in gift_ids), *(f"event:{value}:" for value in event_ids), *(f"product-question:{value}" for value in question_ids)]
+    if not prefixes:
+        return []
+    return _ids(Notification.objects.filter(source_key__isnull=False).filter(
+        source_key__startswith=prefixes[0]
+    )) if len(prefixes) == 1 else sorted({
+        value for prefix in prefixes for value in _ids(Notification.objects.filter(source_key__startswith=prefix))
+    })
+
+
+def source_links(record_type: str, record_id: int) -> dict[str, list[int]]:
+    """Return IDs of every known object/link attached to a source customer."""
+    if record_type == "doctor":
+        report_ids = _ids(VisitReport.objects.filter(doctor_id=record_id))
+        gift_ids = _ids(Gift.objects.filter(doctor_id=record_id))
+        event_ids = _ids(CustomerEvent.objects.filter(doctor_id=record_id))
+        question_ids = _ids(ProductQuestion.objects.filter(report_id__in=report_ids))
+        report_state_ids = _ids(VisitReportUserState.objects.filter(report_id__in=report_ids))
+        doctor = Doctor.objects.filter(pk=record_id).only("doctor_profile_id").first()
+        profile_id = doctor.doctor_profile_id if doctor else None
+        return {
+            "visit_reports": report_ids,
+            "gifts": gift_ids,
+            "events": event_ids,
+            "product_questions": question_ids,
+            "report_user_states": report_state_ids,
+            "notifications": _notification_ids(gift_ids, event_ids, question_ids),
+            "related_pharmacies": list(Doctor.objects.get(pk=record_id).related_pharmacies.values_list("pk", flat=True)) if doctor else [],
+            "nearby_doctors": [],
+            "incoming_nearest_pharmacy": [],
+            "profile_relationships": sorted(set(_ids(DoctorProfileRelationship.objects.filter(profile_id=profile_id)) + _ids(DoctorProfileRelationship.objects.filter(related_profile_id=profile_id)))) if profile_id else [],
+            "profile_locations": _ids(Doctor.objects.filter(doctor_profile_id=profile_id).exclude(pk=record_id)) if profile_id else [],
+        }
+    if record_type == "pharmacy":
+        report_ids = _ids(VisitReport.objects.filter(pharmacy_id=record_id))
+        gift_ids = _ids(Gift.objects.filter(pharmacy_id=record_id))
+        event_ids = _ids(CustomerEvent.objects.filter(pharmacy_id=record_id))
+        question_ids = _ids(ProductQuestion.objects.filter(report_id__in=report_ids))
+        report_state_ids = _ids(VisitReportUserState.objects.filter(report_id__in=report_ids))
+        return {
+            "visit_reports": report_ids,
+            "gifts": gift_ids,
+            "events": event_ids,
+            "product_questions": question_ids,
+            "report_user_states": report_state_ids,
+            "notifications": _notification_ids(gift_ids, event_ids, question_ids),
+            "related_pharmacies": [],
+            "nearby_doctors": _ids(Doctor.objects.filter(nearest_pharmacy_id=record_id)),
+            "incoming_nearest_pharmacy": [],
+            "related_doctors": _ids(Doctor.objects.filter(related_pharmacies__id=record_id)),
+            "profile_relationships": [],
+            "profile_locations": [],
+        }
+    raise ValueError(f"Unsupported record type: {record_type}")
+
+
+def _total_links(links: dict[str, list[int]]) -> int:
+    return sum(len(values) for values in links.values())
+
+
+def build_merge_plan() -> dict:
+    rows = []
+    for merge in MERGES:
+        model = _model(merge.record_type)
+        canonical = model.objects.filter(pk=merge.canonical_id).first()
+        duplicate = model.objects.filter(pk=merge.duplicate_id).first()
+        source = source_links(merge.record_type, merge.duplicate_id) if duplicate else {key: [] for key in ("visit_reports", "gifts", "events", "product_questions", "report_user_states", "notifications", "related_pharmacies", "nearby_doctors", "related_doctors", "profile_relationships", "profile_locations")}
+        target = source_links(merge.record_type, merge.canonical_id) if canonical else {key: [] for key in source}
+        profile_conflict = False
+        if merge.record_type == "doctor" and canonical and duplicate:
+            profile_conflict = bool(canonical.doctor_profile_id and duplicate.doctor_profile_id and canonical.doctor_profile_id != duplicate.doctor_profile_id)
+        rows.append({
+            "record_type": merge.record_type,
+            "canonical_id": merge.canonical_id,
+            "duplicate_id": merge.duplicate_id,
+            "action": merge.action,
+            "canonical_exists": canonical is not None,
+            "duplicate_exists": duplicate is not None,
+            "canonical_name": canonical.name if canonical else None,
+            "duplicate_name": duplicate.name if duplicate else None,
+            "canonical_rating": canonical.rating if canonical else None,
+            "target_rating": merge.target_rating,
+            "canonical_area": canonical.area.name if canonical and canonical.area else None,
+            "canonical_address": canonical.address if canonical and hasattr(canonical, "address") else None,
+            "profile_conflict": profile_conflict,
+            "source_links": source,
+            "canonical_links_before": target,
+            "source_link_total": _total_links(source),
+            "planned_transfers": {key: values for key, values in source.items() if values and key not in {"notifications", "report_user_states", "product_questions", "profile_relationships"}},
+            "preserved_in_place": {key: values for key, values in source.items() if values and key in {"notifications", "report_user_states", "product_questions", "profile_relationships"}},
+            "safe_direct_delete": merge.action == "direct_delete" and _total_links(source) == 0,
+        })
+    return {
+        "merge_type": "duplicate_customer_merge_read_only_plan",
+        "generated_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "production_writes": False,
+        "target_count": len(MERGES),
+        "rows": rows,
+        "invariants": {
+            "expected_duplicate_ids": [merge.duplicate_id for merge in MERGES],
+            "expected_canonical_ids": sorted({merge.canonical_id for merge in MERGES}),
+            "no_new_customers": True,
+            "reports_are_transferred_without_mutating_content": True,
+            "product_questions_and_report_user_states_are_unchanged": True,
+        },
+    }
+
+
+def write_merge_xlsx(path: Path, plan: dict) -> None:
+    rows = []
+    for row in plan["rows"]:
+        flat = {key: value for key, value in row.items() if key not in {"source_links", "canonical_links_before", "planned_transfers", "preserved_in_place"}}
+        for group, values in (("source", row["source_links"]), ("canonical_before", row["canonical_links_before"])):
+            for key, ids in values.items():
+                flat[f"{group}_{key}_count"] = len(ids)
+                flat[f"{group}_{key}_ids"] = ",".join(str(value) for value in ids)
+        rows.append(flat)
+    write_xlsx(path, {"Merge plan": rows})
+
+
+def _load_report(path: Path, expected_key: str) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CommandError(f"Invalid merge report: {exc}") from exc
+    if value.get("merge_type") != expected_key:
+        raise CommandError("The supplied report is not the approved duplicate-merge report.")
+    return value
+
+
+def _lock_customer_and_links(merge: Merge) -> None:
+    model = _model(merge.record_type)
+    list(model.objects.select_for_update().filter(pk__in=[merge.canonical_id, merge.duplicate_id]))
+    if merge.record_type == "doctor":
+        list(VisitReport.objects.select_for_update().filter(doctor_id=merge.duplicate_id))
+        list(Gift.objects.select_for_update().filter(doctor_id=merge.duplicate_id))
+        list(CustomerEvent.objects.select_for_update().filter(doctor_id=merge.duplicate_id))
+        list(Doctor.related_pharmacies.through.objects.select_for_update().filter(doctor_id=merge.duplicate_id))
+        duplicate = Doctor.objects.filter(pk=merge.duplicate_id).only("doctor_profile_id").first()
+        if duplicate and duplicate.doctor_profile_id:
+            list(DoctorProfileRelationship.objects.select_for_update().filter(profile_id=duplicate.doctor_profile_id))
+            list(DoctorProfileRelationship.objects.select_for_update().filter(related_profile_id=duplicate.doctor_profile_id))
+    else:
+        list(VisitReport.objects.select_for_update().filter(pharmacy_id=merge.duplicate_id))
+        list(Gift.objects.select_for_update().filter(pharmacy_id=merge.duplicate_id))
+        list(CustomerEvent.objects.select_for_update().filter(pharmacy_id=merge.duplicate_id))
+        list(Doctor.objects.select_for_update().filter(nearest_pharmacy_id=merge.duplicate_id))
+        list(Doctor.objects.select_for_update().filter(related_pharmacies__id=merge.duplicate_id))
+        list(Doctor.related_pharmacies.through.objects.select_for_update().filter(pharmacy_id=merge.duplicate_id))
+
+
+def _transfer_m2m(source_doctor_id: int, target_doctor_id: int, pharmacy_ids: list[int]) -> None:
+    through = Doctor.related_pharmacies.through
+    for pharmacy_id in pharmacy_ids:
+        through.objects.get_or_create(doctor_id=target_doctor_id, pharmacy_id=pharmacy_id)
+    through.objects.filter(doctor_id=source_doctor_id).delete()
+
+
+def _transfer_pharmacy_links(source_id: int, target_id: int) -> None:
+    through = Doctor.related_pharmacies.through
+    for doctor_id in _ids(Doctor.objects.filter(related_pharmacies__id=source_id)):
+        through.objects.get_or_create(doctor_id=doctor_id, pharmacy_id=target_id)
+    through.objects.filter(pharmacy_id=source_id).delete()
+    Doctor.objects.filter(nearest_pharmacy_id=source_id).update(nearest_pharmacy_id=target_id)
+
+
+def apply_merge(*, preflight_report: Path, dry_run_report: Path, backup_archive: Path, backup_sha256: Path, diagnostics: Path) -> None:
+    """Internal future apply hook; intentionally no management command calls it."""
+    if connection.vendor != "postgresql":
+        raise CommandError("Duplicate merge requires PostgreSQL; no write attempted.")
+    if os.getenv("DUPLICATE_MERGE_CONFIRMATION") != MERGE_CONFIRMATION:
+        raise CommandError("Exact merge confirmation is required; no write attempted.")
+    _verify_backup(backup_archive, backup_sha256)
+    preflight = _load_report(preflight_report, "duplicate_customer_merge_read_only_plan")
+    dry_run = _load_report(dry_run_report, "duplicate_customer_merge_read_only_plan")
+    if not dry_run.get("preflight_matches_current"):
+        raise CommandError("The supplied dry run is not a stable review of the preflight.")
+    if preflight.get("invariants", {}).get("expected_duplicate_ids") != [merge.duplicate_id for merge in MERGES]:
+        raise CommandError("Preflight does not cover exactly five approved duplicates.")
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            for merge in MERGES:
+                _lock_customer_and_links(merge)
+            current = build_merge_plan()
+            if [row["source_links"] for row in current["rows"]] != [row["source_links"] for row in preflight["rows"]]:
+                raise CommandError("Linked data changed since preflight; transaction rolled back.")
+            report_ids_by_target: dict[int, list[int]] = {}
+            report_fingerprints: dict[int, tuple] = {}
+            for row in current["rows"]:
+                if row["record_type"] in {"doctor", "pharmacy"} and row["duplicate_id"] in {455, 909}:
+                    report_ids = row["source_links"]["visit_reports"]
+                    report_ids_by_target[row["canonical_id"]] = report_ids
+                    for report in VisitReport.objects.filter(pk__in=report_ids):
+                        report_fingerprints[report.pk] = (report.report, report.visit_date, report.representative_id, report.is_draft, report.created_at, report.updated_at)
+            customer_counts_before = (Doctor.objects.count(), Pharmacy.objects.count())
+            for merge in MERGES:
+                model = _model(merge.record_type)
+                canonical = model.objects.get(pk=merge.canonical_id)
+                duplicate = model.objects.get(pk=merge.duplicate_id)
+                if merge.record_type == "doctor" and merge.duplicate_id == 455:
+                    if canonical.rating != "B" or "abu rummaneh" not in (canonical.area.name if canonical.area else "").casefold() or "renew" not in (canonical.address or "").casefold():
+                        raise CommandError("Doctor 187 canonical rating/location invariant failed.")
+                    if canonical.doctor_profile_id and duplicate.doctor_profile_id and canonical.doctor_profile_id != duplicate.doctor_profile_id:
+                        raise CommandError("Doctor profile conflict requires manual review.")
+                    VisitReport.objects.filter(doctor_id=duplicate.pk).update(doctor_id=canonical.pk)
+                    Gift.objects.filter(doctor_id=duplicate.pk).update(doctor_id=canonical.pk)
+                    CustomerEvent.objects.filter(doctor_id=duplicate.pk).update(doctor_id=canonical.pk)
+                    if not canonical.doctor_profile_id and duplicate.doctor_profile_id:
+                        canonical.doctor_profile_id = duplicate.doctor_profile_id
+                        canonical.save(update_fields=["doctor_profile"])
+                    duplicate.doctor_profile_id = None
+                    duplicate.save(update_fields=["doctor_profile"])
+                    _transfer_m2m(duplicate.pk, canonical.pk, _ids(duplicate.related_pharmacies.all()))
+                elif merge.record_type == "pharmacy" and merge.duplicate_id == 909:
+                    VisitReport.objects.filter(pharmacy_id=duplicate.pk).update(pharmacy_id=canonical.pk)
+                    Gift.objects.filter(pharmacy_id=duplicate.pk).update(pharmacy_id=canonical.pk)
+                    CustomerEvent.objects.filter(pharmacy_id=duplicate.pk).update(pharmacy_id=canonical.pk)
+                    _transfer_pharmacy_links(duplicate.pk, canonical.pk)
+                    if canonical.rating != "A":
+                        canonical.rating = "A"
+                        canonical.save(update_fields=["rating"])
+                elif source_links(merge.record_type, duplicate.pk) and merge.action == "direct_delete":
+                    raise CommandError(f"Direct-delete duplicate {duplicate.pk} is no longer empty.")
+                if source_links(merge.record_type, duplicate.pk) != {key: [] for key in source_links(merge.record_type, duplicate.pk)}:
+                    raise CommandError(f"Duplicate {duplicate.pk} still has linked data; rollback.")
+                duplicate.delete()
+            if set(_model("pharmacy").objects.filter(pk__in=[2501, 2502, 2498, 909]).values_list("pk", flat=True)):
+                raise CommandError("A pharmacy duplicate still exists; rollback.")
+            if Doctor.objects.filter(pk=455).exists() or not Doctor.objects.filter(pk=187, rating="B").exists():
+                raise CommandError("Doctor post-merge invariant failed; rollback.")
+            if not Pharmacy.objects.filter(pk=872, rating="A").exists():
+                raise CommandError("Pharmacy post-merge rating invariant failed; rollback.")
+            expected_customer_counts = (customer_counts_before[0] - 1, customer_counts_before[1] - 4)
+            if (Doctor.objects.count(), Pharmacy.objects.count()) != expected_customer_counts:
+                raise CommandError("Customer count changed unexpectedly; rollback.")
+            if not Doctor.objects.filter(pk=187).exists() or Pharmacy.objects.filter(pk__in=[155, 301, 872]).count() != 3:
+                raise CommandError("A canonical customer is missing; rollback.")
+            for target_id, report_ids in report_ids_by_target.items():
+                model = Doctor if target_id == 187 else Pharmacy
+                attached = set(VisitReport.objects.filter(**({"doctor_id": target_id} if target_id == 187 else {"pharmacy_id": target_id})).values_list("pk", flat=True))
+                if not set(report_ids).issubset(attached):
+                    raise CommandError("A transferred report is not attached to its canonical customer; rollback.")
+            for report_id, fingerprint in report_fingerprints.items():
+                report = VisitReport.objects.get(pk=report_id)
+                if (report.report, report.visit_date, report.representative_id, report.is_draft, report.created_at, report.updated_at) != fingerprint:
+                    raise CommandError("A report field changed during merge; rollback.")
+    except Exception as exc:
+        diagnostics.parent.mkdir(parents=True, exist_ok=True)
+        diagnostics.write_text(json.dumps({"status": "rolled_back_or_not_started", "error_type": type(exc).__name__, "production_writes": False}, indent=2) + "\n", encoding="utf-8")
+        raise

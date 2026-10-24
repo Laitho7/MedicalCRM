@@ -82,11 +82,11 @@ try {
     Set-Location $repoRoot
     $phases = @(
         @{ Name = 'preflight'; Arguments = @(
-            (Join-Path $backendDirectory 'manage.py'), 'preflight_duplicate_resolution',
+            (Join-Path $backendDirectory 'manage.py'), 'preflight_duplicate_merge',
             '--output', (Join-Path $outputDirectory 'preflight.json')
         ) },
         @{ Name = 'dry-run'; Arguments = @(
-            (Join-Path $backendDirectory 'manage.py'), 'dry_run_duplicate_resolution',
+            (Join-Path $backendDirectory 'manage.py'), 'dry_run_duplicate_merge',
             '--preflight', (Join-Path $outputDirectory 'preflight.json'),
             '--output', (Join-Path $outputDirectory 'dry-run.json')
         ) }
