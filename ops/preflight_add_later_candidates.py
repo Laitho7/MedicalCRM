@@ -28,6 +28,10 @@ def tscore(a,b):
  if not x or not y:return 0
  return max(len(x&y)/len(x|y),len(x&y)/min(len(x),len(y))*.94)
 def atscore(a,b): return tscore(a,b)
+VALID_RATINGS={'A+','A','B','C'}
+def normalize_rating(value):
+ raw=str(value or '').strip().upper().replace('＋','+')
+ return raw if raw in VALID_RATINGS else None
 def unique_reference_matches(value, references):
  return [x for x in references if norm(x.get('name'))==norm(value)]
 def url():
@@ -66,7 +70,11 @@ def main():
  eligible=[]; ex=[]; missing=[]; nonunique=[]
  for r in src:
   required={k:r.get(k,'') for k in ['customer_type','source_name','representative_name','source_area']}; missing_fields=[k for k,v in required.items() if not str(v or '').strip()]
-  if missing_fields: missing.append({**r,'missing_required_fields':missing_fields}); continue
+  rating=normalize_rating(r.get('rating_classification'))
+  if not rating: missing_fields.append('rating_classification')
+  if missing_fields:
+   reason='rating_classification is missing or invalid; expected one of A+, A, B, C; received '+repr(r.get('rating_classification','')) if not rating else 'other required field is missing'
+   missing.append({**r,'missing_required_fields':missing_fields,'missing_required_reasons':[reason]}); continue
   rep_matches=unique_reference_matches(r.get('representative_name'),references['representatives'])
   area_matches=unique_reference_matches(r.get('source_area'),references['areas'])
   if len(rep_matches)!=1 or len(area_matches)!=1:
@@ -76,7 +84,7 @@ def main():
    ns=tscore(r.get('source_name'),x.get('name')); ps=pstrong(r.get('source_phone'),x.get('phone')); ads=atscore(r.get('source_address'),x.get('address')); areas=tscore(r.get('source_area'),x.get('area')); rs=tscore(r.get('representative_name'),x.get('representative'))
    if ps or ns>=.90 or (ns>=.75 and (ads>=.70 or areas>=.85)): cands.append({'existing_id':x['id'],'name':x['name'],'area':x.get('area',''),'representative':x.get('representative',''),'name_similarity':round(ns,3),'phone_match':pstrong(r.get('source_phone'),x.get('phone')),'address_similarity':round(ads,3),'area_similarity':round(areas,3),'representative_similarity':round(rs,3),'reason':'strong normalized identity, phone, or name plus address/area evidence'})
   if cands: ex.append({**r,'exclusion_reason':'possible existing production match','possible_existing_candidates':sorted(cands,key=lambda c:(-c['name_similarity'],-c['address_similarity'],-c['area_similarity']))[:5]}); continue
-  eligible.append({**r,'representative_id':rep_matches[0]['id'],'area_id':area_matches[0]['id'],'exact_creation_preview':{'customer_type':r['customer_type'],'name':r.get('source_name',''),'representative':r.get('representative_name',''),'representative_id':rep_matches[0]['id'],'area':r.get('source_area',''),'area_id':area_matches[0]['id'],'phone':r.get('source_phone','') or '','address':r.get('source_address','') or '','specialty':r.get('source_specialty','') or ''},'proposed_action':'CREATE_ONLY_AFTER_FRESH_APPLY_CONFIRMATION'})
+  eligible.append({**r,'rating':rating,'representative_id':rep_matches[0]['id'],'area_id':area_matches[0]['id'],'exact_creation_preview':{'customer_type':r['customer_type'],'name':r.get('source_name',''),'representative':r.get('representative_name',''),'representative_id':rep_matches[0]['id'],'area':r.get('source_area',''),'area_id':area_matches[0]['id'],'rating':rating,'phone':r.get('source_phone','') or '','address':r.get('source_address','') or '','specialty':r.get('source_specialty','') or ''},'proposed_action':'CREATE_ONLY_AFTER_FRESH_APPLY_CONFIRMATION'})
  groups=defaultdict(list)
  for r in src:
   key=(r['customer_type'],norm(r.get('source_name')),phone(r.get('source_phone'))[-9:] or norm(r.get('source_area')))

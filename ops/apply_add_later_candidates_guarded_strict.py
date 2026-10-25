@@ -14,6 +14,7 @@ def ns(a,b):
 def ph(v): return re.sub(r'\D','',str(v or '').translate(DIG))
 def digest(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def read_manifest(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+VALID_RATINGS={'A+','A','B','C'}
 def rows(c): return [dict(zip([d.name for d in c.description],r)) for r in c.fetchall()]
 def live(c):
  out=[]
@@ -36,6 +37,7 @@ def validate_preflight(d):
  if any(any(not str(r.get(k,'')).strip() for k in required) for r in all_rows): raise ValueError('Refused: a source row is missing immutable identity fields.')
  if any(r.get('customer_type') not in {'doctor','pharmacy'} for r in eligible): raise ValueError('Refused: unsupported eligible customer type.')
  if any(not isinstance(r.get('representative_id'),int) or not isinstance(r.get('area_id'),int) for r in eligible): raise ValueError('Refused: eligible row lacks frozen representative_id or area_id.')
+ if any(r.get('rating') not in VALID_RATINGS for r in eligible): raise ValueError('Refused: eligible row lacks a frozen valid rating A+, A, B, or C.')
  return eligible, set(excluded_ids)
 def main():
  d=json.loads(PREF.read_text(encoding='utf8')); eligible, excluded_ids=validate_preflight(d)
@@ -56,9 +58,10 @@ def main():
    for s in eligible:
     c.execute('SELECT id FROM crm_representative WHERE id=%s',(s['representative_id'],)); reps=c.fetchall(); c.execute('SELECT id FROM crm_area WHERE id=%s',(s['area_id'],)); areas=c.fetchall()
     if len(reps)!=1 or len(areas)!=1: raise RuntimeError(f'Refused: frozen representative/area ID no longer exists for {s["review_row_id"]}')
-    v=(s['source_name'],s['area_id'],s['representative_id'],s.get('source_address','') or '',s.get('source_phone','') or None)
-    if s['customer_type']=='doctor': c.execute("INSERT INTO crm_doctor (name,area_id,representative_id,address,phone,operational_status) VALUES (%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
-    else: c.execute("INSERT INTO crm_pharmacy (name,area_id,representative_id,address,phone,operational_status) VALUES (%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
+    if s.get('rating') not in VALID_RATINGS: raise RuntimeError(f'Refused: invalid frozen rating for {s["review_row_id"]}')
+    v=(s['source_name'],s['area_id'],s['representative_id'],s.get('source_address','') or '',s.get('source_phone','') or None,s['rating'])
+    if s['customer_type']=='doctor': c.execute("INSERT INTO crm_doctor (name,area_id,representative_id,address,phone,rating,operational_status) VALUES (%s,%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
+    else: c.execute("INSERT INTO crm_pharmacy (name,area_id,representative_id,address,phone,rating,operational_status) VALUES (%s,%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
     created.append({'review_row_id':s['review_row_id'],'customer_type':s['customer_type'],'id':new_id})
   conn.commit()
  except Exception: conn.rollback(); raise

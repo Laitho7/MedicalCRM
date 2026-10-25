@@ -21,6 +21,15 @@ class NonUniqueReferenceTests(unittest.TestCase):
         refs = [{"id": 20, "name": "Known Area"}]
         self.assertEqual(preflight.unique_reference_matches("Unknown Area", refs), [])
 
+    def test_rating_normalization_accepts_only_explicit_values(self):
+        self.assertEqual(preflight.normalize_rating("A+"), "A+")
+        self.assertEqual(preflight.normalize_rating("a"), "A")
+        self.assertEqual(preflight.normalize_rating("B"), "B")
+        self.assertEqual(preflight.normalize_rating("C"), "C")
+        self.assertIsNone(preflight.normalize_rating("X"))
+        self.assertIsNone(preflight.normalize_rating("unknown"))
+        self.assertIsNone(preflight.normalize_rating(None))
+
 
 if __name__ == "__main__":
     unittest.main()

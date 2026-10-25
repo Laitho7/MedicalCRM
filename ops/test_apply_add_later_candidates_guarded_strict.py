@@ -20,6 +20,7 @@ def row(i, customer_type="doctor"):
         "source_name": f"Name {i}",
         "representative_name": "Representative",
         "source_area": "Area",
+        "rating": "A",
     }
 
 
@@ -91,6 +92,25 @@ class PreflightScopeTests(unittest.TestCase):
         eligible, excluded_ids = guarded.validate_preflight(payload)
         self.assertEqual(len(eligible), 47)
         self.assertIn("U0001", excluded_ids)
+
+    def test_valid_ratings_are_accepted(self):
+        for rating in ("A+", "A", "B", "C"):
+            payload = approved_payload()
+            payload["eligible_new_doctors"][0]["rating"] = rating
+            eligible, _ = guarded.validate_preflight(payload)
+            self.assertEqual(eligible[0]["rating"], rating)
+
+    def test_null_or_invalid_rating_blocks_eligible_row(self):
+        for rating in (None, "", "X", "unknown"):
+            payload = approved_payload()
+            payload["eligible_new_doctors"][0]["rating"] = rating
+            with self.assertRaises(ValueError):
+                guarded.validate_preflight(payload)
+
+    def test_atomic_rollback_guard_is_present(self):
+        source = MODULE_PATH.read_text(encoding="utf-8")
+        self.assertIn("conn.rollback()", source)
+        self.assertIn("conn.commit()", source)
 
 
 if __name__ == "__main__":
