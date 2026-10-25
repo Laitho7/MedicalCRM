@@ -26,5 +26,15 @@ class ConsolidatedScopeTests(unittest.TestCase):
         self.assertIn('EXCLUDE_WHOLE_CONFLICTING_GROUP', script)
         self.assertIn('RETAIN_ONE_IDENTICAL_SOURCE_ROW', script)
         self.assertIn('excluded_duplicate_source', script)
+        self.assertIn('duplicate_groups_definition', script)
+
+    def test_apply_guard_requires_current_scope_and_exclusions(self):
+        script = (Path(__file__).resolve().parents[1] / 'ops/apply_consolidated_add_candidates_guarded.py').read_text(encoding='utf-8')
+        self.assertIn("len(eligible)!=43", script)
+        self.assertIn("sum(r.get('customer_type')=='doctor' for r in eligible)!=27", script)
+        self.assertIn("sum(r.get('customer_type')=='pharmacy' for r in eligible)!=16", script)
+        self.assertIn("{'U0217','U0244'} & eligible_ids", script)
+        self.assertIn("not {'U0217','U0244'} <= excluded_ids", script)
+        self.assertIn('Post-commit existing-record snapshot changed', script)
 
 if __name__=='__main__': unittest.main()

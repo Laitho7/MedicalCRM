@@ -11,12 +11,13 @@ def sha(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def manifest(p): return json.loads(Path(p).read_text(encoding='utf-8-sig'))
 def norm(v): return ' '.join(re.sub(r'[^\w\u0600-\u06ff]+',' ',str(v or '').casefold().translate(str.maketrans({'أ':'ا','إ':'ا','آ':'ا','ى':'ي','ة':'ه'}))).split())
 def phone(v): return re.sub(r'\D','',str(v or ''))
-def snapshot(c):
+def snapshot(c, exclude_ids=()):
  c.execute("SELECT 'doctor',id,name,rating FROM crm_doctor UNION ALL SELECT 'pharmacy',id,name,rating FROM crm_pharmacy ORDER BY 1,2")
- return hashlib.sha256(json.dumps(c.fetchall(),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+ excluded=set(exclude_ids); rows=[row for row in c.fetchall() if (row[0],row[1]) not in excluded]
+ return hashlib.sha256(json.dumps(rows,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 def main():
- p=Path(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON','reconciliation/consolidated-add-candidate-preflight/consolidated-add-candidate-preflight.json')); d=json.loads(p.read_text(encoding='utf-8')); c=d['counts']; eligible=(d.get('eligible_new_doctors') or [])+(d.get('eligible_new_pharmacies') or []); excluded=(d.get('excluded_possible_existing') or [])+(d.get('excluded_missing_required_fields') or [])+(d.get('excluded_non_unique_reference') or [])+(d.get('excluded_duplicate_source') or [])
- if int(c.get('source_proposed_new',-1))!=63 or len(eligible)!=int(c.get('eligible',-1)) or len(eligible)+len(excluded)!=63 or any(r.get('review_row_id')=='U0226' for r in eligible): raise SystemExit('Refused: frozen consolidated preflight scope/counts invalid.')
+ p=Path(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON','reconciliation/consolidated-add-candidate-preflight/consolidated-add-candidate-preflight.json')); d=json.loads(p.read_text(encoding='utf-8')); c=d['counts']; eligible=(d.get('eligible_new_doctors') or [])+(d.get('eligible_new_pharmacies') or []); excluded=(d.get('excluded_possible_existing') or [])+(d.get('excluded_missing_required_fields') or [])+(d.get('excluded_non_unique_reference') or [])+(d.get('excluded_duplicate_source') or []); eligible_ids={r.get('review_row_id') for r in eligible}; excluded_ids={r.get('review_row_id') for r in excluded}
+ if int(c.get('source_proposed_new',-1))!=63 or len(eligible)!=43 or len(eligible)!=int(c.get('eligible',-1)) or sum(r.get('customer_type')=='doctor' for r in eligible)!=27 or sum(r.get('customer_type')=='pharmacy' for r in eligible)!=16 or len(eligible)+len(excluded)!=63 or any(r.get('review_row_id')=='U0226' for r in eligible) or {'U0217','U0244'} & eligible_ids or not {'U0217','U0244'} <= excluded_ids: raise SystemExit('Refused: frozen consolidated preflight scope/counts/exclusions invalid.')
  if any(len(g.get('review_row_ids',[]))>1 and g.get('action')=='RETAIN_ONE_IDENTICAL_SOURCE_ROW' and g.get('retained_review_row_id') not in [r.get('review_row_id') for r in eligible] for g in d.get('duplicate_source_candidates',[])): raise SystemExit('Refused: duplicate group retained row is not eligible.')
  if os.environ.get('CONSOLIDATED_PREFLIGHT_SHA256','').lower()!=sha(p): raise SystemExit('Refused: preflight hash mismatch.')
  expected=f"CREATE_EXACTLY_{len(eligible)}_FINAL_ADD_CANDIDATES_APPROVED"
@@ -39,10 +40,17 @@ def main():
     cur.execute(f"INSERT INTO {table} (name,area_id,representative_id,address,phone,rating,operational_status) VALUES (%s,%s,%s,%s,%s,%s,'ACTIVE') RETURNING id",values)
     created.append({'review_row_id':s['review_row_id'],'customer_type':s['customer_type'],'id':cur.fetchone()[0]})
    if len(created)!=len(eligible): raise RuntimeError('Created-count mismatch before commit')
-   after=snapshot(cur)
    expected_existing=before
+   created_keys={(x['customer_type'],x['id']) for x in created}
+   if snapshot(cur, created_keys)!=before: raise RuntimeError('Existing-record snapshot changed before commit')
   conn.commit()
  except Exception: conn.rollback(); raise
  finally: conn.close()
+ verify=psycopg2.connect(url); verify.set_session(readonly=True,autocommit=False)
+ try:
+  with verify.cursor() as cur:
+   cur.execute('SET TRANSACTION READ ONLY')
+   if snapshot(cur, {(x['customer_type'],x['id']) for x in created})!=expected_existing: raise RuntimeError('Post-commit existing-record snapshot changed')
+ finally: verify.rollback(); verify.close()
  out=ROOT/'reconciliation/consolidated-add-candidate-apply-verification'; out.mkdir(parents=True,exist_ok=True); (out/'verification.json').write_text(json.dumps({'created':created,'counts':{'created':len(created),'doctors':sum(x['customer_type']=='doctor' for x in created),'pharmacies':sum(x['customer_type']=='pharmacy' for x in created)},'existing_snapshot_before':expected_existing,'safety':{'existing_records_altered':False,'deletions':False,'merges':False,'reports_changed':False}},ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 if __name__=='__main__': main()
