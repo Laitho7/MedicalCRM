@@ -6,7 +6,10 @@ param(
 Set-StrictMode -Version Latest; $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path; $preflight=Join-Path $root 'reconciliation\add-later-preflight\add-later-preflight.json'; $python=Join-Path $root 'backend\venv\Scripts\python.exe'; if(-not(Test-Path $python)){ $python='python' }
 function Assert-Backup([string]$Archive,[string]$Manifest){
- $a=Get-Item -LiteralPath (Resolve-Path -LiteralPath $Archive).Path; $m=Get-Content -LiteralPath (Resolve-Path -LiteralPath $Manifest).Path -Raw -Encoding UTF8 | ConvertFrom-Json
+ $a=Get-Item -LiteralPath (Resolve-Path -LiteralPath $Archive).Path
+ $manifestText=[IO.File]::ReadAllText((Resolve-Path -LiteralPath $Manifest).Path,[Text.Encoding]::UTF8)
+ if($manifestText.Length -gt 0 -and $manifestText[0] -eq [char]0xFEFF){$manifestText=$manifestText.Substring(1)}
+ $m=$manifestText | ConvertFrom-Json
  if($a.PSIsContainer -or $a.Length -le 0){throw 'Backup archive is missing, empty, or not a file.'}
  if([string]$m.filename -cne $a.Name){throw 'Backup filename does not match manifest.'}
  if([Int64]$m.size_bytes -ne $a.Length){throw 'Backup size does not match manifest.'}

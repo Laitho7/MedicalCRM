@@ -13,6 +13,7 @@ def ns(a,b):
  x,y=toks(a),toks(b); return max((len(x&y)/len(x|y),len(x&y)/min(len(x),len(y))*.94) if x and y else (0,))
 def ph(v): return re.sub(r'\D','',str(v or '').translate(DIG))
 def digest(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+def read_manifest(path): return json.loads(Path(path).read_text(encoding='utf-8-sig'))
 def rows(c): return [dict(zip([d.name for d in c.description],r)) for r in c.fetchall()]
 def live(c):
  out=[]
@@ -41,7 +42,7 @@ def main():
  if any(str(r.get('review_row_id')) in excluded_ids for r in eligible): raise SystemExit('Refused: an excluded source row entered the creation path.')
  if os.getenv('ADD_LATER_PREFLIGHT_SHA256','').lower()!=digest(PREF): raise SystemExit('Refused: preflight hash mismatch.')
  if os.getenv('ADD_LATER_CONFIRMATION')!='CREATE_EXACTLY_48_APPROVED_NEW_CUSTOMERS': raise SystemExit('Refused: confirmation mismatch.')
- arc=Path(os.environ['ADD_LATER_BACKUP_ARCHIVE']); man=Path(os.environ['ADD_LATER_BACKUP_MANIFEST']); m=json.loads(man.read_text(encoding='utf8'))
+ arc=Path(os.environ['ADD_LATER_BACKUP_ARCHIVE']); man=Path(os.environ['ADD_LATER_BACKUP_MANIFEST']); m=read_manifest(man)
  if m.get('filename')!=arc.name or int(m.get('size_bytes',-1))!=arc.stat().st_size or str(m.get('sha256','')).lower()!=digest(arc) or (datetime.now().timestamp()-arc.stat().st_mtime)>86400: raise SystemExit('Refused: backup archive/manifest is invalid or stale.')
  url=os.environ['ADD_LATER_DATABASE_URL']; p=urlparse(url)
  if p.scheme.lower() not in {'postgres','postgresql'} or not p.hostname: raise SystemExit('Refused: PostgreSQL URL required.')
