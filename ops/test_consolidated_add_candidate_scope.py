@@ -21,4 +21,10 @@ class ConsolidatedScopeTests(unittest.TestCase):
         self.assertEqual(sum(r['group']=='UNRATED' for r in proposed),53)
         self.assertEqual(sum(r['group'] in {'EXPLICIT_SOURCE_RESOLVED','B_PLUS_MAPPED_TO_B'} for r in proposed),10)
 
+    def test_duplicate_group_requires_conflict_exclusion_or_single_identical_retention(self):
+        script = (Path(__file__).resolve().parents[1] / 'ops/consolidated_add_candidate_preflight.py').read_text(encoding='utf-8')
+        self.assertIn('EXCLUDE_WHOLE_CONFLICTING_GROUP', script)
+        self.assertIn('RETAIN_ONE_IDENTICAL_SOURCE_ROW', script)
+        self.assertIn('excluded_duplicate_source', script)
+
 if __name__=='__main__': unittest.main()

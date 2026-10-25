@@ -15,8 +15,9 @@ def snapshot(c):
  c.execute("SELECT 'doctor',id,name,rating FROM crm_doctor UNION ALL SELECT 'pharmacy',id,name,rating FROM crm_pharmacy ORDER BY 1,2")
  return hashlib.sha256(json.dumps(c.fetchall(),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 def main():
- p=Path(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON','reconciliation/consolidated-add-candidate-preflight/consolidated-add-candidate-preflight.json')); d=json.loads(p.read_text(encoding='utf-8')); c=d['counts']; eligible=(d.get('eligible_new_doctors') or [])+(d.get('eligible_new_pharmacies') or [])
- if int(c.get('source_proposed_new',-1))!=63 or len(eligible)!=int(c.get('eligible',-1)) or any(r.get('review_row_id')=='U0226' for r in eligible): raise SystemExit('Refused: frozen consolidated preflight scope/counts invalid.')
+ p=Path(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON','reconciliation/consolidated-add-candidate-preflight/consolidated-add-candidate-preflight.json')); d=json.loads(p.read_text(encoding='utf-8')); c=d['counts']; eligible=(d.get('eligible_new_doctors') or [])+(d.get('eligible_new_pharmacies') or []); excluded=(d.get('excluded_possible_existing') or [])+(d.get('excluded_missing_required_fields') or [])+(d.get('excluded_non_unique_reference') or [])+(d.get('excluded_duplicate_source') or [])
+ if int(c.get('source_proposed_new',-1))!=63 or len(eligible)!=int(c.get('eligible',-1)) or len(eligible)+len(excluded)!=63 or any(r.get('review_row_id')=='U0226' for r in eligible): raise SystemExit('Refused: frozen consolidated preflight scope/counts invalid.')
+ if any(len(g.get('review_row_ids',[]))>1 and g.get('action')=='RETAIN_ONE_IDENTICAL_SOURCE_ROW' and g.get('retained_review_row_id') not in [r.get('review_row_id') for r in eligible] for g in d.get('duplicate_source_candidates',[])): raise SystemExit('Refused: duplicate group retained row is not eligible.')
  if os.environ.get('CONSOLIDATED_PREFLIGHT_SHA256','').lower()!=sha(p): raise SystemExit('Refused: preflight hash mismatch.')
  expected=f"CREATE_EXACTLY_{len(eligible)}_FINAL_ADD_CANDIDATES_APPROVED"
  if os.environ.get('CONSOLIDATED_APPLY_CONFIRMATION')!=expected: raise SystemExit('Refused: exact confirmation mismatch.')
