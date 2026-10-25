@@ -21,10 +21,24 @@ def live(c):
  return out
 def match(s,x):
  a,b=ph(s.get('source_phone')),ph(x.get('phone')); phone=bool(a and b and (a[-9:]==b[-9:] or a[-7:]==b[-7:])); name=ns(s.get('source_name'),x.get('name')); addr=ns(s.get('source_address'),x.get('address')); area=ns(s.get('source_area'),x.get('area')); return phone or name>=.90 or (name>=.75 and (addr>=.70 or area>=.85))
+EXPECTED_PREFLIGHT={'source_add_later':64,'eligible':48,'eligible_doctors':41,'eligible_pharmacies':7,'excluded_possible_existing':16,'excluded_missing_required_fields':0,'duplicate_groups':0}
+def validate_preflight(d):
+ counts=d.get('counts') or {}
+ if any(int(counts.get(k,-1)) != v for k,v in EXPECTED_PREFLIGHT.items()): raise ValueError('Refused: immutable preflight counts do not match 64/48/41/7/16/0/0.')
+ doctors=d.get('eligible_new_doctors') or []; pharmacies=d.get('eligible_new_pharmacies') or []; excluded=d.get('excluded_possible_existing') or []; missing=d.get('excluded_missing_required_fields') or []; dup=d.get('duplicate_source_candidates') or []
+ eligible=doctors+pharmacies
+ if len(doctors)!=41 or len(pharmacies)!=7 or len(excluded)!=16 or missing or dup: raise ValueError('Refused: preflight eligible/exclusion lists do not match the approved scope.')
+ eligible_ids=[str(r.get('review_row_id','')) for r in eligible]; excluded_ids=[str(r.get('review_row_id','')) for r in excluded]
+ if len(set(eligible_ids))!=48 or len(set(excluded_ids))!=16 or set(eligible_ids)&set(excluded_ids): raise ValueError('Refused: eligible and excluded source rows are not disjoint and unique.')
+ all_rows=eligible+excluded
+ if len(all_rows)!=64 or len({(r.get('source_file'),r.get('source_sheet'),r.get('source_row')) for r in all_rows})!=64: raise ValueError('Refused: source row set is not exactly 64 unique rows.')
+ required=('review_row_id','source_file','source_sheet','source_row','customer_type','source_name','representative_name','source_area')
+ if any(any(not str(r.get(k,'')).strip() for k in required) for r in all_rows): raise ValueError('Refused: a source row is missing immutable identity fields.')
+ if any(r.get('customer_type') not in {'doctor','pharmacy'} for r in eligible): raise ValueError('Refused: unsupported eligible customer type.')
+ return eligible, set(excluded_ids)
 def main():
- d=json.loads(PREF.read_text(encoding='utf8')); eligible=d.get('eligible_new_doctors',[])+d.get('eligible_new_pharmacies',[])
- if len(eligible)!=48 or len(d.get('eligible_new_doctors',[]))!=41 or len(d.get('eligible_new_pharmacies',[]))!=7: raise SystemExit('Refused: scope is not exactly 41 doctors and 7 pharmacies.')
- if d.get('excluded_possible_existing') or d.get('excluded_missing_required_fields'): raise SystemExit('Refused: exclusions or missing fields are present.')
+ d=json.loads(PREF.read_text(encoding='utf8')); eligible, excluded_ids=validate_preflight(d)
+ if any(str(r.get('review_row_id')) in excluded_ids for r in eligible): raise SystemExit('Refused: an excluded source row entered the creation path.')
  if os.getenv('ADD_LATER_PREFLIGHT_SHA256','').lower()!=digest(PREF): raise SystemExit('Refused: preflight hash mismatch.')
  if os.getenv('ADD_LATER_CONFIRMATION')!='CREATE_EXACTLY_48_APPROVED_NEW_CUSTOMERS': raise SystemExit('Refused: confirmation mismatch.')
  arc=Path(os.environ['ADD_LATER_BACKUP_ARCHIVE']); man=Path(os.environ['ADD_LATER_BACKUP_MANIFEST']); m=json.loads(man.read_text(encoding='utf8'))
