@@ -10,6 +10,7 @@ OUT = ROOT / "reconciliation" / "rating-resolution"
 APPROVED_OVERRIDES = {
     "U0004": {"customer_type": "pharmacy", "name": "سوسن", "representative": "Alaa Alashkar", "area": "يبرود", "approved_rating": "A", "reason": "use Cosmetics classification, not the general classification."}
 }
+APPROVED_EXISTING = {"U0226": {"existing_id": 220, "existing_rating": "A+", "reason": "Confirmed existing-record match; do not create, modify, or duplicate."}}
 
 def main() -> None:
     audit = json.loads(SRC.read_text(encoding="utf-8"))
@@ -24,7 +25,10 @@ def main() -> None:
         status = r["overall_rating_source_status"]
         source = source_rows[r["review_row_id"]]
         override = APPROVED_OVERRIDES.get(r["review_row_id"])
-        if override:
+        existing = APPROVED_EXISTING.get(r["review_row_id"])
+        if existing:
+            group, proposed, reason = "RECLASSIFIED_EXISTING_MATCH", "", existing["reason"]
+        elif override:
             group, proposed, reason = "EXPLICIT_SOURCE_RESOLVED", override["approved_rating"], override["reason"]
         elif status == "CONFLICTING_EXPLICIT_RATINGS":
             group, proposed, reason = "STILL_UNRESOLVED_CONFLICTING", "", "Conflicting explicit rating-like fields; deliberately excluded without inference."
@@ -34,6 +38,8 @@ def main() -> None:
             group, proposed, reason = "B_PLUS_MAPPED_TO_B", "B", "Business rule maps explicit source B+ to B; no other rating is inferred."
         elif status == "X_OR_UNKNOWN":
             group, proposed, reason = "UNRATED", "UNRATED", "Explicit X/unknown source value maps to UNRATED (غير مقيّم)."
+        elif status == "NO_RATING_LIKE_SOURCE_VALUE":
+            group, proposed, reason = "UNRATED", "UNRATED", "Approved explicit UNRATED decision; no rating inferred."
         else:
             group, proposed, reason = "STILL_UNRESOLVED_CONFLICTING", "", "No source rating found; pending the separate unexecuted read-only identity/rating resolver."
         rows.append({
@@ -47,6 +53,7 @@ def main() -> None:
             "existing_candidates": source.get("candidates", []),
             "production_resolution": "NOT_RUN_READ_ONLY_ONLY",
             "approved_override": override or {},
+            "approved_existing_match": existing or {},
         })
     counts = {}
     for r in rows: counts[r["group"]] = counts.get(r["group"], 0) + 1
