@@ -2,7 +2,7 @@ import uuid
 
 from django.contrib.auth.models import User
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from rest_framework import serializers
@@ -28,6 +28,7 @@ from .models import (
 )
 from .services import next_recurrence_date
 from .permissions import area_in_user_scope, allowed_governorates, manager_can_access_representative
+from .report_scope import apply_report_request_filters, report_owner_representative_q
 
 def get_user_role_for_serializer(user):
     if not user or not user.is_authenticated:
@@ -390,12 +391,21 @@ class RepresentativeSerializer(serializers.ModelSerializer):
         role = get_user_role_for_serializer(user)
         if role not in {"manager", "general_manager", "report_monitor"}:
             return 0
-        return VisitReport.objects.filter(
-            representative=obj,
-            is_draft=False,
-        ).filter(
-            ~Q(user_states__user=user, user_states__is_read=True)
-        ).distinct().count()
+        queryset = apply_report_request_filters(
+            VisitReport.objects.all(),
+            request,
+            user,
+            default_submitted=True,
+            exclude_representative=True,
+        ).filter(report_owner_representative_q(obj.id))
+        read_state = VisitReportUserState.objects.filter(
+            report_id=OuterRef("pk"),
+            user=user,
+            is_read=True,
+        )
+        return queryset.annotate(_viewer_has_read=Exists(read_state)).filter(
+            _viewer_has_read=False,
+        ).count()
 
     def validate_area_name(self, value):
         return value.strip()
@@ -903,6 +913,8 @@ class VisitReportSerializer(serializers.ModelSerializer):
     )
 
     representative_name = serializers.SerializerMethodField()
+    report_owner_representative = serializers.SerializerMethodField()
+    report_owner_representative_name = serializers.SerializerMethodField()
     customer_name = serializers.SerializerMethodField()
     customer_type = serializers.SerializerMethodField()
     customer_area_name = serializers.SerializerMethodField()
@@ -928,6 +940,8 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "governorate",
             "representative",
             "representative_name",
+            "report_owner_representative",
+            "report_owner_representative_name",
             "visit_date",
             "report",
             "is_draft",
@@ -945,10 +959,28 @@ class VisitReportSerializer(serializers.ModelSerializer):
         ]
 
     def get_representative_name(self, obj):
-        if not obj.representative:
+        representative = self._report_owner(obj)
+        if not representative:
             return None
 
-        user = obj.representative.user
+        user = representative.user
+        return user.get_full_name() or user.username
+
+    def _report_owner(self, obj):
+        if obj.representative:
+            return obj.representative
+        customer = obj.doctor or obj.pharmacy
+        return customer.representative if customer else None
+
+    def get_report_owner_representative(self, obj):
+        representative = self._report_owner(obj)
+        return representative.id if representative else None
+
+    def get_report_owner_representative_name(self, obj):
+        representative = self._report_owner(obj)
+        if not representative:
+            return None
+        user = representative.user
         return user.get_full_name() or user.username
 
     def get_customer_name(self, obj):
@@ -980,15 +1012,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
         return customer.rating
 
     def get_governorate(self, obj):
-        representative = obj.representative
-        if representative is None:
-            representative = (
-                obj.doctor.representative
-                if obj.doctor
-                else obj.pharmacy.representative
-                if obj.pharmacy
-                else None
-            )
+        representative = self._report_owner(obj)
         return representative.governorate if representative else None
 
     def _user_state(self, obj):

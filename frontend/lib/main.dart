@@ -7,6 +7,7 @@ import 'core/auth_storage.dart';
 import 'core/reference_data_cache.dart';
 import 'core/paged_response.dart';
 import 'core/report_state_merge.dart';
+import 'core/report_request_gate.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/gift_history/gift_history_models.dart';
@@ -8464,32 +8465,47 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String selectedView = 'recent';
   String? selectedGovernorate;
   List<Map<String, dynamic>> governorates = [];
-  int unreadCount = 0;
-  int bookmarkedCount = 0;
+  int? unreadCount;
+  int? totalCount;
+  int? bookmarkedCount;
   int? selectedRepresentativeId;
   String searchText = '';
   bool selectionMode = false;
   final Set<int> selectedReportIds = <int>{};
-  Future<Map<String, dynamic>>? _referenceDataLoad;
   Timer? _searchDebounce;
+  Timer? _reportRefreshTimer;
   static const _pageSize = 25;
   int reportsPage = 1;
   bool hasMoreReports = true;
   bool loadingMoreReports = false;
-  int _reportsRequestGeneration = 0;
+  final ReportRequestGate _reportsRequestGate = ReportRequestGate();
+  String? _lastReportQuerySignature;
+  final ScrollController _reportsScrollController = ScrollController();
   final ReportStateMergeStore _reportStateStore = ReportStateMergeStore();
 
   @override
   void initState() {
     super.initState();
     _loadReports();
+    _reportRefreshTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) {
+        if (!mounted || isLoading || loadingMoreReports) return;
+        _loadReports();
+      },
+    );
   }
 
   Future<void> _loadReports({bool reset = true}) async {
+    if (!reset && (loadingMoreReports || !hasMoreReports)) return;
     final requestStateVersion = _reportStateStore.captureVersion();
-    final generation = reset
-        ? ++_reportsRequestGeneration
-        : _reportsRequestGeneration;
+    final querySignature = _reportQuery(includePaging: false);
+    final preserveLoadedRows =
+        reset &&
+        _lastReportQuerySignature == querySignature &&
+        _reportStateStore.rows.isNotEmpty;
+    final generation = _reportsRequestGate.begin();
+    final requestPage = reset ? 1 : reportsPage;
     if (reset) {
       reportsPage = 1;
       hasMoreReports = true;
@@ -8500,21 +8516,13 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         });
       }
     } else {
-      if (loadingMoreReports || !hasMoreReports) return;
       if (mounted) setState(() => loadingMoreReports = true);
     }
     try {
-      final reportPath =
-          '/reports/?view=$selectedView'
-          '${selectedGovernorate == null ? '' : '&governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}'}'
-          '${selectedRepresentativeId == null ? '' : '&representative=$selectedRepresentativeId'}'
-          '&page=$reportsPage&page_size=$_pageSize'
-          '${selectedType == 'All' ? '' : '&customer_type=${selectedType.toLowerCase()}'}'
-          '${searchText.trim().isEmpty ? '' : '&search=${Uri.encodeQueryComponent(searchText.trim())}'}';
-      final referenceLoad = _referenceDataLoad ??= _loadReportReferenceData();
+      final reportPath = '/reports/?${_reportQuery(page: requestPage)}';
       final responses = await Future.wait([
         apiClient.get(reportPath),
-        referenceLoad,
+        _loadReportReferenceData(querySignature),
       ]);
       final reportResponse = responses[0] as http.Response;
       if (reportResponse.statusCode != 200) throw Exception();
@@ -8533,28 +8541,56 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         }
         return !isDraft;
       }).toList();
-      if (generation != _reportsRequestGeneration) return;
+      if (!_reportsRequestGate.isCurrent(generation)) return;
       final reference = responses[1] as Map<String, dynamic>;
       final loadedRepresentatives =
           reference['representatives'] as List<Map<String, dynamic>>;
       final metadata = reference['metadata'] as Map<String, dynamic>;
       final loadedGovernorates = _decodeApiList(metadata['governorates']);
+      final loadedTotalCount = _asInt(metadata['total_count']);
+      if (page.total != null &&
+          loadedTotalCount != null &&
+          page.total != loadedTotalCount) {
+        // The list and metadata endpoints can observe a new report between
+        // requests. Do not commit a mixed snapshot with stale counters.
+        if (mounted && _reportsRequestGate.isCurrent(generation)) {
+          unawaited(_loadReports(reset: reset));
+        }
+        return;
+      }
       if (!mounted) return;
       final stateChangedWhileLoading =
           _reportStateStore.captureVersion() != requestStateVersion;
+      if (stateChangedWhileLoading) {
+        // Do not expose a newer list with counters from a response that may
+        // predate a viewer-specific read/bookmark change. Retry the complete
+        // list-plus-metadata cycle instead.
+        if (mounted && _reportsRequestGate.isCurrent(generation)) {
+          unawaited(_loadReports(reset: reset));
+        }
+        return;
+      }
       setState(() {
         reports = _reportStateStore.mergePage(
           loadedReports,
-          reset: reset,
+          reset: reset && !preserveLoadedRows,
+          prepend: preserveLoadedRows,
           requestVersion: requestStateVersion,
         );
         hasMoreReports = page.hasMore;
-        if (page.hasMore) reportsPage += 1;
-        if (!stateChangedWhileLoading) {
-          representatives = loadedRepresentatives;
-          governorates = loadedGovernorates;
-          unreadCount = _asInt(metadata['unread_count']) ?? 0;
-          bookmarkedCount = _asInt(metadata['bookmarked_count']) ?? 0;
+        if (reset) {
+          reportsPage = page.hasMore ? 2 : 1;
+        } else if (page.hasMore) {
+          reportsPage += 1;
+        }
+        representatives = loadedRepresentatives;
+        governorates = loadedGovernorates;
+        final loadedUnreadCount = _asInt(metadata['unread_count']);
+        final loadedBookmarkedCount = _asInt(metadata['bookmarked_count']);
+        if (loadedUnreadCount != null) unreadCount = loadedUnreadCount;
+        if (loadedTotalCount != null) totalCount = loadedTotalCount;
+        if (loadedBookmarkedCount != null) {
+          bookmarkedCount = loadedBookmarkedCount;
         }
         if (selectedRepresentativeId != null &&
             !representatives.any(
@@ -8564,10 +8600,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         }
         isLoading = false;
         loadingMoreReports = false;
+        _lastReportQuerySignature = querySignature;
+        errorMessage = null;
       });
     } catch (_) {
-      _referenceDataLoad = null;
-      if (!mounted || generation != _reportsRequestGeneration) return;
+      if (!mounted || !_reportsRequestGate.isCurrent(generation)) return;
       setState(() {
         isLoading = false;
         loadingMoreReports = false;
@@ -8588,7 +8625,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
               : report['customer_type'] == 'pharmacy');
       final matchesRepresentative =
           selectedRepresentativeId == null ||
-          _asInt(report['representative']) == selectedRepresentativeId;
+          _asInt(
+                report['report_owner_representative'] ?? report['representative'],
+              ) ==
+              selectedRepresentativeId;
       final searchable = [
         report['customer_name'],
         report['representative_name'],
@@ -8602,13 +8642,34 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _reportRefreshTimer?.cancel();
+    _reportsScrollController.dispose();
     super.dispose();
   }
 
-  Future<Map<String, dynamic>> _loadReportReferenceData() async {
+  String _reportQuery({int? page, bool includePaging = true}) {
+    final query = <String>['view=$selectedView'];
+    if (selectedGovernorate != null) {
+      query.add('governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}');
+    }
+    if (selectedRepresentativeId != null) {
+      query.add('representative=$selectedRepresentativeId');
+    }
+    if (selectedType != 'All') query.add('customer_type=${selectedType.toLowerCase()}');
+    if (searchText.trim().isNotEmpty) {
+      query.add('search=${Uri.encodeQueryComponent(searchText.trim())}');
+    }
+    if (includePaging) {
+      query.add('page=${page ?? reportsPage}');
+      query.add('page_size=$_pageSize');
+    }
+    return query.join('&');
+  }
+
+  Future<Map<String, dynamic>> _loadReportReferenceData(String query) async {
     final responses = await Future.wait([
-      apiClient.get('/representatives/'),
-      apiClient.get('/reports/metadata/'),
+      apiClient.get('/representatives/?$query'),
+      apiClient.get('/reports/metadata/?$query'),
     ]);
     if (responses.any((response) => response.statusCode != 200))
       throw Exception();
@@ -8666,7 +8727,6 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       }
       if (confirmedRead != null) report['is_read'] = confirmedRead;
       if (confirmedBookmarked != null) report['is_bookmarked'] = confirmedBookmarked;
-      _referenceDataLoad = null;
     }
     if (mounted) {
       setState(() {
@@ -8674,14 +8734,18 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
           _changeUnreadCounts(report, confirmedRead ? -1 : 1);
         }
         if (confirmedBookmarked != null && wasBookmarked != confirmedBookmarked) {
-          bookmarkedCount += confirmedBookmarked ? 1 : -1;
+          if (bookmarkedCount != null) {
+            bookmarkedCount = bookmarkedCount! + (confirmedBookmarked ? 1 : -1);
+          }
         }
       });
     }
   }
 
   void _changeUnreadCounts(Map<String, dynamic> report, int delta) {
-    unreadCount = (unreadCount + delta).clamp(0, 1 << 30) as int;
+    if (unreadCount != null) {
+      unreadCount = (unreadCount! + delta).clamp(0, 1 << 30);
+    }
     final governorate = report['governorate']?.toString();
     for (final row in governorates) {
       if (row['name']?.toString() == governorate) {
@@ -8689,7 +8753,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         row['unread_count'] = (count + delta).clamp(0, 1 << 30);
       }
     }
-    final representativeId = _asInt(report['representative']);
+    final representativeId = _asInt(
+      report['report_owner_representative'] ?? report['representative'],
+    );
     for (final row in representatives) {
       if (_asInt(row['id']) == representativeId) {
         final count = _asInt(row['unread_report_count']) ?? 0;
@@ -8798,7 +8864,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       setState(() {
         reports.removeWhere((item) => _asInt(item['id']) == id);
         if (report['is_read'] != true) {
-          unreadCount = unreadCount > 0 ? unreadCount - 1 : 0;
+          if (unreadCount != null) {
+            unreadCount = unreadCount! > 0 ? unreadCount! - 1 : 0;
+          }
           final governorate = report['governorate']?.toString();
           for (final row in governorates) {
             if (row['name']?.toString() == governorate) {
@@ -8806,7 +8874,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
               row['unread_count'] = count > 0 ? count - 1 : 0;
             }
           }
-          final representativeId = _asInt(report['representative']);
+          final representativeId = _asInt(
+            report['report_owner_representative'] ?? report['representative'],
+          );
           for (final row in representatives) {
             if (_asInt(row['id']) == representativeId) {
               final count = _asInt(row['unread_report_count']) ?? 0;
@@ -8814,8 +8884,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
             }
           }
         }
-        if (report['is_bookmarked'] == true && bookmarkedCount > 0) {
-          bookmarkedCount--;
+        if (report['is_bookmarked'] == true &&
+            bookmarkedCount != null &&
+            bookmarkedCount! > 0) {
+          bookmarkedCount = bookmarkedCount! - 1;
         }
       });
       return true;
@@ -8838,7 +8910,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       appBar: AppBar(title: const Text('Reports')),
       body: isLoading && reports.isEmpty
           ? const Center(child: CircularProgressIndicator())
-          : errorMessage != null
+          : errorMessage != null && reports.isEmpty
           ? Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -8862,6 +8934,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
               child: RefreshIndicator(
                 onRefresh: _loadReports,
                 child: ListView(
+                  controller: _reportsScrollController,
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(16),
                   children: [
@@ -8894,7 +8967,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         ButtonSegment(value: 'all', label: Text('All Reports')),
                         ButtonSegment(
                           value: 'bookmarked',
-                          label: Text('Bookmarked ($bookmarkedCount)'),
+                          label: Text('Bookmarked (${bookmarkedCount ?? '—'})'),
                         ),
                       ],
                       selected: {selectedView},
@@ -8988,12 +9061,22 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     ),
                     const SizedBox(height: 20),
                     Text(
-                      '$unreadCount unread · ${filtered.length} Reports',
+                      '${unreadCount ?? '—'} unread · ${totalCount ?? '—'} Reports',
                       style: const TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
+                    if (errorMessage != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          errorMessage!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     if (widget.role == 'general_manager') ...[
                       Wrap(

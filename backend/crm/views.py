@@ -33,6 +33,10 @@ from .models import (
 )
 from .serializers import DoctorProfileSerializer, DoctorProfileRelationshipSerializer, ProductQuestionSerializer, ProductManagerSerializer
 from .services import create_notification_if_missing
+from .report_scope import (
+    apply_report_request_filters,
+    scope_report_queryset,
+)
 from .permissions import (
     CustomerEventAccessPermission,
     DashboardAccessPermission,
@@ -985,8 +989,6 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        role = get_user_role(user)
-
         queryset = VisitReport.objects.select_related(
             "doctor",
             "doctor__area",
@@ -1007,95 +1009,12 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             "product_questions",
         )
 
-        doctor_id = self.request.query_params.get("doctor_id")
-        pharmacy_id = self.request.query_params.get("pharmacy_id")
-        if doctor_id:
-            queryset = queryset.filter(doctor_id=doctor_id)
-        if pharmacy_id:
-            queryset = queryset.filter(pharmacy_id=pharmacy_id)
-        representative_id = self.request.query_params.get("representative")
-        if representative_id:
-            queryset = queryset.filter(representative_id=representative_id)
-
-        customer_type = self.request.query_params.get("customer_type")
-        if customer_type == "doctor":
-            queryset = queryset.filter(doctor__isnull=False)
-        elif customer_type == "pharmacy":
-            queryset = queryset.filter(pharmacy__isnull=False)
-
-        report_view = self.request.query_params.get("view")
-        if report_view in {"recent", "all", "bookmarked"}:
-            queryset = queryset.filter(is_draft=False)
-        if report_view == "recent":
-            queryset = queryset.filter(
-                visit_date__gte=timezone.localdate() - timedelta(days=6),
-                visit_date__lte=timezone.localdate(),
-            )
-        elif report_view == "bookmarked":
-            queryset = queryset.filter(
-                user_states__user=user,
-                user_states__is_bookmarked=True,
-            )
-
-        governorate = self.request.query_params.get("governorate")
-        if governorate:
-            if governorate == "Unspecified":
-                queryset = queryset.filter(
-                    Q(representative__isnull=False, representative__governorate__isnull=True)
-                    | Q(representative__isnull=False, representative__governorate="")
-                    | Q(
-                        representative__isnull=True,
-                        doctor__isnull=False,
-                        doctor__representative__governorate__isnull=True,
-                    )
-                    | Q(
-                        representative__isnull=True,
-                        doctor__isnull=False,
-                        doctor__representative__governorate="",
-                    )
-                    | Q(
-                        representative__isnull=True,
-                        pharmacy__isnull=False,
-                        pharmacy__representative__governorate__isnull=True,
-                    )
-                    | Q(
-                        representative__isnull=True,
-                        pharmacy__isnull=False,
-                        pharmacy__representative__governorate="",
-                    )
-                )
-            else:
-                queryset = queryset.filter(
-                    Q(representative__governorate=governorate)
-                    | Q(
-                        representative__isnull=True,
-                        doctor__representative__governorate=governorate,
-                    )
-                    | Q(
-                        representative__isnull=True,
-                        pharmacy__representative__governorate=governorate,
-                    )
-                )
-
-        if role == "general_manager":
-            return queryset
-
-        if role == "report_monitor":
-            return queryset.filter(is_draft=False)
-
-        if role == "manager":
-            return scope_manager_queryset(
-                queryset,
-                user,
-                ("representative", "doctor__representative", "pharmacy__representative"),
-            )
-
-        if role == "representative":
-            return queryset.filter(
-                representative__user=user,
-            )
-
-        return queryset.none()
+        queryset = apply_report_request_filters(
+            queryset,
+            self.request,
+            user,
+        )
+        return scope_report_queryset(queryset, user)
 
 
 class VisitReportDetailView(
@@ -1106,8 +1025,6 @@ class VisitReportDetailView(
 
     def get_queryset(self):
         user = self.request.user
-        role = get_user_role(user)
-
         queryset = VisitReport.objects.select_related(
             "doctor",
             "doctor__area",
@@ -1128,25 +1045,7 @@ class VisitReportDetailView(
             "product_questions",
         )
 
-        if role == "general_manager":
-            return queryset
-
-        if role == "report_monitor":
-            return queryset.filter(is_draft=False)
-
-        if role == "manager":
-            return scope_manager_queryset(
-                queryset,
-                user,
-                ("representative", "doctor__representative", "pharmacy__representative"),
-            )
-
-        if role == "representative":
-            return queryset.filter(
-                representative__user=user,
-            )
-
-        return queryset.none()
+        return scope_report_queryset(queryset, user)
 
     def perform_update(self, serializer):
         instance = serializer.save()
@@ -1161,7 +1060,6 @@ class VisitReportDetailView(
 
 
 def _manager_report_queryset(user):
-    role = get_user_role(user)
     queryset = VisitReport.objects.filter(is_draft=False).select_related(
         "doctor",
         "doctor__area",
@@ -1172,17 +1070,7 @@ def _manager_report_queryset(user):
         "representative__user",
         "representative__manager",
     )
-    if role == "general_manager":
-        return queryset
-    if role == "report_monitor":
-        return queryset
-    if role == "manager":
-        return scope_manager_queryset(
-            queryset,
-            user,
-            ("representative", "doctor__representative", "pharmacy__representative"),
-        )
-    return queryset.none()
+    return scope_report_queryset(queryset, user)
 
 
 REPORT_GOVERNORATES = (
@@ -1198,10 +1086,19 @@ class VisitReportMetadataView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        queryset = _manager_report_queryset(request.user)
-        states = VisitReportUserState.objects.filter(
-            user=request.user,
-            report__in=queryset,
+        base_queryset = _manager_report_queryset(request.user)
+        queryset = apply_report_request_filters(
+            base_queryset,
+            request,
+            request.user,
+            default_submitted=True,
+        )
+        governorate_queryset = apply_report_request_filters(
+            base_queryset,
+            request,
+            request.user,
+            default_submitted=True,
+            exclude_governorate=True,
         )
         role = get_user_role(request.user)
         if role == "general_manager":
@@ -1218,37 +1115,46 @@ class VisitReportMetadataView(APIView):
                 key=lambda value: REPORT_GOVERNORATES.index(value)
             )
 
-        counts = {name: 0 for name in visible_governorates}
         read_state = VisitReportUserState.objects.filter(
             report_id=OuterRef("pk"), user=request.user, is_read=True
         )
         unread_queryset = queryset.annotate(_viewer_has_read=Exists(read_state)).filter(
             _viewer_has_read=False
         )
-        # The metadata response only needs governorate values. Avoid building
-        # every report model (and its nested customer graph) just to count
-        # unread reports; authorization and filtering remain on `queryset`.
-        for report_id, representative_governorate, doctor_governorate, pharmacy_governorate in (
-            unread_queryset.values_list(
-                "id",
-                "representative__governorate",
-                "doctor__representative__governorate",
-                "pharmacy__representative__governorate",
+        governorate_counts = {}
+        for name in visible_governorates:
+            governorate_unread = (
+                governorate_queryset
+                .filter(
+                    # The same effective-owner rule is used by the list and
+                    # representative filters.  This query is intentionally
+                    # per governorate to avoid counting join duplicates.
+                    Q(representative__governorate=name)
+                    | Q(
+                        representative__isnull=True,
+                        doctor__representative__governorate=name,
+                    )
+                    | Q(
+                        representative__isnull=True,
+                        pharmacy__representative__governorate=name,
+                    )
+                )
+                .annotate(_viewer_has_read=Exists(read_state))
+                .filter(_viewer_has_read=False)
+                .distinct()
+                .count()
             )
-        ):
-            governorate = (
-                representative_governorate
-                or doctor_governorate
-                or pharmacy_governorate
-            )
-            if governorate in counts:
-                counts[governorate] += 1
+            governorate_counts[name] = governorate_unread
         return Response({
+            "total_count": queryset.count(),
             "unread_count": unread_queryset.count(),
-            "bookmarked_count": states.filter(is_bookmarked=True, report__in=queryset).count(),
+            "bookmarked_count": queryset.filter(
+                user_states__user=request.user,
+                user_states__is_bookmarked=True,
+            ).distinct().count(),
             "governorates": [
-                {"name": name, "unread_count": count}
-                for name, count in counts.items()
+                {"name": name, "unread_count": governorate_counts[name]}
+                for name in visible_governorates
             ],
         })
 
@@ -1293,7 +1199,7 @@ class VisitReportBulkReadView(APIView):
                 queryset.exclude(
                     user_states__user=request.user,
                     user_states__is_read=True,
-                ).values_list("id", flat=True)
+                ).distinct().values_list("id", flat=True)
             )
             existing_ids = set(
                 VisitReportUserState.objects.filter(

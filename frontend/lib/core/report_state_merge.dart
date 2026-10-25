@@ -23,9 +23,10 @@ class ReportStateMergeStore {
     Iterable<Map<String, dynamic>> incoming, {
     required bool reset,
     required int requestVersion,
+    bool prepend = false,
   }) {
     final byId = <int, Map<String, dynamic>>{};
-    if (!reset) {
+    if (!reset && !prepend) {
       for (final row in rows) {
         final id = _id(row);
         if (id != null) byId[id] = row;
@@ -49,6 +50,12 @@ class ReportStateMergeStore {
         _applyLocalState(row, id: id);
       }
       byId[id] = row;
+    }
+    if (prepend) {
+      for (final row in rows) {
+        final id = _id(row);
+        if (id != null && !byId.containsKey(id)) byId[id] = row;
+      }
     }
     rows
       ..clear()

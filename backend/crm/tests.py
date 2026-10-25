@@ -660,6 +660,104 @@ class ReportManagementTests(CRMAPITestCase):
             1,
         )
 
+    def test_tartus_filtered_counts_match_and_explain_historical_owner(self):
+        current_user = User.objects.create_user(
+            "tartus-current", password=self.password
+        )
+        current_rep = Representative.objects.create(
+            user=current_user,
+            manager=self.manager,
+            governorate="Tartus",
+        )
+        historical_user = User.objects.create_user(
+            "tartus-history", password=self.password
+        )
+        historical_rep = Representative.objects.create(
+            user=historical_user,
+            manager=self.manager,
+            governorate="Tartus",
+            is_active=False,
+        )
+        customer = Doctor.objects.create(
+            representative=current_rep,
+            area=self.area,
+            name="Tartus ownerless customer",
+        )
+        current = VisitReport.objects.create(
+            doctor=customer,
+            representative=current_rep,
+            visit_date=date(2026, 10, 20),
+            report="Current owner report",
+        )
+        fallback = VisitReport.objects.create(
+            doctor=customer,
+            representative=None,
+            visit_date=date(2026, 10, 20),
+            report="Ownerless fallback report",
+        )
+        historical = VisitReport.objects.create(
+            doctor=customer,
+            representative=historical_rep,
+            visit_date=date(2026, 10, 20),
+            report="Historical owner report",
+        )
+        VisitReportUserState.objects.create(
+            report=historical,
+            user=self.manager_user,
+            is_read=True,
+        )
+
+        self.authenticate(self.manager_user)
+        selected_params = {
+            "view": "all",
+            "governorate": "Tartus",
+            "representative": current_rep.id,
+            "page": 1,
+            "page_size": 10,
+        }
+        selected_list = self.client.get(
+            reverse("report-list-create"), selected_params
+        )
+        selected_metadata = self.client.get(
+            reverse("report-metadata"), selected_params
+        )
+        self.assertEqual(selected_list.data["count"], 2)
+        self.assertEqual(
+            {row["id"] for row in selected_list.data["results"]},
+            {current.id, fallback.id},
+        )
+        self.assertEqual(selected_metadata.data["total_count"], 2)
+        self.assertEqual(selected_metadata.data["unread_count"], 2)
+
+        governorate_params = {
+            "view": "all",
+            "governorate": "Tartus",
+            "page": 1,
+            "page_size": 10,
+        }
+        governorate_list = self.client.get(
+            reverse("report-list-create"), governorate_params
+        )
+        governorate_metadata = self.client.get(
+            reverse("report-metadata"), governorate_params
+        )
+        self.assertEqual(governorate_list.data["count"], 3)
+        self.assertEqual(governorate_metadata.data["total_count"], 3)
+        self.assertEqual(governorate_metadata.data["unread_count"], 2)
+        self.assertEqual(
+            {
+                row["id"] for row in governorate_list.data["results"]
+            } - {current.id, fallback.id},
+            {historical.id},
+        )
+        representatives = self.client.get(
+            reverse("representative-list-create"), selected_params
+        )
+        current_row = next(
+            row for row in representatives.data if row["id"] == current_rep.id
+        )
+        self.assertEqual(current_row["unread_report_count"], 2)
+
     def test_manager_can_delete_team_report_and_cascade_private_state(self):
         state = VisitReportUserState.objects.create(
             report=self.recent_report,

@@ -59,6 +59,8 @@ void main() {
     (tester) async {
       var isRead = false;
       final stateRequests = <bool>[];
+      Map<String, String>? reportQuery;
+      Map<String, String>? metadataQuery;
       final client = ApiClient(
         client: _Client((incoming) async {
           final path = incoming.url.path;
@@ -89,6 +91,7 @@ void main() {
             });
           }
           if (path == '/api/reports/') {
+            reportQuery = incoming.url.queryParameters;
             return _response([
               {
                 'id': 42,
@@ -116,7 +119,9 @@ void main() {
             ]);
           }
           if (path == '/api/reports/metadata/') {
+            metadataQuery = incoming.url.queryParameters;
             return _response({
+              'total_count': 1,
               'unread_count': isRead ? 0 : 1,
               'bookmarked_count': 0,
               'governorates': [
@@ -133,6 +138,10 @@ void main() {
         const MaterialApp(home: AdminRecentReportsPage()),
       );
       await tester.pumpAndSettle();
+      expect(reportQuery?['view'], 'recent');
+      expect(metadataQuery?['view'], 'recent');
+      expect(reportQuery?['customer_type'], metadataQuery?['customer_type']);
+      expect(find.text('1 unread · 1 Reports'), findsOneWidget);
       expect(find.text('A+'), findsOneWidget);
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
@@ -430,6 +439,67 @@ void main() {
       expect(deleted, isTrue);
       expect(find.text('Draft customer'), findsNothing);
       expect(find.text('0 Draft Reports'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'refresh displays a newly submitted report with its counters in one cycle',
+    (tester) async {
+      var cycle = 0;
+      final client = ApiClient(
+        client: _Client((incoming) async {
+          final path = incoming.url.path;
+          if (path == '/api/reports/') {
+            cycle++;
+            final id = cycle == 1 ? 51 : 52;
+            return _response([
+              {
+                'id': id,
+                'customer_name': cycle == 1 ? 'First report' : 'New report',
+                'customer_type': 'doctor',
+                'representative': 3,
+                'representative_name': 'Alaa Alashkar',
+                'governorate': 'Damascus',
+                'visit_date': '2026-10-01',
+                'report': 'Body',
+                'is_draft': false,
+                'is_read': false,
+                'is_bookmarked': false,
+              },
+            ]);
+          }
+          if (path == '/api/representatives/') {
+            return _response([
+              {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': cycle},
+            ]);
+          }
+          if (path == '/api/reports/metadata/') {
+            return _response({
+              'total_count': cycle,
+              'unread_count': cycle,
+              'bookmarked_count': 0,
+              'governorates': [
+                {'name': 'Damascus', 'unread_count': cycle},
+              ],
+            });
+          }
+          throw StateError('Unexpected request: $path');
+        }),
+      )..token = 'manager-token';
+      apiClient = client;
+
+      await tester.pumpWidget(
+        const MaterialApp(home: AdminRecentReportsPage()),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 unread · 1 Reports'), findsOneWidget);
+
+      await tester.drag(find.byType(ListView), const Offset(0, 500));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('New report'), findsOneWidget);
+      expect(find.text('2 unread · 2 Reports'), findsOneWidget);
     },
   );
 }

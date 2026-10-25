@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/paged_response.dart';
+import 'package:frontend/core/report_request_gate.dart';
 import 'package:frontend/core/report_state_merge.dart';
 
 void main() {
@@ -94,5 +95,30 @@ void main() {
       {'id': 12, 'is_read': true, 'is_bookmarked': false},
     ], reset: true, requestVersion: requestVersion);
     expect(store.rows.single['is_read'], isFalse);
+  });
+
+  test('same-filter refresh prepends new rows without dropping loaded pages', () {
+    final store = ReportStateMergeStore();
+    store.mergePage([
+      {'id': 2, 'is_read': true},
+      {'id': 3, 'is_read': false},
+    ], reset: true, requestVersion: 0);
+
+    final refreshed = store.mergePage([
+      {'id': 1, 'is_read': false},
+      {'id': 2, 'is_read': true},
+    ], reset: false, prepend: true, requestVersion: 0);
+
+    expect(refreshed.map((row) => row['id']).toList(), [1, 2, 3]);
+    expect(refreshed[1]['is_read'], isTrue);
+  });
+
+  test('older refresh responses cannot become current after a newer request', () {
+    final gate = ReportRequestGate();
+    final older = gate.begin();
+    final newer = gate.begin();
+
+    expect(gate.isCurrent(older), isFalse);
+    expect(gate.isCurrent(newer), isTrue);
   });
 }
