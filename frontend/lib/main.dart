@@ -2124,7 +2124,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                   ),
                   _InfoRow(
                     label: 'Rating',
-                    value: _displayValue(pharmacy['rating']),
+                    value: ratingDisplayLabel(_displayValue(pharmacy['rating'])),
                   ),
                   _InfoRow(
                     label: 'Operational status',
@@ -2594,7 +2594,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   ),
                   _InfoRow(
                     label: 'Rating',
-                    value: doctor['rating']?.toString() ?? '-',
+                    value: ratingDisplayLabel(doctor['rating'] ?? '-'),
                   ),
                   _InfoRow(
                     label: 'Operational status',
@@ -4429,7 +4429,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
         if (backendRating == 'A+' ||
             backendRating == 'A' ||
             backendRating == 'B' ||
-            backendRating == 'C') {
+            backendRating == 'C' ||
+            backendRating == 'UNRATED') {
           rating = backendRating!;
         }
 
@@ -4593,6 +4594,7 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
                 DropdownMenuItem(value: 'A', child: Text('A')),
                 DropdownMenuItem(value: 'B', child: Text('B')),
                 DropdownMenuItem(value: 'C', child: Text('C')),
+                DropdownMenuItem(value: 'UNRATED', child: Text('غير مقيّم')),
               ],
               onChanged: (value) {
                 setState(() {
@@ -5111,7 +5113,8 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
         if (backendRating == 'A+' ||
             backendRating == 'A' ||
             backendRating == 'B' ||
-            backendRating == 'C') {
+            backendRating == 'C' ||
+            backendRating == 'UNRATED') {
           rating = backendRating!;
         }
         supportive = _supportStatusValue(pharmacy['is_supportive']);
@@ -5236,6 +5239,7 @@ class _EditPharmacistInfoPageState extends State<EditPharmacistInfoPage> {
                 DropdownMenuItem(value: 'A', child: Text('A')),
                 DropdownMenuItem(value: 'B', child: Text('B')),
                 DropdownMenuItem(value: 'C', child: Text('C')),
+                DropdownMenuItem(value: 'UNRATED', child: Text('غير مقيّم')),
               ],
               onChanged: (value) {
                 setState(() {
@@ -9679,7 +9683,12 @@ String? _customerRatingValue(Map<String, dynamic> report) {
   final type = report['customer_type'];
   if (type != 'doctor' && type != 'pharmacy') return null;
   final rating = report['customer_rating']?.toString().trim() ?? '';
-  return rating.isEmpty ? null : rating;
+  return rating.isEmpty ? null : ratingDisplayLabel(rating);
+}
+
+String ratingDisplayLabel(dynamic value) {
+  final rating = value?.toString().trim() ?? '';
+  return rating == 'UNRATED' ? 'غير مقيّم' : rating;
 }
 
 String _reportValue(dynamic value) {
@@ -12062,7 +12071,7 @@ class AdminEntityCard extends StatelessWidget {
             area.isEmpty ? 'Not provided' : area,
             rep.isEmpty ? 'Unassigned' : rep,
             if (clinicHours != null) 'Clinic hours: $clinicHours',
-            'Rating: ${_entityValue(entity['rating'])}',
+            'Rating: ${ratingDisplayLabel(_entityValue(entity['rating']))}',
             'Status: ${operationalStatusLabel(entity['operational_status'])}',
             _supportStatusLabel(entity['is_supportive']),
           ].join(' • '),
@@ -12237,7 +12246,7 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
       else
         MapEntry('Pharmacist Name', _entityValue(e['pharmacist_name'])),
       MapEntry('Phone', _entityValue(e['phone'])),
-      MapEntry('Rating', _entityValue(e['rating'])),
+      MapEntry('Rating', ratingDisplayLabel(_entityValue(e['rating']))),
       MapEntry('Operational status', operationalStatusLabel(e['operational_status'])),
       if (_optionalStoredText(e['operational_status_note']) != null)
         MapEntry('Status note', e['operational_status_note'].toString()),
@@ -12724,8 +12733,8 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     labelText: 'Rating',
                     border: OutlineInputBorder(),
                   ),
-                  items: const ['A+', 'A', 'B', 'C']
-                      .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                   items: const ['A+', 'A', 'B', 'C', 'UNRATED']
+                       .map((v) => DropdownMenuItem(value: v, child: Text(v == 'UNRATED' ? 'غير مقيّم' : v)))
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setState(() => rating = v);

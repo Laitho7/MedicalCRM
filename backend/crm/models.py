@@ -12,6 +12,7 @@ RATING_CHOICES = [
     ("A", "A"),
     ("B", "B"),
     ("C", "C"),
+    ("UNRATED", "Unrated"),
 ]
 
 OPERATIONAL_STATUS_ACTIVE = "ACTIVE"
@@ -183,7 +184,7 @@ class DoctorProfile(models.Model):
     specialty = models.CharField(max_length=150, blank=True, null=True)
     phone = models.CharField(max_length=CUSTOMER_PHONE_MAX_LENGTH, blank=True, null=True)
     contact_information = models.TextField(blank=True, null=True)
-    rating = models.CharField(max_length=2, choices=RATING_CHOICES, blank=True, null=True)
+    rating = models.CharField(max_length=7, choices=RATING_CHOICES, blank=True, null=True)
     feedback = models.TextField(blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -231,7 +232,7 @@ class Doctor(models.Model):
     location_notes = models.TextField(blank=True, null=True)
 
     rating = models.CharField(
-        max_length=2,
+        max_length=7,
         choices=RATING_CHOICES,
         default="B",
     )
@@ -306,7 +307,7 @@ class Pharmacy(models.Model):
     )
 
     rating = models.CharField(
-        max_length=2,
+        max_length=7,
         choices=RATING_CHOICES,
         default="B",
     )
