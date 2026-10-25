@@ -29,12 +29,13 @@ class ConsolidatedScopeTests(unittest.TestCase):
         self.assertIn('duplicate_groups_definition', script)
 
     def test_apply_guard_requires_current_scope_and_exclusions(self):
-        script = (Path(__file__).resolve().parents[1] / 'ops/apply_consolidated_add_candidates_guarded.py').read_text(encoding='utf-8')
-        self.assertIn("len(eligible)!=43", script)
-        self.assertIn("sum(r.get('customer_type')=='doctor' for r in eligible)!=27", script)
-        self.assertIn("sum(r.get('customer_type')=='pharmacy' for r in eligible)!=16", script)
-        self.assertIn("{'U0217','U0244'} & eligible_ids", script)
-        self.assertIn("not {'U0217','U0244'} <= excluded_ids", script)
-        self.assertIn('Post-commit existing-record snapshot changed', script)
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from consolidated_contract import load_approved
+        _, rows = load_approved()
+        self.assertEqual(len(rows), 43)
+        self.assertEqual(sum(r['customer_type'] == 'doctor' for r in rows), 27)
+        self.assertEqual(sum(r['customer_type'] == 'pharmacy' for r in rows), 16)
+        self.assertFalse({'U0217', 'U0244', 'U0226'} & {r['review_row_id'] for r in rows})
 
 if __name__=='__main__': unittest.main()

@@ -7,12 +7,14 @@ from django.db import models
 # Shared choices
 # =========================================================
 
+RATING_UNRATED = "UNRATED"
+
 RATING_CHOICES = [
     ("A+", "A+"),
     ("A", "A"),
     ("B", "B"),
     ("C", "C"),
-    ("UNRATED", "Unrated"),
+    (RATING_UNRATED, "Unrated"),
 ]
 
 OPERATIONAL_STATUS_ACTIVE = "ACTIVE"
