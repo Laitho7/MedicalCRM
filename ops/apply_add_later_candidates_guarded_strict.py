@@ -22,26 +22,27 @@ def live(c):
  return out
 def match(s,x):
  a,b=ph(s.get('source_phone')),ph(x.get('phone')); phone=bool(a and b and (a[-9:]==b[-9:] or a[-7:]==b[-7:])); name=ns(s.get('source_name'),x.get('name')); addr=ns(s.get('source_address'),x.get('address')); area=ns(s.get('source_area'),x.get('area')); return phone or name>=.90 or (name>=.75 and (addr>=.70 or area>=.85))
-EXPECTED_PREFLIGHT={'source_add_later':64,'eligible':48,'eligible_doctors':41,'eligible_pharmacies':7,'excluded_possible_existing':16,'excluded_missing_required_fields':0,'duplicate_groups':0}
 def validate_preflight(d):
  counts=d.get('counts') or {}
- if any(int(counts.get(k,-1)) != v for k,v in EXPECTED_PREFLIGHT.items()): raise ValueError('Refused: immutable preflight counts do not match 64/48/41/7/16/0/0.')
- doctors=d.get('eligible_new_doctors') or []; pharmacies=d.get('eligible_new_pharmacies') or []; excluded=d.get('excluded_possible_existing') or []; missing=d.get('excluded_missing_required_fields') or []; dup=d.get('duplicate_source_candidates') or []
+ source_count=int(counts.get('source_add_later',-1)); doctors=d.get('eligible_new_doctors') or []; pharmacies=d.get('eligible_new_pharmacies') or []; excluded=d.get('excluded_possible_existing') or []; missing=d.get('excluded_missing_required_fields') or []; nonunique=d.get('excluded_non_unique_reference') or []; dup=d.get('duplicate_source_candidates') or []
  eligible=doctors+pharmacies
- if len(doctors)!=41 or len(pharmacies)!=7 or len(excluded)!=16 or missing or dup: raise ValueError('Refused: preflight eligible/exclusion lists do not match the approved scope.')
- eligible_ids=[str(r.get('review_row_id','')) for r in eligible]; excluded_ids=[str(r.get('review_row_id','')) for r in excluded]
- if len(set(eligible_ids))!=48 or len(set(excluded_ids))!=16 or set(eligible_ids)&set(excluded_ids): raise ValueError('Refused: eligible and excluded source rows are not disjoint and unique.')
- all_rows=eligible+excluded
- if len(all_rows)!=64 or len({(r.get('source_file'),r.get('source_sheet'),r.get('source_row')) for r in all_rows})!=64: raise ValueError('Refused: source row set is not exactly 64 unique rows.')
+ expected_counts={'source_add_later':source_count,'eligible':len(eligible),'eligible_doctors':len(doctors),'eligible_pharmacies':len(pharmacies),'excluded_possible_existing':len(excluded),'excluded_missing_required_fields':len(missing),'excluded_non_unique_reference':len(nonunique),'duplicate_groups':len(dup)}
+ if source_count<0 or any(int(counts.get(k,-1))!=v for k,v in expected_counts.items()) or source_count!=len(eligible)+len(excluded)+len(missing)+len(nonunique): raise ValueError('Refused: preflight counts/lists are inconsistent.')
+ eligible_ids=[str(r.get('review_row_id','')) for r in eligible]; excluded_ids=[str(r.get('review_row_id','')) for r in excluded+missing+nonunique]
+ if len(set(eligible_ids))!=len(eligible) or len(set(excluded_ids))!=len(excluded_ids) or set(eligible_ids)&set(excluded_ids): raise ValueError('Refused: eligible and excluded source rows are not disjoint and unique.')
+ all_rows=eligible+excluded+missing+nonunique
+ if len(all_rows)!=source_count or len({(r.get('source_file'),r.get('source_sheet'),r.get('source_row')) for r in all_rows})!=source_count: raise ValueError('Refused: source row set is not complete and unique.')
  required=('review_row_id','source_file','source_sheet','source_row','customer_type','source_name','representative_name','source_area')
  if any(any(not str(r.get(k,'')).strip() for k in required) for r in all_rows): raise ValueError('Refused: a source row is missing immutable identity fields.')
  if any(r.get('customer_type') not in {'doctor','pharmacy'} for r in eligible): raise ValueError('Refused: unsupported eligible customer type.')
+ if any(not isinstance(r.get('representative_id'),int) or not isinstance(r.get('area_id'),int) for r in eligible): raise ValueError('Refused: eligible row lacks frozen representative_id or area_id.')
  return eligible, set(excluded_ids)
 def main():
  d=json.loads(PREF.read_text(encoding='utf8')); eligible, excluded_ids=validate_preflight(d)
  if any(str(r.get('review_row_id')) in excluded_ids for r in eligible): raise SystemExit('Refused: an excluded source row entered the creation path.')
  if os.getenv('ADD_LATER_PREFLIGHT_SHA256','').lower()!=digest(PREF): raise SystemExit('Refused: preflight hash mismatch.')
- if os.getenv('ADD_LATER_CONFIRMATION')!='CREATE_EXACTLY_48_APPROVED_NEW_CUSTOMERS': raise SystemExit('Refused: confirmation mismatch.')
+ confirmation=os.getenv('ADD_LATER_CONFIRMATION',''); expected_confirmation=f'CREATE_EXACTLY_{len(eligible)}_APPROVED_NEW_CUSTOMERS'
+ if confirmation!=expected_confirmation: raise SystemExit('Refused: confirmation mismatch.')
  arc=Path(os.environ['ADD_LATER_BACKUP_ARCHIVE']); man=Path(os.environ['ADD_LATER_BACKUP_MANIFEST']); m=read_manifest(man)
  if m.get('filename')!=arc.name or int(m.get('size_bytes',-1))!=arc.stat().st_size or str(m.get('sha256','')).lower()!=digest(arc) or (datetime.now().timestamp()-arc.stat().st_mtime)>86400: raise SystemExit('Refused: backup archive/manifest is invalid or stale.')
  url=os.environ['ADD_LATER_DATABASE_URL']; p=urlparse(url)
@@ -53,15 +54,15 @@ def main():
    for s in eligible:
     if any(x['customer_type']==s['customer_type'] and match(s,x) for x in existing): raise RuntimeError(f'Refused: live possible match for {s["review_row_id"]}')
    for s in eligible:
-    c.execute("SELECT r.id FROM crm_representative r JOIN auth_user u ON u.id=r.user_id WHERE lower(trim(concat_ws(' ',u.first_name,u.last_name)))=lower(trim(%s)) LIMIT 2",(s['representative_name'],)); reps=c.fetchall(); c.execute('SELECT id FROM crm_area WHERE lower(trim(name))=lower(trim(%s)) LIMIT 2',(s['source_area'],)); areas=c.fetchall()
-    if len(reps)!=1 or len(areas)!=1: raise RuntimeError(f'Refused: non-unique representative/area for {s["review_row_id"]}')
-    v=(s['source_name'],areas[0][0],reps[0][0],s.get('source_address','') or '',s.get('source_phone','') or None)
+    c.execute('SELECT id FROM crm_representative WHERE id=%s',(s['representative_id'],)); reps=c.fetchall(); c.execute('SELECT id FROM crm_area WHERE id=%s',(s['area_id'],)); areas=c.fetchall()
+    if len(reps)!=1 or len(areas)!=1: raise RuntimeError(f'Refused: frozen representative/area ID no longer exists for {s["review_row_id"]}')
+    v=(s['source_name'],s['area_id'],s['representative_id'],s.get('source_address','') or '',s.get('source_phone','') or None)
     if s['customer_type']=='doctor': c.execute("INSERT INTO crm_doctor (name,area_id,representative_id,address,phone,operational_status) VALUES (%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
     else: c.execute("INSERT INTO crm_pharmacy (name,area_id,representative_id,address,phone,operational_status) VALUES (%s,%s,%s,%s,%s,'active') RETURNING id",v); new_id=c.fetchone()[0]
     created.append({'review_row_id':s['review_row_id'],'customer_type':s['customer_type'],'id':new_id})
   conn.commit()
  except Exception: conn.rollback(); raise
  finally: conn.close()
- if len(created)!=48 or sum(x['customer_type']=='doctor' for x in created)!=41 or sum(x['customer_type']=='pharmacy' for x in created)!=7: raise RuntimeError('Post-commit verification failed.')
+ if len(created)!=len(eligible) or sum(x['customer_type']=='doctor' for x in created)!=len(d.get('eligible_new_doctors') or []) or sum(x['customer_type']=='pharmacy' for x in created)!=len(d.get('eligible_new_pharmacies') or []): raise RuntimeError('Post-commit verification failed.')
  OUT.mkdir(parents=True,exist_ok=True); (OUT/'add-later-apply-verification.json').write_text(json.dumps({'artifact_type':'add_later_atomic_apply_verification','created':created,'counts':{'created':48,'doctors':41,'pharmacies':7,'existing_ids_altered':0},'preflight_sha256':digest(PREF),'safety':{'deletions':False,'updates':False,'merges':False,'reports_changed':False,'operational_data_changed':False}},ensure_ascii=False,indent=2)+'\n',encoding='utf8'); subprocess.run(['node',str(ROOT/'ops'/'build_add_later_apply_verification_workbook.mjs')],cwd=ROOT,check=True)
 if __name__=='__main__': main()

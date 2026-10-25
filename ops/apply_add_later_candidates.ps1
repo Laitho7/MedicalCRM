@@ -20,13 +20,15 @@ function Assert-Backup([string]$Archive,[string]$Manifest){
 }
 if(-not(Test-Path -LiteralPath $preflight -PathType Leaf)){throw 'Approved preflight JSON not found.'}
 $d=Get-Content -LiteralPath $preflight -Raw -Encoding UTF8 | ConvertFrom-Json
-if([int]$d.counts.eligible -ne 48 -or [int]$d.counts.eligible_doctors -ne 41 -or [int]$d.counts.eligible_pharmacies -ne 7){throw 'Refused: preflight is not exactly 48 records split 41/7.'}
-if(@($d.eligible_new_doctors).Count -ne 41 -or @($d.eligible_new_pharmacies).Count -ne 7){throw 'Refused: eligible row lists do not match the approved scope.'}
-if(@($d.excluded_possible_existing).Count -ne 16 -or @($d.excluded_missing_required_fields).Count -ne 0 -or @($d.duplicate_source_candidates).Count -ne 0){throw 'Refused: exclusion/missing-field/duplicate invariants failed.'}
+if([int]$d.counts.source_add_later -ne 64){throw 'Refused: source ADD_LATER count is not 64.'}
+$eligibleCount=[int]$d.counts.eligible; $doctorCount=[int]$d.counts.eligible_doctors; $pharmacyCount=[int]$d.counts.eligible_pharmacies
+if($eligibleCount -ne (@($d.eligible_new_doctors).Count + @($d.eligible_new_pharmacies).Count) -or $doctorCount -ne @($d.eligible_new_doctors).Count -or $pharmacyCount -ne @($d.eligible_new_pharmacies).Count){throw 'Refused: eligible row lists do not match the preflight counts.'}
+$excludedCount=[int]$d.counts.excluded_possible_existing + [int]$d.counts.excluded_missing_required_fields + [int]$d.counts.excluded_non_unique_reference
+if($eligibleCount + $excludedCount -ne 64 -or [int]$d.counts.duplicate_groups -ne @($d.duplicate_source_candidates).Count){throw 'Refused: preflight scope/exclusion invariants failed.'}
 $archive=Assert-Backup $BackupArchive $BackupManifest
 $preflightHash=(Get-FileHash -LiteralPath $preflight -Algorithm SHA256).Hash.ToLowerInvariant()
 $typedHash=Read-Host "Type exact preflight SHA-256 ($preflightHash)"; if($typedHash.Trim().ToLowerInvariant() -cne $preflightHash){throw 'Refused: preflight hash confirmation mismatch.'}
-$phrase=Read-Host 'Type CREATE_EXACTLY_48_APPROVED_NEW_CUSTOMERS'; if($phrase -cne 'CREATE_EXACTLY_48_APPROVED_NEW_CUSTOMERS'){throw 'Refused: exact confirmation phrase mismatch.'}
+$expectedPhrase="CREATE_EXACTLY_${eligibleCount}_APPROVED_NEW_CUSTOMERS"; $phrase=Read-Host "Type $expectedPhrase"; if($phrase -cne $expectedPhrase){throw 'Refused: exact confirmation phrase mismatch.'}
 $secure=Read-Host 'Production PostgreSQL DATABASE_URL (hidden)' -AsSecureString; $b=[IntPtr]::Zero; $url=$null
 try{
  $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure); $url=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($b); $uri=[Uri]$url; if($uri.Scheme -notin @('postgres','postgresql') -or [string]::IsNullOrWhiteSpace($uri.Host)){throw 'DATABASE_URL must be PostgreSQL.'}

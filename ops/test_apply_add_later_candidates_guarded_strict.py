@@ -26,6 +26,9 @@ def row(i, customer_type="doctor"):
 def approved_payload():
     doctors = [row(i, "doctor") for i in range(1, 42)]
     pharmacies = [row(i, "pharmacy") for i in range(42, 49)]
+    for item in doctors + pharmacies:
+        item["representative_id"] = 10
+        item["area_id"] = 20
     excluded = [row(i, "pharmacy") for i in range(100, 116)]
     return {
         "counts": {
@@ -35,6 +38,7 @@ def approved_payload():
             "eligible_pharmacies": 7,
             "excluded_possible_existing": 16,
             "excluded_missing_required_fields": 0,
+            "excluded_non_unique_reference": 0,
             "duplicate_groups": 0,
         },
         "eligible_new_doctors": doctors,
@@ -76,6 +80,17 @@ class PreflightScopeTests(unittest.TestCase):
         payload["eligible_new_doctors"][0]["source_row"] = payload["eligible_new_doctors"][1]["source_row"]
         with self.assertRaises(ValueError):
             guarded.validate_preflight(payload)
+
+    def test_u0052_style_non_unique_reference_is_excluded_not_blocking(self):
+        payload = approved_payload()
+        moved = payload["eligible_new_doctors"].pop(0)
+        payload["excluded_non_unique_reference"] = [moved]
+        payload["counts"]["eligible"] = 47
+        payload["counts"]["eligible_doctors"] = 40
+        payload["counts"]["excluded_non_unique_reference"] = 1
+        eligible, excluded_ids = guarded.validate_preflight(payload)
+        self.assertEqual(len(eligible), 47)
+        self.assertIn("U0001", excluded_ids)
 
 
 if __name__ == "__main__":
