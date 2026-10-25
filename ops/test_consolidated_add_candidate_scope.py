@@ -3,6 +3,15 @@ import unittest
 from pathlib import Path
 
 class ConsolidatedScopeTests(unittest.TestCase):
+    def test_representative_lookup_qualifies_id_and_preserves_read_only_gate(self):
+        script = (Path(__file__).resolve().parents[1] / 'ops/consolidated_add_candidate_preflight.py').read_text(encoding='utf-8')
+        self.assertIn('SELECT r.id,concat_ws', script)
+        self.assertNotIn('SELECT id,concat_ws', script)
+        self.assertIn("SET TRANSACTION READ ONLY", script)
+        self.assertNotIn('INSERT INTO', script)
+        self.assertNotIn('UPDATE ', script)
+        self.assertNotIn('DELETE ', script)
+
     def test_approved_scope_is_63_and_excludes_u0226(self):
         p=Path(__file__).resolve().parents[1]/'reconciliation/rating-resolution/rating-resolution.json'
         rows=json.loads(p.read_text(encoding='utf-8'))['rows']

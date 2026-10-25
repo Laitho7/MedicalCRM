@@ -26,7 +26,7 @@ def main():
    for typ,table in [('doctor','crm_doctor'),('pharmacy','crm_pharmacy')]:
     c.execute(f"SELECT x.id,x.name,x.phone,x.address,a.name,r.id,concat_ws(' ',u.first_name,u.last_name) FROM {table} x LEFT JOIN crm_area a ON a.id=x.area_id LEFT JOIN crm_representative r ON r.id=x.representative_id LEFT JOIN auth_user u ON u.id=r.user_id")
     live += [{'id':r[0],'customer_type':typ,'name':r[1],'phone':r[2],'address':r[3],'area':r[4],'representative_id':r[5],'representative':r[6]} for r in c.fetchall()]
-   c.execute("SELECT id,concat_ws(' ',u.first_name,u.last_name) FROM crm_representative r LEFT JOIN auth_user u ON u.id=r.user_id"); reps=c.fetchall(); c.execute('SELECT id,name FROM crm_area'); areas=c.fetchall()
+   c.execute("SELECT r.id,concat_ws(' ',u.first_name,u.last_name) FROM crm_representative r LEFT JOIN auth_user u ON u.id=r.user_id"); reps=c.fetchall(); c.execute('SELECT a.id,a.name FROM crm_area a'); areas=c.fetchall()
   eligible=[]; excluded=[]; nonunique=[]; missing=[]
   for r in src:
    rating=r.get('proposed_rating'); rm=[x for x in reps if norm(x[1])==norm(r.get('source_representative'))]; am=[x for x in areas if norm(x[1])==norm(r.get('source_area'))]
