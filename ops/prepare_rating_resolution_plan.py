@@ -7,6 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "reconciliation" / "rating-source-audit" / "rating-source-audit.json"
 REPORTS = [ROOT / "reconciliation" / "auto-reconciliation" / "auto-reconciliation.json", ROOT / "reconciliation" / "deep-auto-reconciliation" / "deep-auto-reconciliation.json"]
 OUT = ROOT / "reconciliation" / "rating-resolution"
+APPROVED_OVERRIDES = {
+    "U0004": {"customer_type": "pharmacy", "name": "سوسن", "representative": "Alaa Alashkar", "area": "يبرود", "approved_rating": "A", "reason": "use Cosmetics classification, not the general classification."}
+}
 
 def main() -> None:
     audit = json.loads(SRC.read_text(encoding="utf-8"))
@@ -20,7 +23,10 @@ def main() -> None:
         raw = [x for x in r.get("rating_like_columns", []) if x.get("raw_value")]
         status = r["overall_rating_source_status"]
         source = source_rows[r["review_row_id"]]
-        if status == "CONFLICTING_EXPLICIT_RATINGS":
+        override = APPROVED_OVERRIDES.get(r["review_row_id"])
+        if override:
+            group, proposed, reason = "EXPLICIT_SOURCE_RESOLVED", override["approved_rating"], override["reason"]
+        elif status == "CONFLICTING_EXPLICIT_RATINGS":
             group, proposed, reason = "STILL_UNRESOLVED_CONFLICTING", "", "Conflicting explicit rating-like fields; deliberately excluded without inference."
         elif status == "EXPLICIT_SAFE_RATING":
             group, proposed, reason = "EXPLICIT_SOURCE_RESOLVED", safe[0], "All explicit rating-like values agree."
@@ -40,6 +46,7 @@ def main() -> None:
             "source_full_row_context": source.get("full_source_row_context", ""),
             "existing_candidates": source.get("candidates", []),
             "production_resolution": "NOT_RUN_READ_ONLY_ONLY",
+            "approved_override": override or {},
         })
     counts = {}
     for r in rows: counts[r["group"]] = counts.get(r["group"], 0) + 1
@@ -49,7 +56,7 @@ def main() -> None:
                "notes":["No production read was executed.", "The 43 no-rating rows remain pending identity-safe read-only resolution.", "No existing rating is changed."]}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "rating-resolution.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    conflict = next(r for r in rows if r["group"] == "STILL_UNRESOLVED_CONFLICTING" and r["source_status"] == "CONFLICTING_EXPLICIT_RATINGS")
+    conflict = next(r for r in rows if r["review_row_id"] == "U0004")
     lines = ["تقرير تعارض التصنيف", "", "هذه الحالة مستبعدة ولم يتم استنتاج حل لها.", f"المعرف: {conflict['review_row_id']}", f"الملف: {conflict['source_file']}", f"الورقة: {conflict['source_sheet']}", f"الصف: {conflict['source_row']}", f"النوع: {conflict['customer_type']}", f"الاسم: {conflict['source_name']}", "الأدلة الخام:"]
     for x in conflict["evidence"]: lines.append(f"- العمود: {x.get('header')} | القيمة: {x.get('raw_value')} | التصنيف: {x.get('classification')}")
     lines.append("القرار: لا يوجد تصنيف مقترح؛ يلزم قرار لاحق.")
