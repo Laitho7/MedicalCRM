@@ -8,10 +8,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
-from consolidated_contract import ROOT, PREFLIGHT, APPROVED_SHA256, load_approved
+from consolidated_contract import (
+    ROOT, PREFLIGHT, REVISED_PREFLIGHT, REVISED_APPROVED_SHA256,
+    REVISED_CONFIRMATION, load_approved,
+)
 
-# This must be changed in a reviewed implementation after the verifier is reviewed.
-RETRY_AUTHORIZED_AFTER_VERIFIER_REVIEW = False
+# Enabled only for the explicitly approved immutable revised 30-row plan below.
+RETRY_AUTHORIZED_AFTER_VERIFIER_REVIEW = True
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -40,13 +43,17 @@ def validate_backup():
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 def main():
-    _, rows = load_approved(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON', PREFLIGHT))
+    preflight_path = Path(os.environ.get('CONSOLIDATED_PREFLIGHT_JSON', PREFLIGHT))
+    expected_preflight_sha256 = os.environ.get('CONSOLIDATED_PREFLIGHT_SHA256', '').lower()
+    if not expected_preflight_sha256:
+        raise ValueError('Exact approved preflight hash required')
+    if preflight_path.resolve() != REVISED_PREFLIGHT.resolve() or expected_preflight_sha256 != REVISED_APPROVED_SHA256:
+        raise ValueError('Only the approved revised 30-row preflight is permitted')
+    data, rows = load_approved(preflight_path, expected_sha256=expected_preflight_sha256)
     if not RETRY_AUTHORIZED_AFTER_VERIFIER_REVIEW:
         raise SystemExit('STOP: read-only post-attempt verifier must be reviewed before any retry is enabled.')
-    if os.environ.get('CONSOLIDATED_PREFLIGHT_SHA256') != APPROVED_SHA256:
-        raise ValueError('Exact approved preflight hash required')
-    if os.environ.get('CONSOLIDATED_APPLY_CONFIRMATION') != 'CREATE_EXACTLY_43_FINAL_ADD_CANDIDATES_APPROVED':
-        raise ValueError('Exact 43-record confirmation required')
+    if data.get('apply_confirmation') != REVISED_CONFIRMATION or os.environ.get('CONSOLIDATED_APPLY_CONFIRMATION') != REVISED_CONFIRMATION:
+        raise ValueError('Exact 30-record confirmation required')
     validate_backup()
     configure(getpass.getpass('PostgreSQL DATABASE_URL (hidden): '))
     from crm.consolidated_creation import create_atomic, protected_snapshot
@@ -58,7 +65,7 @@ def main():
     def persist_before(snapshot):
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
         with (output / f'before-{stamp}.json').open('x', encoding='utf-8') as stream:
-            json.dump({'preflight_sha256': APPROVED_SHA256, 'snapshot': snapshot}, stream)
+            json.dump({'preflight_sha256': expected_preflight_sha256, 'snapshot': snapshot}, stream)
     try:
         before, created = create_atomic(rows, before_write=persist_before)
         with transaction.atomic():
@@ -70,10 +77,10 @@ def main():
                 obj = apps.get_model(r['model']).objects.get(pk=r['id'])
                 if any(getattr(obj, k) != v for k, v in r['fields'].items()):
                     raise RuntimeError('Post-commit creation verification failed')
-        (output / 'verification.json').write_text(json.dumps({'preflight_sha256': APPROVED_SHA256, 'created': created,
+        (output / 'verification.json').write_text(json.dumps({'preflight_sha256': expected_preflight_sha256, 'created': created,
             'existing_records_verified_unchanged': True}, ensure_ascii=False, default=str, indent=2), encoding='utf-8')
     except ValidationError as exc:
-        (output / 'creation-exclusions.json').write_text(json.dumps({'preflight_sha256': APPROVED_SHA256,
+        (output / 'creation-exclusions.json').write_text(json.dumps({'preflight_sha256': expected_preflight_sha256,
             'excluded_reason': exc.messages, 'apply_aborted': True}, ensure_ascii=False, indent=2), encoding='utf-8')
         raise SystemExit('STOP: creation validation excluded rows. Review creation-exclusions.json; do not retry.') from None
     except Exception:

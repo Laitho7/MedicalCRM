@@ -1,31 +1,16 @@
 """Create-only ORM service. Caller owns approval, backup and retry authorization."""
 import hashlib
 import json
-import re
-import unicodedata
+
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
+
+from .identity_matching import normalize as norm, normalize_phone as phone, possible_match
 from .models import Doctor, Pharmacy, RATING_CHOICES, RATING_UNRATED, OPERATIONAL_STATUS_ACTIVE
 
 MODELS = {'doctor': Doctor, 'pharmacy': Pharmacy}
 
-def norm(value):
-    text = unicodedata.normalize('NFKC', str(value or '')).casefold().translate(str.maketrans('أإآىة', 'ااايه'))
-    text = ''.join(c for c in text if unicodedata.category(c) not in {'Mn', 'Cf'})
-    return ' '.join(re.sub(r'[^\w]+', ' ', text).split())
-
-def phone(value):
-    return ''.join(str(unicodedata.digit(c)) for c in str(value or '') if c.isdecimal())
-
-def possible_match(row, other):
-    a, b = phone(row.get('source_phone')), phone(other.get('phone'))
-    x, y = set(norm(row['source_name']).split()), set(norm(other['name']).split())
-    similarity = len(x & y) / max(1, min(len(x), len(y)))
-    return (bool(a and b and min(len(a), len(b)) >= 7 and a[-7:] == b[-7:])
-            or similarity >= .9
-            or (similarity >= .75 and (norm(row.get('source_area')) == norm(other.get('area__name'))
-                or len(set(norm(row.get('source_address')).split()) & set(norm(other.get('address')).split())) >= 2)))
 
 def prepared_instance(row):
     model = MODELS[row['customer_type']]
@@ -47,11 +32,11 @@ def prepared_instance(row):
             and not field.has_db_default() and field.attname not in values):
             raise ValidationError(f'Required field without approved value/default: {field.name}')
     obj = model(**values)
-    # null=True/default=None is intentional, although blank=False rejects it in forms.
     allowed_nulls = [f.name for f in model._meta.concrete_fields if f.null and getattr(obj, f.attname) is None]
     obj.full_clean(exclude=allowed_nulls)
-    obj.validate_constraints()  # do not skip constraints involving nullable fields
+    obj.validate_constraints()
     return obj
+
 
 def protected_snapshot(exclude=()):
     """All CRM/auth records including report content/dates and automatic M2M tables."""
@@ -71,6 +56,7 @@ def protected_snapshot(exclude=()):
             count += 1
         result[model._meta.label_lower] = {'count': count, 'sha256': digest.hexdigest()}
     return result
+
 
 def create_atomic(rows, before_write=None):
     with transaction.atomic():
