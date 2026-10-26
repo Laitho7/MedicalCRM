@@ -141,7 +141,10 @@ void main() {
       expect(reportQuery?['view'], 'recent');
       expect(metadataQuery?['view'], 'recent');
       expect(reportQuery?['customer_type'], metadataQuery?['customer_type']);
-      expect(find.text('1 unread · 1 Reports'), findsOneWidget);
+      expect(
+        find.text('Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1'),
+        findsOneWidget,
+      );
       expect(find.text('A+'), findsOneWidget);
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
@@ -152,7 +155,7 @@ void main() {
       expect(find.text('Mark as unread'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.textContaining('0 unread'), findsOneWidget);
+      expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
 
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
@@ -161,7 +164,7 @@ void main() {
       expect(find.text('Mark as read'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.textContaining('1 unread'), findsOneWidget);
+      expect(find.textContaining('Viewer unread: 1'), findsOneWidget);
       expect(stateRequests, [true, false]);
     },
   );
@@ -242,10 +245,12 @@ void main() {
     expect(find.text('Customer rating'), findsOneWidget);
     expect(find.text('B'), findsOneWidget);
     expect(find.text('Area: North'), findsOneWidget);
-    await tester.tap(find.text('Pharmacy'));
+    await tester.tap(find.text('Pharmacy').last);
     await tester.pumpAndSettle();
     expect(find.text('Customer rating'), findsOneWidget);
     expect(find.text('North'), findsOneWidget);
+    await tester.tap(find.byType(InkWell).first);
+    await tester.pumpAndSettle();
     expect(profileRequested, isTrue);
   });
 
@@ -318,7 +323,7 @@ void main() {
       expect(bulkBody, {
         'report_ids': [42],
       });
-      expect(find.textContaining('0 unread'), findsOneWidget);
+      expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
     },
   );
 
@@ -390,7 +395,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(deleted, isTrue);
       expect(find.text('Customer'), findsNothing);
-      expect(find.textContaining('0 unread'), findsOneWidget);
+      expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
     },
   );
 
@@ -492,14 +497,20 @@ void main() {
         const MaterialApp(home: AdminRecentReportsPage()),
       );
       await tester.pumpAndSettle();
-      expect(find.text('1 unread · 1 Reports'), findsOneWidget);
+      expect(
+        find.text('Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1'),
+        findsOneWidget,
+      );
 
       await tester.drag(find.byType(ListView), const Offset(0, 500));
       await tester.pump();
       await tester.pumpAndSettle();
 
       expect(find.text('New report'), findsOneWidget);
-      expect(find.text('2 unread · 2 Reports'), findsOneWidget);
+      expect(
+        find.text('Filtered total: 2  ·  Viewer unread: 2  ·  Loaded/displayed: 1'),
+        findsOneWidget,
+      );
     },
   );
 }

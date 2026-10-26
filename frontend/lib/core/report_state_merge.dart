@@ -7,11 +7,11 @@ class ReportStateMergeStore {
 
   int captureVersion() => version;
 
-  void confirmLocalState(
-    int id, {
-    bool? isRead,
-    bool? isBookmarked,
-  }) {
+  void remove(int id) {
+    rows.removeWhere((row) => _id(row) == id);
+  }
+
+  void confirmLocalState(int id, {bool? isRead, bool? isBookmarked}) {
     version++;
     _localVersions[id] = version;
     if (isRead != null) _localRead[id] = isRead;
@@ -25,24 +25,25 @@ class ReportStateMergeStore {
     required int requestVersion,
     bool prepend = false,
   }) {
+    final previousById = <int, Map<String, dynamic>>{};
+    for (final row in rows) {
+      final id = _id(row);
+      if (id != null) previousById[id] = row;
+    }
     final byId = <int, Map<String, dynamic>>{};
     if (!reset && !prepend) {
-      for (final row in rows) {
-        final id = _id(row);
-        if (id != null) byId[id] = row;
-      }
+      byId.addAll(previousById);
     }
     for (final raw in incoming) {
       final id = _id(raw);
       if (id == null) continue;
       final row = Map<String, dynamic>.from(raw);
-      final previous = byId[id];
+      final previous = previousById[id];
       if (previous != null) {
         if (!row.containsKey('is_read') || row['is_read'] == null) {
           row['is_read'] = previous['is_read'];
         }
-        if (!row.containsKey('is_bookmarked') ||
-            row['is_bookmarked'] == null) {
+        if (!row.containsKey('is_bookmarked') || row['is_bookmarked'] == null) {
           row['is_bookmarked'] = previous['is_bookmarked'];
         }
       }

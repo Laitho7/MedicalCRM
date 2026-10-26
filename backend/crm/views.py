@@ -35,6 +35,7 @@ from .serializers import DoctorProfileSerializer, DoctorProfileRelationshipSeria
 from .services import create_notification_if_missing
 from .report_scope import (
     apply_report_request_filters,
+    report_owner_governorate_q,
     scope_report_queryset,
 )
 from .permissions import (
@@ -987,9 +988,9 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
         "-id",
     ]
 
-    def get_queryset(self):
+    def _base_queryset(self):
         user = self.request.user
-        queryset = VisitReport.objects.select_related(
+        return VisitReport.objects.select_related(
             "doctor",
             "doctor__area",
             "doctor__representative",
@@ -1009,12 +1010,83 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
             "product_questions",
         )
 
+    def get_queryset(self):
+        user = self.request.user
+        queryset = self._base_queryset()
         queryset = apply_report_request_filters(
             queryset,
             self.request,
             user,
         )
         return scope_report_queryset(queryset, user)
+
+    def _viewer_unread_queryset(self, queryset):
+        read_state = VisitReportUserState.objects.filter(
+            report_id=OuterRef("pk"),
+            user=self.request.user,
+            is_read=True,
+        )
+        return queryset.annotate(_viewer_has_read=Exists(read_state)).filter(
+            _viewer_has_read=False
+        )
+
+    def _governorate_counts(self):
+        user = self.request.user
+        queryset = scope_report_queryset(
+            apply_report_request_filters(
+                self._base_queryset(),
+                self.request,
+                user,
+                exclude_governorate=True,
+            ),
+            user,
+        )
+        visible_governorates = _visible_report_governorates(user)
+        read_state = VisitReportUserState.objects.filter(
+            report_id=OuterRef("pk"), user=user, is_read=True
+        )
+        return [
+            {
+                "name": name,
+                "unread_count": queryset.filter(
+                    report_owner_governorate_q(name)
+                )
+                .annotate(_viewer_has_read=Exists(read_state))
+                .filter(_viewer_has_read=False)
+                .distinct()
+                .count(),
+            }
+            for name in visible_governorates
+        ]
+
+    def list(self, request, *args, **kwargs):
+        # The paginated report response is the single source of truth for the
+        # page and its counters.  The client must never infer the filtered
+        # total from the number of rows in this page.
+        queryset = self.filter_queryset(self.get_queryset())
+        filtered_total = queryset.count()
+        viewer_unread_count = self._viewer_unread_queryset(queryset).count()
+        bookmarked_count = queryset.filter(
+            user_states__user=request.user,
+            user_states__is_bookmarked=True,
+        ).distinct().count()
+        page = self.paginate_queryset(queryset)
+        if page is None:
+            return Response(self.get_serializer(queryset, many=True).data)
+
+        serializer = self.get_serializer(page, many=True)
+        response = self.get_paginated_response(serializer.data)
+        response.data.update(
+            {
+                "filtered_total": filtered_total,
+                "viewer_unread_count": viewer_unread_count,
+                "filtered_unread_count": viewer_unread_count,
+                "loaded_count": len(serializer.data),
+                "bookmarked_count": bookmarked_count,
+                "governorates": self._governorate_counts(),
+            }
+        )
+        return response
 
 
 class VisitReportDetailView(
@@ -1082,6 +1154,22 @@ REPORT_GOVERNORATES = (
 )
 
 
+def _visible_report_governorates(user):
+    role = get_user_role(user)
+    if role == "general_manager":
+        return list(REPORT_GOVERNORATES)
+    visible = list(
+        scope_manager_representatives(
+            Representative.objects.all(), user
+        )
+        .filter(governorate__in=REPORT_GOVERNORATES)
+        .values_list("governorate", flat=True)
+        .distinct()
+    )
+    visible.sort(key=lambda value: REPORT_GOVERNORATES.index(value))
+    return visible
+
+
 class VisitReportMetadataView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1100,20 +1188,7 @@ class VisitReportMetadataView(APIView):
             default_submitted=True,
             exclude_governorate=True,
         )
-        role = get_user_role(request.user)
-        if role == "general_manager":
-            visible_governorates = list(REPORT_GOVERNORATES)
-        else:
-            visible_governorates = list(
-                scope_manager_representatives(
-                    Representative.objects.all(), request.user
-                ).filter(governorate__in=REPORT_GOVERNORATES)
-                .values_list("governorate", flat=True)
-                .distinct()
-            )
-            visible_governorates.sort(
-                key=lambda value: REPORT_GOVERNORATES.index(value)
-            )
+        visible_governorates = _visible_report_governorates(request.user)
 
         read_state = VisitReportUserState.objects.filter(
             report_id=OuterRef("pk"), user=request.user, is_read=True

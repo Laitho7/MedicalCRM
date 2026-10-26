@@ -16,6 +16,20 @@ void main() {
     ]);
   });
 
+  test('report page keeps filtered totals separate from loaded rows', () {
+    final page = decodeApiPage(
+      '{"count":30,"filtered_total":30,"viewer_unread_count":12,'
+      '"loaded_count":25,"bookmarked_count":4,"next":"page-2",'
+      '"previous":null,"governorates":[],"results":[{"id":1}]}',
+    );
+
+    expect(page.filteredTotal, 30);
+    expect(page.viewerUnreadCount, 12);
+    expect(page.loadedCount, 25);
+    expect(page.items.length, 1);
+    expect(page.hasServerCounters, isTrue);
+  });
+
   test('appendUniqueById prevents duplicate rows across pages', () {
     final merged = appendUniqueById(
       [
@@ -97,7 +111,7 @@ void main() {
     expect(store.rows.single['is_read'], isFalse);
   });
 
-  test('same-filter refresh prepends new rows without dropping loaded pages', () {
+  test('refresh replaces the active result set and drops stale rows', () {
     final store = ReportStateMergeStore();
     store.mergePage([
       {'id': 2, 'is_read': true},
@@ -107,18 +121,19 @@ void main() {
     final refreshed = store.mergePage([
       {'id': 1, 'is_read': false},
       {'id': 2, 'is_read': true},
-    ], reset: false, prepend: true, requestVersion: 0);
+    ], reset: true, requestVersion: 0);
 
-    expect(refreshed.map((row) => row['id']).toList(), [1, 2, 3]);
-    expect(refreshed[1]['is_read'], isTrue);
+    expect(refreshed.map((row) => row['id']).toList(), [1, 2]);
+    expect(refreshed.last['is_read'], isTrue);
   });
 
   test('older refresh responses cannot become current after a newer request', () {
     final gate = ReportRequestGate();
-    final older = gate.begin();
-    final newer = gate.begin();
+    final older = gate.begin('view=recent&representative=1');
+    final newer = gate.begin('view=all&representative=2');
 
-    expect(gate.isCurrent(older), isFalse);
-    expect(gate.isCurrent(newer), isTrue);
+    expect(gate.isCurrent(older, 'view=recent&representative=1'), isFalse);
+    expect(gate.isCurrent(newer, 'view=all&representative=2'), isTrue);
+    expect(gate.isCurrent(newer, 'view=recent&representative=1'), isFalse);
   });
 }
