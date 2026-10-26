@@ -774,45 +774,22 @@ class _LoginPageState extends State<LoginPage> {
 
       if (!mounted) return;
 
-      if (role == 'representative') {
-        unawaited(pushNotificationService.startAuthenticatedSession());
+      final nextPage = authenticatedHomeForRole(
+        role: role,
+        signedInName: name,
+      );
+      if (nextPage != null) {
+        if (role == 'representative' ||
+            role == 'manager' ||
+            role == 'general_manager' ||
+            role == 'product_manager') {
+          unawaited(pushNotificationService.startAuthenticatedSession());
+        }
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(
-            builder: (_) => DoctorListPage(representativeName: name),
-          ),
+          MaterialPageRoute(builder: (_) => nextPage),
         );
-
         _authenticatedNavigationReady();
-
-        return;
-      }
-
-      if (role == 'product_manager') {
-        unawaited(pushNotificationService.startAuthenticatedSession());
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ProductManagerHomePage(signedInName: name),
-          ),
-        );
-
-        _authenticatedNavigationReady();
-
-        return;
-      }
-
-      if (role == 'manager' || role == 'general_manager') {
-        unawaited(pushNotificationService.startAuthenticatedSession());
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => AdminDashboardPage(role: role, signedInName: name),
-          ),
-        );
-
-        _authenticatedNavigationReady();
-
         return;
       }
 
