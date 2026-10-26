@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.contrib.auth import authenticate
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q, Prefetch
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, generics, status
@@ -1120,15 +1121,22 @@ class VisitReportDetailView(
         return scope_report_queryset(queryset, user)
 
     def perform_update(self, serializer):
-        instance = serializer.save()
-        if not instance.is_draft:
-            # Surface submitted edits again in every manager/GM inbox that
-            # previously opened the report. Representative state/bookmarks
-            # and ProductQuestion records remain untouched.
-            VisitReportUserState.objects.filter(
-                report=instance,
-                user__manager_profile__isnull=False,
-            ).update(is_read=False, updated_at=timezone.now())
+        # Coordinate the intentional unread reset with report-state writes.
+        # The same report-row lock is used by the state endpoints below.
+        with transaction.atomic():
+            instance = VisitReport.objects.select_for_update().get(
+                pk=serializer.instance.pk
+            )
+            serializer.instance = instance
+            instance = serializer.save()
+            if not instance.is_draft:
+                # Surface submitted edits again in every manager/GM inbox that
+                # previously opened the report. Representative state/bookmarks
+                # and ProductQuestion records remain untouched.
+                VisitReportUserState.objects.filter(
+                    report=instance,
+                    user__manager_profile__isnull=False,
+                ).update(is_read=False, updated_at=timezone.now())
 
 
 def _manager_report_queryset(user):
@@ -1237,21 +1245,59 @@ class VisitReportMetadataView(APIView):
 class VisitReportStateView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def _get_report(self, request, pk):
-        return get_object_or_404(_manager_report_queryset(request.user), pk=pk)
+    def _get_locked_report(self, request, pk):
+        scoped_id = (
+            _manager_report_queryset(request.user)
+            .filter(pk=pk)
+            .order_by()
+            .values_list("pk", flat=True)
+            .distinct()
+            .first()
+        )
+        if scoped_id is None:
+            raise Http404
+        return get_object_or_404(
+            VisitReport.objects.select_for_update(), pk=scoped_id
+        )
 
     def patch(self, request, pk):
-        report = self._get_report(request, pk)
-        state, _ = VisitReportUserState.objects.get_or_create(
-            report=report,
-            user=request.user,
-        )
-        if "is_read" in request.data:
-            state.is_read = bool(request.data["is_read"])
-        if "is_bookmarked" in request.data:
-            state.is_bookmarked = bool(request.data["is_bookmarked"])
-        state.save(update_fields=["is_read", "is_bookmarked", "updated_at"])
-        return Response({"is_read": state.is_read, "is_bookmarked": state.is_bookmarked})
+        supplied_fields = [
+            field
+            for field in ("is_read", "is_bookmarked")
+            if field in request.data
+        ]
+        invalid_fields = [
+            field
+            for field in supplied_fields
+            if not isinstance(request.data[field], bool)
+        ]
+        if invalid_fields:
+            return Response(
+                {field: "Expected a boolean." for field in invalid_fields},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            report = self._get_locked_report(request, pk)
+            state = VisitReportUserState.objects.filter(
+                report=report,
+                user=request.user,
+            ).first()
+            if state is None and supplied_fields:
+                state = VisitReportUserState.objects.create(
+                    report=report,
+                    user=request.user,
+                )
+            if state is not None and supplied_fields:
+                for field in supplied_fields:
+                    setattr(state, field, request.data[field])
+                state.save(update_fields=[*supplied_fields, "updated_at"])
+                state = VisitReportUserState.objects.get(pk=state.pk)
+
+            return Response({
+                "is_read": bool(state and state.is_read),
+                "is_bookmarked": bool(state and state.is_bookmarked),
+            })
 
 
 class VisitReportBulkReadView(APIView):
@@ -1268,39 +1314,65 @@ class VisitReportBulkReadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        queryset = _manager_report_queryset(request.user).filter(id__in=set(report_ids))
+        scoped_queryset = _manager_report_queryset(request.user).filter(
+            id__in=set(report_ids)
+        )
         with transaction.atomic():
-            unread_ids = list(
-                queryset.exclude(
-                    user_states__user=request.user,
-                    user_states__is_read=True,
-                ).distinct().values_list("id", flat=True)
+            # Lock every report in a stable order before reading or creating
+            # viewer state. Single-state PATCH uses the same report-row lock.
+            scoped_ids = list(
+                scoped_queryset.order_by()
+                .values_list("id", flat=True)
+                .distinct()
             )
-            existing_ids = set(
+            locked_report_ids = list(
+                VisitReport.objects.select_for_update()
+                .filter(id__in=scoped_ids)
+                .order_by("id")
+                .values_list("id", flat=True)
+            )
+            state_by_report = {
+                state.report_id: state
+                for state in VisitReportUserState.objects.select_for_update().filter(
+                    user=request.user,
+                    report_id__in=locked_report_ids,
+                )
+            }
+            unread_ids = [
+                report_id
+                for report_id in locked_report_ids
+                if not state_by_report.get(report_id)
+                or not state_by_report[report_id].is_read
+            ]
+            existing_ids = set(state_by_report).intersection(unread_ids)
+            if existing_ids:
                 VisitReportUserState.objects.filter(
                     user=request.user,
-                    report_id__in=unread_ids,
-                ).values_list("report_id", flat=True)
-            )
-            VisitReportUserState.objects.filter(
+                    report_id__in=existing_ids,
+                ).update(is_read=True, updated_at=timezone.now())
+            missing_ids = set(unread_ids) - existing_ids
+            if missing_ids:
+                VisitReportUserState.objects.bulk_create(
+                    [
+                        VisitReportUserState(
+                            report_id=report_id,
+                            user=request.user,
+                            is_read=True,
+                        )
+                        for report_id in missing_ids
+                    ]
+                )
+            states = VisitReportUserState.objects.filter(
                 user=request.user,
-                report_id__in=existing_ids,
-            ).update(is_read=True)
-            VisitReportUserState.objects.bulk_create(
-                [
-                    VisitReportUserState(report_id=report_id, user=request.user, is_read=True)
-                    for report_id in set(unread_ids) - existing_ids
-                ],
-                ignore_conflicts=True,
+                report_id__in=unread_ids,
+            ).order_by("report_id").values(
+                "report_id", "is_read", "is_bookmarked"
             )
-        states = VisitReportUserState.objects.filter(
-            user=request.user, report_id__in=unread_ids
-        ).values("report_id", "is_read", "is_bookmarked")
-        return Response({
-            "updated_count": len(unread_ids),
-            "updated_ids": unread_ids,
-            "states": list(states),
-        })
+            return Response({
+                "updated_count": len(unread_ids),
+                "updated_ids": unread_ids,
+                "states": list(states),
+            })
 
 class DraftReportListView(generics.ListAPIView):
     serializer_class = VisitReportSerializer
