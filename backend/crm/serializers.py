@@ -1752,7 +1752,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             return "representative"
 
         if obj.manager:
-            return manager.role
+            return obj.manager.role
 
         if obj.product_manager:
             return "product_manager"
