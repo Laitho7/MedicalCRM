@@ -8449,6 +8449,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String searchText = '';
   bool selectionMode = false;
   final Set<int> selectedReportIds = <int>{};
+  bool isBulkStateInFlight = false;
   Timer? _searchDebounce;
   Timer? _reportRefreshTimer;
   static const _pageSize = 25;
@@ -8468,7 +8469,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     _reportRefreshTimer = Timer.periodic(
       const Duration(seconds: 30),
       (_) {
-        if (!mounted || isLoading || loadingMoreReports) return;
+        if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight) return;
         _loadReports();
       },
     );
@@ -8490,6 +8491,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
           errorMessage = null;
           if (!sameSignature) {
             reports = [];
+            _resetReportSelection();
             _reportStateStore.rows.clear();
             _counterQuerySignature = null;
           }
@@ -8562,6 +8564,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
           loadedReports,
           reset: reset,
           requestVersion: requestStateVersion,
+        );
+        selectedReportIds.removeWhere(
+          (id) => !reports.any((report) => _asInt(report['id']) == id),
         );
         hasMoreReports = page.hasMore;
         if (reset) {
@@ -8688,6 +8693,14 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     return visible;
   }
 
+  bool get _canManageReportReads =>
+      widget.role == 'manager' || widget.role == 'general_manager';
+
+  void _resetReportSelection() {
+    selectionMode = false;
+    selectedReportIds.clear();
+  }
+
   Future<void> _updateState(
     Map<String, dynamic> report, {
     bool? isRead,
@@ -8763,25 +8776,33 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     }
   }
 
-  Future<void> _markReportsAsRead(List<Map<String, dynamic>> candidates) async {
-    final unread = candidates
-        .where((report) => report['is_read'] == false)
-        .toList();
-    if (unread.isEmpty) return;
-    final response = await apiClient.post(
-      '/reports/bulk-read/',
-      body: {
-        'report_ids': unread
+  Future<void> _performBulkReportState({
+    required bool isRead,
+    List<Map<String, dynamic>>? selected,
+    bool allMatching = false,
+    String? matchingQuery,
+  }) async {
+    final body = <String, dynamic>{
+      'scope': allMatching ? 'matching' : 'selected',
+      'is_read': isRead,
+      if (!allMatching)
+        'report_ids': (selected ?? [])
             .map((report) => _asInt(report['id']))
             .whereType<int>()
             .toList(),
-      },
+    };
+    final query = allMatching
+        ? (matchingQuery ?? _reportQuery(includePaging: false))
+        : '';
+    final response = await apiClient.post(
+      '/reports/bulk-state/${query.isEmpty ? '' : '?$query'}',
+      body: body,
     );
     if (response.statusCode != 200) throw Exception();
     final responseData = _asApiMap(_decodeApiJson(response.body));
-    final updatedIds =
-        (responseData['updated_ids'] as List?)
-            ?.whereType<int>()
+    final updatedIds = (responseData['updated_ids'] as List?)
+            ?.map(_asInt)
+            .whereType<int>()
             .toSet() ??
         <int>{};
     if (!mounted) return;
@@ -8789,62 +8810,81 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       for (final report in reports) {
         final id = _asInt(report['id']);
         if (id != null && updatedIds.contains(id)) {
-          _reportStateStore.confirmLocalState(id, isRead: true);
-          report['is_read'] = true;
-          _changeUnreadCounts(report, -1);
+          _reportStateStore.confirmLocalState(id, isRead: isRead);
+          report['is_read'] = isRead;
         }
       }
-      selectedReportIds.removeAll(updatedIds);
-      selectionMode = false;
+      _resetReportSelection();
     });
+    await _loadReports();
   }
 
-  Future<void> _confirmMarkAllAsRead(List<Map<String, dynamic>> visible) async {
-    final unread = visible
-        .where((report) => report['is_read'] == false)
+  Future<void> _markSelectedAs({required bool isRead}) async {
+    if (isBulkStateInFlight || selectedReportIds.isEmpty) return;
+    final selected = reports
+        .where((report) => selectedReportIds.contains(_asInt(report['id'])))
         .toList();
-    if (unread.isEmpty) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Mark all as read?'),
-        content: Text(
-          'This will mark ${unread.length} visible report${unread.length == 1 ? '' : 's'} as read.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Mark all as read'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    if (selected.isEmpty) return;
+    setState(() => isBulkStateInFlight = true);
     try {
-      await _markReportsAsRead(unread);
-    } catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not mark reports as read.')),
-        );
-    }
-  }
-
-  Future<void> _markSelectedAsRead(List<Map<String, dynamic>> selected) async {
-    try {
-      await _markReportsAsRead(selected);
+      await _performBulkReportState(isRead: isRead, selected: selected);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not mark selected reports as read.'),
-          ),
+          const SnackBar(content: Text('Could not update selected reports.')),
         );
       }
+    } finally {
+      if (mounted) setState(() => isBulkStateInFlight = false);
+    }
+  }
+
+  Future<void> _confirmMarkAllMatchingAsRead() async {
+    if (isBulkStateInFlight) return;
+    final matchingQuery = _reportQuery(includePaging: false);
+    setState(() => isBulkStateInFlight = true);
+    try {
+      final previewResponse = await apiClient.get(
+        '/reports/bulk-state/preview/?$matchingQuery',
+      );
+      if (previewResponse.statusCode != 200) throw Exception();
+      final preview = _asApiMap(_decodeApiJson(previewResponse.body));
+      final matchingCount = _asInt(preview['matching_count']) ?? 0;
+      final unreadCount = _asInt(preview['unread_count']) ?? 0;
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Mark all matching reports as read?'),
+          content: Text(
+            'This will mark $unreadCount unread report${unreadCount == 1 ? '' : 's'} as read out of $matchingCount report${matchingCount == 1 ? '' : 's'} matching the current filters, including reports not loaded on this page.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Mark matching as read'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await _performBulkReportState(
+        isRead: true,
+        allMatching: true,
+        matchingQuery: matchingQuery,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not mark matching reports as read.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => isBulkStateInFlight = false);
     }
   }
 
@@ -8953,7 +8993,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                           const Duration(milliseconds: 180),
                           () {
                             if (!mounted) return;
-                            setState(() => searchText = value);
+                            setState(() {
+                              searchText = value;
+                              _resetReportSelection();
+                            });
                             _loadReports();
                           },
                         );
@@ -8974,7 +9017,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       ],
                       selected: {selectedView},
                       onSelectionChanged: (selection) {
-                        setState(() => selectedView = selection.first);
+                        setState(() {
+                          selectedView = selection.first;
+                          _resetReportSelection();
+                        });
                         _loadReports();
                       },
                     ),
@@ -8995,7 +9041,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       ],
                       selected: {selectedType},
                       onSelectionChanged: (selection) {
-                        setState(() => selectedType = selection.first);
+                        setState(() {
+                          selectedType = selection.first;
+                          _resetReportSelection();
+                        });
                         _loadReports();
                       },
                     ),
@@ -9021,7 +9070,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         ),
                       ],
                       onChanged: (value) {
-                        setState(() => selectedRepresentativeId = value);
+                        setState(() {
+                          selectedRepresentativeId = value;
+                          _resetReportSelection();
+                        });
                         _loadReports();
                       },
                     ),
@@ -9049,6 +9101,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       onChanged: (value) {
                         setState(() {
                           selectedGovernorate = value;
+                          _resetReportSelection();
                         });
                         _loadReports();
                       },
@@ -9087,26 +9140,25 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         ),
                       ),
                     const SizedBox(height: 12),
-                    if (widget.role == 'general_manager') ...[
+                    if (_canManageReportReads) ...[
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
                           OutlinedButton.icon(
-                            onPressed:
-                                filtered.any(
-                                  (report) => report['is_read'] != true,
-                                )
-                                ? () => _confirmMarkAllAsRead(filtered)
-                                : null,
+                            onPressed: isBulkStateInFlight
+                                ? null
+                                : _confirmMarkAllMatchingAsRead,
                             icon: const Icon(Icons.done_all),
-                            label: const Text('Mark all as read'),
+                            label: const Text('Mark all matching as read'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: () => setState(() {
-                              selectionMode = !selectionMode;
-                              selectedReportIds.clear();
-                            }),
+                            onPressed: isBulkStateInFlight
+                                ? null
+                                : () => setState(() {
+                                    selectionMode = !selectionMode;
+                                    selectedReportIds.clear();
+                                  }),
                             icon: Icon(
                               selectionMode ? Icons.close : Icons.checklist,
                             ),
@@ -9117,22 +9169,47 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                             ),
                           ),
                           if (selectionMode)
-                            FilledButton.icon(
-                              onPressed: selectedReportIds.isEmpty
-                                  ? null
-                                  : () => _markSelectedAsRead(
-                                      filtered
-                                          .where(
-                                            (report) => selectedReportIds
-                                                .contains(_asInt(report['id'])),
-                                          )
-                                          .toList(),
-                                    ),
-                              icon: const Icon(Icons.done),
-                              label: Text(
-                                'Mark selected (${selectedReportIds.length}) as read',
+                            ...[
+                              Text(
+                                '${selectedReportIds.length} loaded report${selectedReportIds.length == 1 ? '' : 's'} selected',
                               ),
-                            ),
+                              OutlinedButton(
+                                onPressed: isBulkStateInFlight || reports.isEmpty
+                                    ? null
+                                    : () => setState(() {
+                                        if (selectedReportIds.length == reports.length) {
+                                          selectedReportIds.clear();
+                                        } else {
+                                          selectedReportIds
+                                            ..clear()
+                                            ..addAll(
+                                              reports
+                                                  .map((report) => _asInt(report['id']))
+                                                  .whereType<int>(),
+                                            );
+                                        }
+                                      }),
+                                child: Text(
+                                  selectedReportIds.length == reports.length
+                                      ? 'Clear loaded selection'
+                                      : 'Select all loaded reports',
+                                ),
+                              ),
+                              FilledButton.icon(
+                                onPressed: selectedReportIds.isEmpty || isBulkStateInFlight
+                                    ? null
+                                    : () => _markSelectedAs(isRead: true),
+                                icon: const Icon(Icons.done),
+                                label: const Text('Mark selected as read'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: selectedReportIds.isEmpty || isBulkStateInFlight
+                                    ? null
+                                    : () => _markSelectedAs(isRead: false),
+                                icon: const Icon(Icons.mark_email_unread_outlined),
+                                label: const Text('Mark selected as unread'),
+                              ),
+                            ],
                         ],
                       ),
                       const SizedBox(height: 12),

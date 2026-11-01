@@ -142,7 +142,9 @@ void main() {
       expect(metadataQuery?['view'], 'recent');
       expect(reportQuery?['customer_type'], metadataQuery?['customer_type']);
       expect(
-        find.text('Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1'),
+        find.text(
+          'Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1',
+        ),
         findsOneWidget,
       );
       expect(find.text('A+'), findsOneWidget);
@@ -255,16 +257,21 @@ void main() {
   });
 
   testWidgets(
-    'General Manager bulk read uses one request and synchronizes visible counts',
+    'General Manager marks all matching reports and synchronizes counts',
     (tester) async {
       late Map<String, dynamic> bulkBody;
+      var isRead = false;
       final client = ApiClient(
         client: _Client((incoming) async {
           final path = incoming.url.path;
-          if (path == '/api/reports/bulk-read/') {
+          if (path == '/api/reports/bulk-state/preview/') {
+            return _response({'matching_count': 1, 'unread_count': 1});
+          }
+          if (path == '/api/reports/bulk-state/') {
             bulkBody =
                 jsonDecode((incoming as http.Request).body)
                     as Map<String, dynamic>;
+            isRead = bulkBody['is_read'] as bool;
             return _response({
               'updated_count': 1,
               'updated_ids': [42],
@@ -282,22 +289,26 @@ void main() {
                 'visit_date': '2026-10-01',
                 'report': 'Body',
                 'is_draft': false,
-                'is_read': false,
+                'is_read': isRead,
                 'is_bookmarked': false,
               },
             ]);
           }
           if (path == '/api/representatives/') {
             return _response([
-              {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': 1},
+              {
+                'id': 3,
+                'full_name': 'Alaa Alashkar',
+                'unread_report_count': isRead ? 0 : 1,
+              },
             ]);
           }
           if (path == '/api/reports/metadata/') {
             return _response({
-              'unread_count': 1,
+              'unread_count': isRead ? 0 : 1,
               'bookmarked_count': 0,
               'governorates': [
-                {'name': 'Damascus', 'unread_count': 1},
+                {'name': 'Damascus', 'unread_count': isRead ? 0 : 1},
               ],
             });
           }
@@ -312,20 +323,116 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Mark all as read'));
+      await tester.tap(find.text('Mark all matching as read'));
       await tester.pumpAndSettle();
       expect(
-        find.text('This will mark 1 visible report as read.'),
+        find.text(
+          'This will mark 1 unread report as read out of 1 report matching the current filters, including reports not loaded on this page.',
+        ),
         findsOneWidget,
       );
-      await tester.tap(find.widgetWithText(FilledButton, 'Mark all as read'));
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Mark matching as read'),
+      );
       await tester.pumpAndSettle();
-      expect(bulkBody, {
-        'report_ids': [42],
-      });
+      expect(bulkBody, {'scope': 'matching', 'is_read': true});
       expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
     },
   );
+
+  testWidgets('Manager selects all loaded reports and can mark them unread', (
+    tester,
+  ) async {
+    late Map<String, dynamic> bulkBody;
+    var isRead = true;
+    final client = ApiClient(
+      client: _Client((incoming) async {
+        final path = incoming.url.path;
+        if (path == '/api/reports/bulk-state/') {
+          bulkBody =
+              jsonDecode((incoming as http.Request).body)
+                  as Map<String, dynamic>;
+          isRead = bulkBody['is_read'] as bool;
+          return _response({
+            'updated_count': 2,
+            'updated_ids': [42, 43],
+          });
+        }
+        if (path == '/api/reports/') {
+          return _response([
+            {
+              'id': 42,
+              'customer_name': 'First selected report',
+              'customer_type': 'doctor',
+              'representative': 3,
+              'representative_name': 'Alaa Alashkar',
+              'governorate': 'Damascus',
+              'visit_date': '2026-10-01',
+              'report': 'Body 1',
+              'is_draft': false,
+              'is_read': isRead,
+              'is_bookmarked': true,
+            },
+            {
+              'id': 43,
+              'customer_name': 'Second selected report',
+              'customer_type': 'pharmacy',
+              'representative': 3,
+              'representative_name': 'Alaa Alashkar',
+              'governorate': 'Damascus',
+              'visit_date': '2026-10-01',
+              'report': 'Body 2',
+              'is_draft': false,
+              'is_read': isRead,
+              'is_bookmarked': false,
+            },
+          ]);
+        }
+        if (path == '/api/representatives/') {
+          return _response([
+            {
+              'id': 3,
+              'full_name': 'Alaa Alashkar',
+              'unread_report_count': isRead ? 0 : 2,
+            },
+          ]);
+        }
+        if (path == '/api/reports/metadata/') {
+          return _response({
+            'unread_count': isRead ? 0 : 2,
+            'bookmarked_count': 1,
+            'governorates': [
+              {'name': 'Damascus', 'unread_count': isRead ? 0 : 2},
+            ],
+          });
+        }
+        throw StateError('Unexpected request: $path');
+      }),
+    )..token = 'manager-token';
+    apiClient = client;
+
+    await tester.pumpWidget(
+      const MaterialApp(home: AdminRecentReportsPage(role: 'manager')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select reports'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select all loaded reports'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 loaded reports selected'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark selected as unread'));
+    await tester.pumpAndSettle();
+
+    expect(bulkBody, {
+      'scope': 'selected',
+      'report_ids': [42, 43],
+      'is_read': false,
+    });
+    expect(find.text('Select reports'), findsOneWidget);
+    expect(find.textContaining('Viewer unread: 2'), findsOneWidget);
+  });
 
   testWidgets(
     'successful report deletion removes the card and updates counts',
@@ -385,6 +492,8 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(home: AdminRecentReportsPage()),
       );
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
       await tester.pumpAndSettle();
       await tester.tap(find.byType(PopupMenuButton<String>));
       await tester.pumpAndSettle();
@@ -475,7 +584,11 @@ void main() {
           }
           if (path == '/api/representatives/') {
             return _response([
-              {'id': 3, 'full_name': 'Alaa Alashkar', 'unread_report_count': cycle},
+              {
+                'id': 3,
+                'full_name': 'Alaa Alashkar',
+                'unread_report_count': cycle,
+              },
             ]);
           }
           if (path == '/api/reports/metadata/') {
@@ -498,7 +611,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.text('Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1'),
+        find.text(
+          'Filtered total: 1  ·  Viewer unread: 1  ·  Loaded/displayed: 1',
+        ),
         findsOneWidget,
       );
 
@@ -508,7 +623,9 @@ void main() {
 
       expect(find.text('New report'), findsOneWidget);
       expect(
-        find.text('Filtered total: 2  ·  Viewer unread: 2  ·  Loaded/displayed: 1'),
+        find.text(
+          'Filtered total: 2  ·  Viewer unread: 2  ·  Loaded/displayed: 1',
+        ),
         findsOneWidget,
       );
     },

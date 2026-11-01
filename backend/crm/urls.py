@@ -30,6 +30,8 @@ from .views import (
     VisitReportMetadataView,
     VisitReportStateView,
     VisitReportBulkReadView,
+    VisitReportBulkStatePreviewView,
+    VisitReportBulkStateView,
     DueGiftReminderListView,
     GiftDetailView,
     GiftListCreateView,
@@ -178,6 +180,16 @@ path(
     "reports/bulk-read/",
     VisitReportBulkReadView.as_view(),
     name="report-bulk-read",
+),
+path(
+    "reports/bulk-state/preview/",
+    VisitReportBulkStatePreviewView.as_view(),
+    name="report-bulk-state-preview",
+),
+path(
+    "reports/bulk-state/",
+    VisitReportBulkStateView.as_view(),
+    name="report-bulk-state",
 ),
 path(
     "gifts/",
