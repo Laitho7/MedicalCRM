@@ -64,6 +64,55 @@ class ReportStateMergeStore {
     return rows;
   }
 
+  /// Reconciles rows already loaded in the report list without changing their
+  /// order or adding rows that were not already visible to the user.
+  ///
+  /// The list endpoint is paginated, so a background page-one response cannot
+  /// be treated as a replacement for all loaded pages. When the response is a
+  /// complete result set (the server says there is no next page), rows absent
+  /// from it are no longer authorized/matching and can safely be removed.
+  List<Map<String, dynamic>> reconcileVisiblePage(
+    Iterable<Map<String, dynamic>> incoming, {
+    required int requestVersion,
+    bool complete = false,
+  }) {
+    final incomingById = <int, Map<String, dynamic>>{};
+    for (final raw in incoming) {
+      final id = _id(raw);
+      if (id != null) incomingById[id] = raw;
+    }
+
+    for (final current in rows) {
+      final id = _id(current);
+      final raw = id == null ? null : incomingById[id];
+      if (raw == null) continue;
+      final updated = Map<String, dynamic>.from(raw);
+      if (!updated.containsKey('is_read') || updated['is_read'] == null) {
+        updated['is_read'] = current['is_read'];
+      }
+      if (!updated.containsKey('is_bookmarked') ||
+          updated['is_bookmarked'] == null) {
+        updated['is_bookmarked'] = current['is_bookmarked'];
+      }
+      if ((_localVersions[id] ?? 0) > requestVersion) {
+        _applyLocalState(updated, id: id);
+      }
+      // Keep the map identity stable so any stateful card keyed by report ID
+      // remains attached to the same report during polling.
+      current
+        ..clear()
+        ..addAll(updated);
+    }
+
+    if (complete) {
+      rows.removeWhere((row) {
+        final id = _id(row);
+        return id == null || !incomingById.containsKey(id);
+      });
+    }
+    return rows;
+  }
+
   Map<String, dynamic>? _find(int id) {
     for (final row in rows) {
       if (_id(row) == id) return row;

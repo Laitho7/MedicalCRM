@@ -8461,6 +8461,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String? _counterQuerySignature;
   final ScrollController _reportsScrollController = ScrollController();
   final ReportStateMergeStore _reportStateStore = ReportStateMergeStore();
+  final GlobalKey _reportsListKey = GlobalKey();
+  final Map<int, GlobalKey> _reportKeys = <int, GlobalKey>{};
+  final Set<int> _pendingNewReportIds = <int>{};
 
   @override
   void initState() {
@@ -8470,12 +8473,20 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       const Duration(seconds: 30),
       (_) {
         if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight) return;
-        _loadReports();
+        _loadReports(background: true);
       },
     );
   }
 
-  Future<void> _loadReports({bool reset = true}) async {
+  Future<void> _loadReports({
+    bool reset = true,
+    bool background = false,
+    bool scrollToTop = false,
+  }) async {
+    if (background) {
+      await _refreshReportsInBackground();
+      return;
+    }
     if (!reset && (loadingMoreReports || !hasMoreReports)) return;
     final requestStateVersion = _reportStateStore.captureVersion();
     final querySignature = _reportQuery(includePaging: false);
@@ -8494,6 +8505,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
             _resetReportSelection();
             _reportStateStore.rows.clear();
             _counterQuerySignature = null;
+            _pendingNewReportIds.clear();
           }
         });
       }
@@ -8509,20 +8521,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       final reportResponse = responses[0] as http.Response;
       if (reportResponse.statusCode != 200) throw Exception();
       final page = decodeApiPage(reportResponse.body);
-      final loadedReports = page.items.where((row) {
-        final id = _asInt(row['id']);
-        final isDraft = row['is_draft'];
-        final customerType = row['customer_type'];
-        if (id == null || isDraft is! bool) {
-          throw const ApiResponseFormatException();
-        }
-        if (customerType != null &&
-            customerType != 'doctor' &&
-            customerType != 'pharmacy') {
-          throw const ApiResponseFormatException();
-        }
-        return !isDraft;
-      }).toList();
+      final loadedReports = _validatedReportItems(page.items);
       if (!_reportsRequestGate.isCurrent(generation, querySignature) ||
           querySignature != _reportQuery(includePaging: false)) {
         return;
@@ -8589,6 +8588,13 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         _counterQuerySignature = querySignature;
         errorMessage = null;
       });
+      if (scrollToTop) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _reportsScrollController.hasClients) {
+            _reportsScrollController.jumpTo(0);
+          }
+        });
+      }
     } catch (_) {
       if (!mounted || !_reportsRequestGate.isCurrent(generation)) return;
       setState(() {
@@ -8596,6 +8602,174 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         loadingMoreReports = false;
         errorMessage = 'Could not load reports.';
       });
+    }
+  }
+
+  List<Map<String, dynamic>> _validatedReportItems(
+    Iterable<Map<String, dynamic>> items,
+  ) {
+    return items.where((row) {
+      final id = _asInt(row['id']);
+      final isDraft = row['is_draft'];
+      final customerType = row['customer_type'];
+      if (id == null || isDraft is! bool) {
+        throw const ApiResponseFormatException();
+      }
+      if (customerType != null &&
+          customerType != 'doctor' &&
+          customerType != 'pharmacy') {
+        throw const ApiResponseFormatException();
+      }
+      return !isDraft;
+    }).toList();
+  }
+
+  Future<void> _refreshReportsInBackground() async {
+    if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight) {
+      return;
+    }
+    final requestStateVersion = _reportStateStore.captureVersion();
+    final querySignature = _reportQuery(includePaging: false);
+    final generation = _reportsRequestGate.begin(querySignature);
+    final anchor = _captureReportScrollAnchor();
+    try {
+      final responses = await Future.wait([
+        apiClient.get('/reports/?${_reportQuery(page: 1)}'),
+        _loadReportReferenceData(),
+      ]);
+      final reportResponse = responses[0] as http.Response;
+      if (reportResponse.statusCode != 200) throw Exception();
+      final page = decodeApiPage(reportResponse.body);
+      final loadedReports = _validatedReportItems(page.items);
+      if (!_reportsRequestGate.isCurrent(generation, querySignature) ||
+          querySignature != _reportQuery(includePaging: false)) {
+        return;
+      }
+      final reference = responses[1] as Map<String, dynamic>;
+      final loadedRepresentatives =
+          reference['representatives'] as List<Map<String, dynamic>>;
+      Map<String, dynamic> metadata;
+      if (page.hasServerCounters) {
+        metadata = {
+          'total_count': page.filteredTotal ?? page.total,
+          'unread_count': page.viewerUnreadCount,
+          'bookmarked_count': page.bookmarkedCount,
+          'governorates': page.governorates,
+        };
+      } else {
+        metadata = await _loadLegacyReportMetadata(querySignature);
+      }
+      if (!_reportsRequestGate.isCurrent(generation, querySignature) ||
+          querySignature != _reportQuery(includePaging: false)) {
+        return;
+      }
+      final loadedGovernorates = _decodeApiList(metadata['governorates']);
+      final loadedTotalCount = _asInt(metadata['total_count']);
+      if (!mounted) return;
+      if (_reportStateStore.captureVersion() != requestStateVersion) {
+        if (_reportsRequestGate.isCurrent(generation)) {
+          unawaited(_refreshReportsInBackground());
+        }
+        return;
+      }
+
+      final loadedIds = loadedReports
+          .map((report) => _asInt(report['id']))
+          .whereType<int>()
+          .toSet();
+      final existingIds = reports
+          .map((report) => _asInt(report['id']))
+          .whereType<int>()
+          .toSet();
+      final newIds = loadedIds.difference(existingIds);
+      final completeResult = !page.hasServerCounters || !page.hasMore;
+      setState(() {
+        _reportStateStore.reconcileVisiblePage(
+          loadedReports,
+          requestVersion: requestStateVersion,
+          complete: completeResult,
+        );
+        reports = _reportStateStore.rows;
+        selectedReportIds.removeWhere(
+          (id) => !reports.any((report) => _asInt(report['id']) == id),
+        );
+        _pendingNewReportIds.addAll(newIds);
+        _reportKeys.removeWhere(
+          (id, _) => !reports.any((report) => _asInt(report['id']) == id),
+        );
+        representatives = loadedRepresentatives;
+        governorates = loadedGovernorates;
+        final loadedUnreadCount = _asInt(metadata['unread_count']);
+        final loadedBookmarkedCount = _asInt(metadata['bookmarked_count']);
+        if (loadedUnreadCount != null) unreadCount = loadedUnreadCount;
+        if (loadedTotalCount != null) totalCount = loadedTotalCount;
+        if (loadedBookmarkedCount != null) {
+          bookmarkedCount = loadedBookmarkedCount;
+        }
+        _lastReportQuerySignature = querySignature;
+        _counterQuerySignature = querySignature;
+        errorMessage = null;
+      });
+      _restoreReportScrollAnchor(anchor);
+    } catch (_) {
+      // Polling is best-effort; preserve the current list and viewport on error.
+    }
+  }
+
+  Future<void> _loadLatestReports() async {
+    if (_pendingNewReportIds.isEmpty) return;
+    setState(() => _pendingNewReportIds.clear());
+    await _loadReports(scrollToTop: true);
+  }
+
+  GlobalKey _reportKeyFor(int id) =>
+      _reportKeys.putIfAbsent(id, () => GlobalKey());
+
+  _ReportScrollAnchor? _captureReportScrollAnchor() {
+    if (!_reportsScrollController.hasClients) return null;
+    final listBox = _reportsListKey.currentContext?.findRenderObject();
+    if (listBox is! RenderBox) return null;
+    final listTop = listBox.localToGlobal(Offset.zero).dy;
+    final listBottom = listTop + listBox.size.height;
+    for (final report in reports) {
+      final id = _asInt(report['id']);
+      final key = id == null ? null : _reportKeys[id];
+      final box = key?.currentContext?.findRenderObject();
+      if (id == null || box is! RenderBox) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      if (bottom > listTop && top < listBottom) {
+        return _ReportScrollAnchor(id: id, globalTop: top);
+      }
+    }
+    return null;
+  }
+
+  void _restoreReportScrollAnchor(_ReportScrollAnchor? anchor) {
+    if (anchor == null) return;
+    void restoreAfterLayout(bool retry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_reportsScrollController.hasClients) return;
+        final box = _reportKeys[anchor.id]?.currentContext?.findRenderObject();
+        if (box is! RenderBox) return;
+        final delta = box.localToGlobal(Offset.zero).dy - anchor.globalTop;
+        if (delta.abs() < 0.5) return;
+        final position = _reportsScrollController.position;
+        final target = (position.pixels + delta)
+            .clamp(0.0, position.maxScrollExtent)
+            .toDouble();
+        if ((target - position.pixels).abs() >= 0.5) {
+          position.jumpTo(target);
+        }
+        if (retry) restoreAfterLayout(false);
+      });
+    }
+    restoreAfterLayout(true);
+  }
+
+  void _resetReportsViewport() {
+    if (_reportsScrollController.hasClients) {
+      _reportsScrollController.jumpTo(0);
     }
   }
 
@@ -8966,20 +9140,23 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                 ],
               ),
             )
-          : NotificationListener<ScrollNotification>(
-              onNotification: (notification) {
-                if (notification.metrics.extentAfter < 500) {
-                  _loadMoreReports();
-                }
-                return false;
-              },
-              child: RefreshIndicator(
-                onRefresh: _loadReports,
-                child: ListView(
-                  controller: _reportsScrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(16),
-                  children: [
+          : Stack(
+              children: [
+                NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.metrics.extentAfter < 500) {
+                      _loadMoreReports();
+                    }
+                    return false;
+                  },
+                  child: RefreshIndicator(
+                    onRefresh: _loadReports,
+                    child: ListView(
+                      key: _reportsListKey,
+                      controller: _reportsScrollController,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(16),
+                      children: [
                     TextField(
                       decoration: const InputDecoration(
                         labelText: 'Search',
@@ -8993,6 +9170,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                           const Duration(milliseconds: 180),
                           () {
                             if (!mounted) return;
+                            _resetReportsViewport();
                             setState(() {
                               searchText = value;
                               _resetReportSelection();
@@ -9017,6 +9195,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       ],
                       selected: {selectedView},
                       onSelectionChanged: (selection) {
+                        _resetReportsViewport();
                         setState(() {
                           selectedView = selection.first;
                           _resetReportSelection();
@@ -9041,6 +9220,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       ],
                       selected: {selectedType},
                       onSelectionChanged: (selection) {
+                        _resetReportsViewport();
                         setState(() {
                           selectedType = selection.first;
                           _resetReportSelection();
@@ -9070,6 +9250,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         ),
                       ],
                       onChanged: (value) {
+                        _resetReportsViewport();
                         setState(() {
                           selectedRepresentativeId = value;
                           _resetReportSelection();
@@ -9099,6 +9280,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         ),
                       ],
                       onChanged: (value) {
+                        _resetReportsViewport();
                         setState(() {
                           selectedGovernorate = value;
                           _resetReportSelection();
@@ -9226,6 +9408,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     else
                       ...filtered.map(
                         (report) => _AdminRecentReportCard(
+                          key: ValueKey('report-widget-${_asInt(report['id'])}'),
+                          cardKey: _reportKeyFor(_asInt(report['id'])!),
                           report: report,
                           selectionMode: selectionMode,
                           isSelected: selectedReportIds.contains(
@@ -9289,9 +9473,36 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                   ],
                 ),
               ),
+                ),
+                if (_pendingNewReportIds.isNotEmpty)
+                  Positioned(
+                    top: 8,
+                    left: 16,
+                    right: 16,
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Card(
+                        margin: EdgeInsets.zero,
+                        child: TextButton.icon(
+                          key: const Key('new-reports-button'),
+                          onPressed: _loadLatestReports,
+                          icon: const Icon(Icons.fiber_new_outlined),
+                          label: const Text('New reports available'),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
     );
   }
+}
+
+class _ReportScrollAnchor {
+  const _ReportScrollAnchor({required this.id, required this.globalTop});
+
+  final int id;
+  final double globalTop;
 }
 
 class _AdminRecentReportCard extends StatelessWidget {
@@ -9303,10 +9514,13 @@ class _AdminRecentReportCard extends StatelessWidget {
   final bool selectionMode;
   final bool isSelected;
   final ValueChanged<bool>? onSelectionChanged;
+  final Key? cardKey;
   const _AdminRecentReportCard({
+    super.key,
     required this.report,
     required this.onTap,
     required this.onStateChanged,
+    this.cardKey,
     this.onDelete,
     this.selectionMode = false,
     this.isSelected = false,
@@ -9324,6 +9538,7 @@ class _AdminRecentReportCard extends StatelessWidget {
     final isRead = report['is_read'] != false;
     final isBookmarked = report['is_bookmarked'] == true;
     return Card(
+      key: cardKey,
       margin: const EdgeInsets.only(bottom: 12),
       color: isRead
           ? null
