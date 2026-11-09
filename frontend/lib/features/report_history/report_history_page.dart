@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
+import '../../core/api_response_parser.dart';
 import 'report_history_models.dart';
 
 typedef OpenCompletedReport =
@@ -11,7 +12,7 @@ typedef ReportDateRangePicker =
       DateTimeRange? initialRange,
     );
 
-class LatestReportsCard extends StatelessWidget {
+class LatestReportsCard extends StatefulWidget {
   const LatestReportsCard({
     super.key,
     required this.title,
@@ -19,6 +20,8 @@ class LatestReportsCard extends StatelessWidget {
     required this.target,
     required this.onOpenReport,
     required this.onViewAll,
+    this.client,
+    this.onReportsChanged,
   });
 
   final String title;
@@ -26,6 +29,161 @@ class LatestReportsCard extends StatelessWidget {
   final ReportHistoryTarget target;
   final OpenCompletedReport onOpenReport;
   final VoidCallback onViewAll;
+  final ApiClient? client;
+  final VoidCallback? onReportsChanged;
+
+  @override
+  State<LatestReportsCard> createState() => _LatestReportsCardState();
+}
+
+class _LatestReportsCardState extends State<LatestReportsCard> {
+  late Future<List<CompletedVisitReport>> _reportsFuture;
+  List<CompletedVisitReport>? _loadedReports;
+  ReportReadFilter _readFilter = ReportReadFilter.all;
+  int? _serverUnreadCount;
+  bool _canMarkAllAsRead = false;
+  bool _markingAllAsRead = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reportsFuture = widget.reports;
+    _loadReadSummary();
+  }
+
+  @override
+  void didUpdateWidget(covariant LatestReportsCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.reports, widget.reports)) {
+      _reportsFuture = widget.reports;
+      _loadedReports = null;
+      _loadReadSummary();
+    }
+  }
+
+  String get _targetQuery => widget.target.isDoctor
+      ? 'doctor_id=${widget.target.doctorId}'
+      : 'pharmacy_id=${widget.target.pharmacyId}';
+
+  Future<void> _loadReadSummary() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final response = await client.get(
+        '/reports/?$_targetQuery&page=1&page_size=1',
+      );
+      if (response.statusCode != 200) return;
+      final decoded = asApiMap(decodeApiJson(response.body));
+      final count = apiInt(decoded['viewer_unread_count']);
+      if (!mounted) return;
+      setState(() {
+        _serverUnreadCount = count;
+        _canMarkAllAsRead = true;
+      });
+    } catch (_) {
+      // The card can still render the reports it already loaded.
+    }
+    try {
+      final response = await client.get(
+        '/reports/bulk-state/preview/?$_targetQuery',
+      );
+      if (!mounted) return;
+      setState(() => _canMarkAllAsRead = response.statusCode == 200);
+      if (response.statusCode == 200) {
+        final decoded = asApiMap(decodeApiJson(response.body));
+        final count = apiInt(decoded['unread_count']);
+        if (count != null && mounted)
+          setState(() => _serverUnreadCount = count);
+      }
+    } catch (_) {
+      // A non-manager can see report state but cannot bulk-edit it.
+    }
+  }
+
+  Future<void> _refreshAfterOpen() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final response = await client.get('/reports/?$_targetQuery');
+      if (response.statusCode != 200) return;
+      final refreshed = parseCompletedReportsBody(response.body);
+      if (!mounted) return;
+      setState(() => _loadedReports = refreshed);
+      await _loadReadSummary();
+      widget.onReportsChanged?.call();
+    } catch (_) {
+      // Opening a report must not fail just because a best-effort refresh did.
+    }
+  }
+
+  Future<void> _markAllAsRead() async {
+    final client = widget.client;
+    if (client == null || _markingAllAsRead) return;
+    setState(() => _markingAllAsRead = true);
+    try {
+      final previewResponse = await client.get(
+        '/reports/bulk-state/preview/?$_targetQuery',
+      );
+      if (previewResponse.statusCode != 200) throw Exception();
+      final preview = asApiMap(decodeApiJson(previewResponse.body));
+      final unreadCount = apiInt(preview['unread_count']) ?? 0;
+      if (!mounted) return;
+      // Do not leave an animated progress indicator behind the modal dialog;
+      // the confirmation itself is the user-visible pause in this flow.
+      setState(() => _markingAllAsRead = false);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Mark all reports as read?'),
+          content: Text(
+            'This will mark $unreadCount unread report${unreadCount == 1 ? '' : 's'} as read for this ${widget.target.isDoctor ? 'doctor' : 'pharmacy'}, including reports not currently loaded.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Mark all as read'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      setState(() => _markingAllAsRead = true);
+      final response = await client.post(
+        '/reports/bulk-state/?$_targetQuery',
+        body: {'scope': 'matching', 'is_read': true},
+      );
+      if (response.statusCode != 200) throw Exception();
+      final result = asApiMap(decodeApiJson(response.body));
+      final updatedIds = (result['updated_ids'] as List? ?? const [])
+          .map(apiInt)
+          .whereType<int>()
+          .toSet();
+      if (!mounted) return;
+      setState(() {
+        _loadedReports = (_loadedReports ?? const [])
+            .map(
+              (report) => updatedIds.contains(report.id)
+                  ? report.copyWith(isRead: true)
+                  : report,
+            )
+            .toList();
+        _serverUnreadCount = 0;
+      });
+      widget.onReportsChanged?.call();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not mark reports as read.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _markingAllAsRead = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Card(
@@ -34,10 +192,13 @@ class LatestReportsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 10),
+          Text(
+            widget.title,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
           FutureBuilder<List<CompletedVisitReport>>(
-            future: reports,
+            future: _reportsFuture,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Padding(
@@ -51,32 +212,105 @@ class LatestReportsCard extends StatelessWidget {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 );
               }
-              final completed = List<CompletedVisitReport>.of(
+              _loadedReports ??= List<CompletedVisitReport>.of(
                 snapshot.data ?? const [],
               );
+              final completed = List<CompletedVisitReport>.of(_loadedReports!);
               sortCompletedReports(completed);
+              final visible = filterCompletedReportsByReadState(
+                completed,
+                _readFilter,
+              );
+              final unreadCount =
+                  _serverUnreadCount ??
+                  completed.where((report) => !report.isRead).length;
+              final reportCount = visible.length;
               if (completed.isEmpty) {
                 return const Text('No completed reports yet.');
               }
-              final latest = completed.take(3).toList();
+              final latest = visible.take(3).toList();
               return Column(
                 children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '$unreadCount unread report${unreadCount == 1 ? '' : 's'}',
+                      key: Key(
+                        widget.target.isDoctor
+                            ? 'doctor-reports-unread-count'
+                            : 'pharmacy-reports-unread-count',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<ReportReadFilter>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ReportReadFilter.all,
+                        label: Text('All'),
+                      ),
+                      ButtonSegment(
+                        value: ReportReadFilter.unread,
+                        label: Text('Unread'),
+                      ),
+                      ButtonSegment(
+                        value: ReportReadFilter.read,
+                        label: Text('Read'),
+                      ),
+                    ],
+                    selected: {_readFilter},
+                    onSelectionChanged: (selection) {
+                      setState(() => _readFilter = selection.first);
+                    },
+                  ),
+                  if (_canMarkAllAsRead) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: _markingAllAsRead || unreadCount == 0
+                            ? null
+                            : _markAllAsRead,
+                        icon: _markingAllAsRead
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.done_all),
+                        label: const Text('Mark all as read'),
+                      ),
+                    ),
+                  ],
+                  if (latest.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text('No reports in this filter.'),
+                      ),
+                    ),
                   for (final report in latest)
                     ReportHistoryListTile(
                       report: report,
-                      onTap: () => onOpenReport(report),
+                      onTap: () async {
+                        await widget.onOpenReport(report);
+                        await _refreshAfterOpen();
+                      },
                     ),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
                       key: Key(
-                        target.isDoctor
+                        widget.target.isDoctor
                             ? 'view-all-doctor-reports'
                             : 'view-all-pharmacy-reports',
                       ),
-                      onPressed: onViewAll,
+                      onPressed: widget.onViewAll,
                       icon: const Icon(Icons.history),
-                      label: Text('View all reports (${completed.length})'),
+                      label: Text('View all reports ($reportCount)'),
                     ),
                   ),
                 ],
@@ -116,6 +350,7 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
   String? _error;
   bool _loading = true;
   ReportHistoryFilter _filter = ReportHistoryFilter.all;
+  ReportReadFilter _readFilter = ReportReadFilter.all;
   DateTimeRange? _customRange;
 
   @override
@@ -162,7 +397,7 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
 
   List<CompletedVisitReport> get _filtered {
     final range = _customRange;
-    return filterCompletedReports(
+    final byDate = filterCompletedReports(
       _reports ?? const [],
       _filter,
       now: widget.now(),
@@ -170,6 +405,7 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
           ? null
           : DateTimeRangeValue(start: range.start, end: range.end),
     );
+    return filterCompletedReportsByReadState(byDate, _readFilter);
   }
 
   @override
@@ -207,6 +443,29 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
                           ),
                         )
                         .toList(),
+                  ),
+                ),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  child: SegmentedButton<ReportReadFilter>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ReportReadFilter.all,
+                        label: Text('All'),
+                      ),
+                      ButtonSegment(
+                        value: ReportReadFilter.unread,
+                        label: Text('Unread'),
+                      ),
+                      ButtonSegment(
+                        value: ReportReadFilter.read,
+                        label: Text('Read'),
+                      ),
+                    ],
+                    selected: {_readFilter},
+                    onSelectionChanged: (selection) =>
+                        setState(() => _readFilter = selection.first),
                   ),
                 ),
                 if (_customRange != null &&
@@ -254,6 +513,7 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
               report: report,
               onTap: () async {
                 await widget.onOpenReport(report);
+                if (mounted) await _load();
               },
             ),
           );
@@ -288,7 +548,20 @@ class ReportHistoryListTile extends StatelessWidget {
         ],
       ),
     ),
-    trailing: const Icon(Icons.open_in_new),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Chip(
+          label: Text(report.isRead ? 'Read' : 'Unread'),
+          visualDensity: VisualDensity.compact,
+          backgroundColor: report.isRead
+              ? null
+              : Theme.of(context).colorScheme.primaryContainer,
+        ),
+        const SizedBox(width: 4),
+        const Icon(Icons.open_in_new),
+      ],
+    ),
     onTap: onTap,
   );
 }

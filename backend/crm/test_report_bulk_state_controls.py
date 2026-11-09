@@ -200,6 +200,120 @@ class ReportBulkStateControlsTests(CRMAPITestCase):
         self.assertEqual(refreshed.data["viewer_unread_count"], 0)
         self.assertEqual(refreshed.data["bookmarked_count"], 0)
 
+    def test_customer_card_scopes_bulk_read_across_pages_for_doctors_and_pharmacies(self):
+        pharmacy_reports = [
+            VisitReport.objects.create(
+                pharmacy=self.pharmacy,
+                representative=self.rep,
+                visit_date=timezone.localdate(),
+                report=f"Pharmacy Card Target {index}",
+            )
+            for index in range(3)
+        ]
+        VisitReportUserState.objects.create(
+            report=pharmacy_reports[0],
+            user=self.manager_user,
+            is_read=True,
+            is_bookmarked=True,
+        )
+
+        self.authenticate(self.manager_user)
+        doctor_page_one = self.client.get(
+            reverse("report-list-create"),
+            {"doctor_id": self.doctor.id, "page": 1, "page_size": 2},
+        )
+        doctor_page_two = self.client.get(
+            reverse("report-list-create"),
+            {"doctor_id": self.doctor.id, "page": 2, "page_size": 2},
+        )
+        self.assertEqual(doctor_page_one.status_code, status.HTTP_200_OK)
+        self.assertEqual(doctor_page_two.status_code, status.HTTP_200_OK)
+        self.assertGreater(doctor_page_one.data["count"], len(doctor_page_one.data["results"]))
+        self.assertEqual(
+            doctor_page_one.data["viewer_unread_count"],
+            doctor_page_one.data["count"],
+        )
+
+        doctor_preview = self.client.get(
+            reverse("report-bulk-state-preview"),
+            {"doctor_id": self.doctor.id},
+        )
+        self.assertEqual(doctor_preview.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            doctor_preview.data["unread_count"],
+            VisitReport.objects.filter(doctor=self.doctor).count(),
+        )
+        doctor_marked = self.client.post(
+            f"{reverse('report-bulk-state')}?doctor_id={self.doctor.id}",
+            {"scope": "matching", "is_read": True},
+            format="json",
+        )
+        self.assertEqual(doctor_marked.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            doctor_marked.data["updated_count"],
+            VisitReport.objects.filter(doctor=self.doctor).count(),
+        )
+        self.assertTrue(
+            VisitReportUserState.objects.filter(
+                report__doctor=self.doctor,
+                user=self.manager_user,
+                is_read=True,
+            ).count()
+            == VisitReport.objects.filter(doctor=self.doctor).count()
+        )
+
+        pharmacy_preview = self.client.get(
+            reverse("report-bulk-state-preview"),
+            {"pharmacy_id": self.pharmacy.id},
+        )
+        self.assertEqual(pharmacy_preview.data["unread_count"], 2)
+        pharmacy_marked = self.client.post(
+            f"{reverse('report-bulk-state')}?pharmacy_id={self.pharmacy.id}",
+            {"scope": "matching", "is_read": True},
+            format="json",
+        )
+        self.assertEqual(pharmacy_marked.status_code, status.HTTP_200_OK)
+        self.assertEqual(pharmacy_marked.data["updated_count"], 2)
+        self.assertTrue(
+            VisitReportUserState.objects.get(
+                report=pharmacy_reports[0], user=self.manager_user
+            ).is_bookmarked
+        )
+        self.assertEqual(
+            VisitReportUserState.objects.filter(
+                report__pharmacy=self.pharmacy,
+                user=self.manager_user,
+                is_read=True,
+            ).count(),
+            3,
+        )
+
+        self.authenticate(self.other_manager_user)
+        outside_scope = self.client.post(
+            f"{reverse('report-bulk-state')}?doctor_id={self.doctor.id}",
+            {"scope": "matching", "is_read": True},
+            format="json",
+        )
+        self.assertEqual(outside_scope.status_code, status.HTTP_200_OK)
+        self.assertEqual(outside_scope.data["updated_count"], 0)
+
+        self.authenticate(self.rep_user)
+        self.assertEqual(
+            self.client.get(
+                reverse("report-bulk-state-preview"),
+                {"doctor_id": self.doctor.id},
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"{reverse('report-bulk-state')}?pharmacy_id={self.pharmacy.id}",
+                {"scope": "matching", "is_read": True},
+                format="json",
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
     def test_report_state_controls_are_not_granted_to_other_roles(self):
         report_monitor_user = User.objects.create_user(
             "report-state-report-monitor", password=self.password

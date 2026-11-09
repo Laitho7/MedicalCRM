@@ -2,6 +2,8 @@ import '../../core/api_response_parser.dart';
 
 enum ReportHistoryFilter { all, thisMonth, lastThreeMonths, thisYear, custom }
 
+enum ReportReadFilter { all, unread, read }
+
 class ReportHistoryTarget {
   const ReportHistoryTarget._({
     required this.doctorId,
@@ -38,6 +40,7 @@ class CompletedVisitReport {
     required this.text,
     required this.customerName,
     this.customerType,
+    this.isRead = false,
   });
 
   final int? id;
@@ -46,6 +49,17 @@ class CompletedVisitReport {
   final String text;
   final String? customerName;
   final String? customerType;
+  final bool isRead;
+
+  CompletedVisitReport copyWith({bool? isRead}) => CompletedVisitReport(
+    id: id,
+    visitDate: visitDate,
+    createdAt: createdAt,
+    text: text,
+    customerName: customerName,
+    customerType: customerType,
+    isRead: isRead ?? this.isRead,
+  );
 
   factory CompletedVisitReport.fromJson(Map<String, dynamic> data) {
     final rawDate = data['visit_date'];
@@ -72,6 +86,10 @@ class CompletedVisitReport {
     if (rawCustomerType != null && rawCustomerType is! String) {
       throw const ApiResponseFormatException();
     }
+    final rawIsRead = data['is_read'];
+    if (rawIsRead != null && rawIsRead is! bool) {
+      throw const ApiResponseFormatException();
+    }
     return CompletedVisitReport(
       id: apiInt(data['id']),
       visitDate: DateTime(visitDate.year, visitDate.month, visitDate.day),
@@ -79,8 +97,18 @@ class CompletedVisitReport {
       text: text,
       customerName: rawCustomerName as String?,
       customerType: rawCustomerType as String?,
+      isRead: rawIsRead as bool? ?? false,
     );
   }
+}
+
+List<CompletedVisitReport> filterCompletedReportsByReadState(
+  List<CompletedVisitReport> reports,
+  ReportReadFilter filter,
+) {
+  if (filter == ReportReadFilter.all) return List.of(reports);
+  final read = filter == ReportReadFilter.read;
+  return reports.where((report) => report.isRead == read).toList();
 }
 
 List<CompletedVisitReport> parseCompletedReportsBody(String body) {

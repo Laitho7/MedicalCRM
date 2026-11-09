@@ -26,6 +26,7 @@ Map<String, dynamic> _report(
   String text, {
   bool draft = false,
   String? createdAt,
+  bool isRead = false,
 }) => {
   'id': id,
   'doctor': 7,
@@ -38,6 +39,7 @@ Map<String, dynamic> _report(
   'is_draft': draft,
   'created_at': createdAt ?? '${date}T09:00:00Z',
   'updated_at': createdAt ?? '${date}T09:00:00Z',
+  'is_read': isRead,
 };
 
 Future<void> _pumpHistory(
@@ -216,6 +218,93 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Open me'));
       expect(opened, same(report));
+    });
+
+    testWidgets('doctor and pharmacy cards filter state and bulk-read only their target', (
+      tester,
+    ) async {
+      for (final target in [
+        const ReportHistoryTarget.doctor(id: 17, customerName: 'Doctor One'),
+        const ReportHistoryTarget.pharmacy(id: 29, customerName: 'Pharmacy One'),
+      ]) {
+        final requests = <http.BaseRequest>[];
+        final client = ApiClient(
+          client: _HistoryClient((request) async {
+            requests.add(request);
+            if (request.url.path.endsWith('/bulk-state/preview/')) {
+              return _jsonResponse(200, {
+                'matching_count': 5,
+                'unread_count': 4,
+              });
+            }
+            if (request.url.path.endsWith('/bulk-state/')) {
+              return _jsonResponse(200, {
+                'updated_count': 5,
+                'updated_ids': [1, 2, 3, 4, 5],
+                'states': const [],
+              });
+            }
+            return _jsonResponse(200, {
+              'count': 5,
+              'next': null,
+              'previous': null,
+              'results': [
+                _report(1, '2026-09-07', 'unread one'),
+              ],
+              'viewer_unread_count': 4,
+            });
+          }),
+        );
+        final reports = [
+          _report(1, '2026-09-07', 'unread one'),
+          _report(2, '2026-09-06', 'read one', isRead: true),
+          _report(3, '2026-09-05', 'unread two'),
+        ].map(CompletedVisitReport.fromJson).toList();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LatestReportsCard(
+                key: ValueKey(target.reportsPath),
+                title: 'Reports',
+                reports: Future.value(reports),
+                target: target,
+                client: client,
+                onOpenReport: (_) async {},
+                onViewAll: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('4 unread reports'), findsOneWidget);
+        expect(find.text('Mark all as read'), findsOneWidget);
+        expect(find.text('Read'), findsNWidgets(2));
+        expect(find.text('Unread'), findsNWidgets(3));
+
+        await tester.tap(find.text('Unread').first);
+        await tester.pump();
+        expect(find.text('unread one'), findsOneWidget);
+        expect(find.text('read one'), findsNothing);
+
+        await tester.tap(find.text('Mark all as read'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('including reports not currently loaded.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Mark all as read'));
+        await tester.pumpAndSettle();
+
+        final post = requests.lastWhere(
+          (request) => request.method == 'POST' &&
+              request.url.path.endsWith('/bulk-state/'),
+        );
+        expect(post.url.queryParameters[target.isDoctor ? 'doctor_id' : 'pharmacy_id'],
+            target.isDoctor ? '17' : '29');
+        expect(post.url.queryParameters.containsKey('page'), isFalse);
+        expect(find.text('0 unread reports'), findsOneWidget);
+      }
     });
   });
 

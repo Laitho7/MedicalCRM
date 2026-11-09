@@ -2210,11 +2210,19 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
             LatestReportsCard(
               title: 'Reports',
               reports: _reports,
+              client: apiClient,
               target: ReportHistoryTarget.pharmacy(
                 id: widget.pharmacyId!,
                 customerName: widget.pharmacistName,
               ),
-                          onOpenReport: (report) => openCompletedReport(context, report),
+              onOpenReport: (report) => openCompletedReport(context, report),
+              onReportsChanged: () {
+                if (mounted) {
+                  setState(() {
+                    _reports = _loadReports(pharmacyId: widget.pharmacyId);
+                  });
+                }
+              },
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -2718,11 +2726,19 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
             LatestReportsCard(
               title: 'Visit Reports',
               reports: _reports,
+              client: apiClient,
               target: ReportHistoryTarget.doctor(
                 id: widget.doctorId!,
                 customerName: widget.doctorName,
               ),
               onOpenReport: (report) => openCompletedReport(context, report),
+              onReportsChanged: () {
+                if (mounted) {
+                  setState(() {
+                    _reports = _loadReports(doctorId: widget.doctorId);
+                  });
+                }
+              },
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -9453,6 +9469,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                     ? null
                                     : () => _deleteReport(report),
                                 allowEdit: widget.role == 'representative',
+                                onCustomerProfileChanged: () =>
+                                    _loadReports(background: true),
                               ),
                             ),
                           ),
@@ -9649,6 +9667,7 @@ class AdminRecentReportDetailsPage extends StatefulWidget {
   onStateChanged;
   final Future<bool> Function()? onDelete;
   final bool allowEdit;
+  final Future<void> Function()? onCustomerProfileChanged;
 
   const AdminRecentReportDetailsPage({
     super.key,
@@ -9656,6 +9675,7 @@ class AdminRecentReportDetailsPage extends StatefulWidget {
     required this.onStateChanged,
     this.onDelete,
     this.allowEdit = false,
+    this.onCustomerProfileChanged,
   });
 
   @override
@@ -9788,6 +9808,10 @@ class _AdminRecentReportDetailsPageState
               ),
       ),
     );
+    if (mounted) {
+      await _loadReport();
+      await widget.onCustomerProfileChanged?.call();
+    }
   }
 
   @override
