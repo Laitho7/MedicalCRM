@@ -12,6 +12,10 @@ typedef ReportDateRangePicker =
       DateTimeRange? initialRange,
     );
 
+Color? reportUnreadRowColor(BuildContext context, bool isRead) => isRead
+    ? null
+    : Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.35);
+
 class LatestReportsCard extends StatefulWidget {
   const LatestReportsCard({
     super.key,
@@ -43,6 +47,7 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
   int? _serverUnreadCount;
   bool _canMarkAllAsRead = false;
   bool _markingAllAsRead = false;
+  final Set<int> _pendingReadStateIds = <int>{};
 
   @override
   void initState() {
@@ -185,6 +190,66 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
     }
   }
 
+  Future<void> _toggleReportReadState(
+    CompletedVisitReport report,
+    bool nextIsRead,
+  ) async {
+    final client = widget.client;
+    final id = report.id;
+    if (client == null || id == null || _pendingReadStateIds.contains(id)) {
+      return;
+    }
+    setState(() => _pendingReadStateIds.add(id));
+    try {
+      final response = await client.patch(
+        '/reports/$id/state/',
+        body: {'is_read': nextIsRead},
+      );
+      if (response.statusCode != 200) throw Exception();
+      final result = asApiMap(decodeApiJson(response.body));
+      final confirmedIsRead = result['is_read'] is bool
+          ? result['is_read'] as bool
+          : nextIsRead;
+      if (!mounted) return;
+      setState(() {
+        final currentReports = _loadedReports ?? const <CompletedVisitReport>[];
+        CompletedVisitReport? current;
+        for (final item in currentReports) {
+          if (item.id == id) {
+            current = item;
+            break;
+          }
+        }
+        final oldIsRead = current?.isRead ?? report.isRead;
+        _loadedReports = currentReports
+            .map(
+              (item) => item.id == id
+                  ? item.copyWith(isRead: confirmedIsRead)
+                  : item,
+            )
+            .toList();
+        if (oldIsRead != confirmedIsRead) {
+          final currentUnreadCount = _serverUnreadCount ??
+              currentReports.where((item) => !item.isRead).length;
+          _serverUnreadCount = (currentUnreadCount +
+                  (confirmedIsRead ? -1 : 1))
+              .clamp(0, 1 << 30);
+        }
+      });
+      widget.onReportsChanged?.call();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update report state.')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pendingReadStateIds.remove(id));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
@@ -295,6 +360,13 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
                   for (final report in latest)
                     ReportHistoryListTile(
                       report: report,
+                      highlightUnread: true,
+                      readStatePending: report.id != null &&
+                          _pendingReadStateIds.contains(report.id),
+                      onReadStateChanged: widget.client == null
+                          ? null
+                          : (nextIsRead) =>
+                                _toggleReportReadState(report, nextIsRead),
                       onTap: () async {
                         await widget.onOpenReport(report);
                         await _refreshAfterOpen();
@@ -529,11 +601,17 @@ class ReportHistoryListTile extends StatelessWidget {
     required this.report,
     required this.onTap,
     this.customerLabel,
+    this.highlightUnread = false,
+    this.readStatePending = false,
+    this.onReadStateChanged,
   });
 
   final CompletedVisitReport report;
   final VoidCallback onTap;
   final String? customerLabel;
+  final bool highlightUnread;
+  final bool readStatePending;
+  final ValueChanged<bool>? onReadStateChanged;
 
   @override
   Widget build(BuildContext context) => ListTile(
@@ -548,16 +626,27 @@ class ReportHistoryListTile extends StatelessWidget {
         ],
       ),
     ),
+    tileColor: highlightUnread
+        ? reportUnreadRowColor(context, report.isRead)
+        : null,
     trailing: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Chip(
-          label: Text(report.isRead ? 'Read' : 'Unread'),
-          visualDensity: VisualDensity.compact,
-          backgroundColor: report.isRead
-              ? null
-              : Theme.of(context).colorScheme.primaryContainer,
-        ),
+        if (onReadStateChanged == null)
+          Chip(
+            key: Key('report-read-state-${report.id}'),
+            label: Text(report.isRead ? 'Read' : 'Unread'),
+            visualDensity: VisualDensity.compact,
+          )
+        else
+          ActionChip(
+            key: Key('report-read-state-${report.id}'),
+            label: Text(report.isRead ? 'Read' : 'Unread'),
+            visualDensity: VisualDensity.compact,
+            onPressed: readStatePending
+                ? null
+                : () => onReadStateChanged!(!report.isRead),
+          ),
         const SizedBox(width: 4),
         const Icon(Icons.open_in_new),
       ],

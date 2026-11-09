@@ -306,6 +306,187 @@ void main() {
         expect(find.text('0 unread reports'), findsOneWidget);
       }
     });
+
+    testWidgets(
+      'doctor and pharmacy card read controls toggle both ways and update filters',
+      (tester) async {
+        for (final target in [
+          const ReportHistoryTarget.doctor(id: 17, customerName: 'Doctor One'),
+          const ReportHistoryTarget.pharmacy(
+            id: 29,
+            customerName: 'Pharmacy One',
+          ),
+        ]) {
+          final requests = <http.BaseRequest>[];
+          final readStates = <int, bool>{1: false, 2: true, 3: false};
+          final client = ApiClient(
+            client: _HistoryClient((request) async {
+              requests.add(request);
+              if (request.url.path.endsWith('/bulk-state/preview/')) {
+                return _jsonResponse(200, {
+                  'matching_count': 3,
+                  'unread_count': readStates.values.where((read) => !read).length,
+                });
+              }
+              if (request.method == 'PATCH' &&
+                  request.url.path.contains('/reports/')) {
+                final id = int.parse(
+                  request.url.path.split('/reports/').last.split('/').first,
+                );
+                final body = jsonDecode((request as http.Request).body)
+                    as Map<String, dynamic>;
+                final isRead = body['is_read'] as bool;
+                readStates[id] = isRead;
+                return _jsonResponse(200, {
+                  'is_read': isRead,
+                  'is_bookmarked': false,
+                });
+              }
+              return _jsonResponse(200, {
+                'count': 3,
+                'next': null,
+                'previous': null,
+                'results': const [],
+                'viewer_unread_count':
+                    readStates.values.where((read) => !read).length,
+              });
+            }),
+          );
+          final reports = [
+            _report(1, '2026-09-07', 'unread one'),
+            _report(2, '2026-09-06', 'read one', isRead: true),
+            _report(3, '2026-09-05', 'unread two'),
+          ].map(CompletedVisitReport.fromJson).toList();
+          var opened = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: LatestReportsCard(
+                  key: ValueKey('toggle-${target.reportsPath}'),
+                  title: 'Reports',
+                  reports: Future.value(reports),
+                  target: target,
+                  client: client,
+                  onOpenReport: (_) async => opened++,
+                  onViewAll: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final expectedUnreadColor = Theme.of(
+            tester.element(find.byType(LatestReportsCard)),
+          ).colorScheme.primaryContainer.withValues(alpha: 0.35);
+          final unreadTile = tester.widget<ListTile>(
+            find.ancestor(
+              of: find.byKey(const Key('report-read-state-1')),
+              matching: find.byType(ListTile),
+            ),
+          );
+          final readTile = tester.widget<ListTile>(
+            find.ancestor(
+              of: find.byKey(const Key('report-read-state-2')),
+              matching: find.byType(ListTile),
+            ),
+          );
+          expect(unreadTile.tileColor, expectedUnreadColor);
+          expect(readTile.tileColor, isNull);
+
+          await tester.tap(find.byKey(const Key('report-read-state-1')));
+          await tester.pumpAndSettle();
+          expect(readStates[1], isTrue);
+          expect(find.text('1 unread report'), findsOneWidget);
+          expect(find.byKey(const Key('report-read-state-1')), findsOneWidget);
+          expect(
+            (tester.widget<ActionChip>(
+              find.byKey(const Key('report-read-state-1')),
+            ).label as Text).data,
+            'Read',
+          );
+          expect(opened, 0);
+          expect(find.text('Read'), findsNWidgets(3));
+
+          await tester.tap(find.text('Unread').first);
+          await tester.pump();
+          expect(find.text('unread two'), findsOneWidget);
+          expect(find.text('unread one'), findsNothing);
+          expect(find.text('read one'), findsNothing);
+
+          await tester.tap(find.byKey(const Key('report-read-state-3')));
+          await tester.pumpAndSettle();
+          expect(readStates[3], isTrue);
+          expect(find.text('No reports in this filter.'), findsOneWidget);
+
+          await tester.tap(find.text('Read').first);
+          await tester.pump();
+          expect(find.text('unread one'), findsOneWidget);
+          expect(find.text('read one'), findsOneWidget);
+          expect(find.text('unread two'), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('report-read-state-2')));
+          await tester.pumpAndSettle();
+          expect(readStates[2], isFalse);
+          expect(find.text('read one'), findsNothing);
+
+          await tester.tap(find.text('Unread').first);
+          await tester.pump();
+          expect(find.text('read one'), findsOneWidget);
+          expect(find.text('1 unread report'), findsOneWidget);
+          expect(
+            requests.where((request) => request.method == 'PATCH'),
+            hasLength(3),
+          );
+        }
+      },
+    );
+
+    testWidgets('card read toggle keeps the old state after a failed request', (
+      tester,
+    ) async {
+      final client = ApiClient(
+        client: _HistoryClient((request) async {
+          if (request.url.path.endsWith('/bulk-state/preview/')) {
+            return _jsonResponse(200, {'matching_count': 1, 'unread_count': 1});
+          }
+          if (request.method == 'PATCH') return _jsonResponse(500, {});
+          return _jsonResponse(200, {
+            'count': 1,
+            'results': const [],
+            'viewer_unread_count': 1,
+          });
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LatestReportsCard(
+              title: 'Reports',
+              reports: Future.value([
+                CompletedVisitReport.fromJson(
+                  _report(1, '2026-09-07', 'still unread'),
+                ),
+              ]),
+              target: const ReportHistoryTarget.doctor(
+                id: 17,
+                customerName: 'Doctor One',
+              ),
+              client: client,
+              onOpenReport: (_) async {},
+              onViewAll: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('report-read-state-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('still unread'), findsOneWidget);
+      expect(find.text('1 unread report'), findsOneWidget);
+      expect(find.text('Could not update report state.'), findsOneWidget);
+    });
   });
 
   group('date filters', () {

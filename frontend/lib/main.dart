@@ -9558,11 +9558,7 @@ class _AdminRecentReportCard extends StatelessWidget {
     return Card(
       key: cardKey,
       margin: const EdgeInsets.only(bottom: 12),
-      color: isRead
-          ? null
-          : Theme.of(
-              context,
-            ).colorScheme.primaryContainer.withValues(alpha: 0.35),
+      color: reportUnreadRowColor(context, isRead),
       child: ListTile(
         selected: isSelected,
         onTap: selectionMode
