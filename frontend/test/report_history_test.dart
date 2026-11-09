@@ -652,6 +652,114 @@ void main() {
     ]);
   });
 
+  testWidgets(
+    'doctor and pharmacy history cards toggle read state and background in place',
+    (tester) async {
+      for (final target in [
+        const ReportHistoryTarget.doctor(id: 11, customerName: 'Doctor'),
+        const ReportHistoryTarget.pharmacy(id: 22, customerName: 'Pharmacy'),
+      ]) {
+        final reports = [
+          _report(1, '2026-09-07', 'report one'),
+          _report(2, '2026-09-06', 'report two', isRead: true),
+        ];
+        var getCount = 0;
+        var patchCount = 0;
+        var opened = 0;
+        final client = ApiClient(
+          client: _HistoryClient((request) async {
+            if (request.method == 'GET') {
+              getCount++;
+              return _jsonResponse(200, reports);
+            }
+            patchCount++;
+            final id = int.parse(
+              request.url.path.split('/reports/').last.split('/').first,
+            );
+            final body = jsonDecode((request as http.Request).body)
+                as Map<String, dynamic>;
+            final isRead = body['is_read'] as bool;
+            final row = reports.firstWhere((report) => report['id'] == id);
+            row['is_read'] = isRead;
+            return _jsonResponse(200, {
+              'is_read': isRead,
+              'is_bookmarked': false,
+            });
+          }),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReportHistoryPage(
+              key: ValueKey('history-toggle-${target.reportsPath}'),
+              target: target,
+              client: client,
+              onOpenReport: (_) async => opened++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final expectedUnreadColor = Theme.of(
+          tester.element(find.byType(ReportHistoryPage)),
+        ).colorScheme.primaryContainer.withValues(alpha: 0.35);
+        expect(
+          tester.widget<Card>(
+            find.byKey(const Key('report-history-card-1')),
+          ).color,
+          expectedUnreadColor,
+        );
+        expect(
+          tester.widget<Card>(
+            find.byKey(const Key('report-history-card-2')),
+          ).color,
+          isNull,
+        );
+
+        await tester.tap(find.byKey(const Key('report-read-state-1')));
+        await tester.pumpAndSettle();
+        expect(reports[0]['is_read'], isTrue);
+        expect(
+          tester.widget<Card>(
+            find.byKey(const Key('report-history-card-1')),
+          ).color,
+          isNull,
+        );
+        expect(opened, 0);
+        expect(getCount, 1);
+        expect(patchCount, 1);
+
+        await tester.tap(find.text('Read').first);
+        await tester.pump();
+        expect(find.text('report one'), findsOneWidget);
+        expect(find.text('report two'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('report-read-state-2')));
+        await tester.pumpAndSettle();
+        expect(reports[1]['is_read'], isFalse);
+        expect(find.text('report two'), findsNothing);
+
+        await tester.tap(find.text('All').last);
+        await tester.pump();
+        expect(
+          tester.widget<Card>(
+            find.byKey(const Key('report-history-card-2')),
+          ).color,
+          expectedUnreadColor,
+        );
+        expect(find.text('report two'), findsOneWidget);
+        expect(opened, 0);
+        expect(getCount, 1);
+        expect(patchCount, 2);
+
+        await tester.tap(find.text('Unread').first);
+        await tester.pump();
+        expect(find.text('report one'), findsNothing);
+        expect(find.text('report two'), findsOneWidget);
+      }
+    },
+  );
+
   testWidgets('large history uses a lazy report list', (tester) async {
     final reports = List.generate(
       1000,

@@ -424,6 +424,7 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
   ReportHistoryFilter _filter = ReportHistoryFilter.all;
   ReportReadFilter _readFilter = ReportReadFilter.all;
   DateTimeRange? _customRange;
+  final Set<int> _pendingReadStateIds = <int>{};
 
   @override
   void initState() {
@@ -465,6 +466,46 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
       _customRange = range;
       _filter = ReportHistoryFilter.custom;
     });
+  }
+
+  Future<void> _toggleReportReadState(
+    CompletedVisitReport report,
+    bool nextIsRead,
+  ) async {
+    final id = report.id;
+    if (id == null || _pendingReadStateIds.contains(id)) return;
+    setState(() => _pendingReadStateIds.add(id));
+    try {
+      final response = await widget.client.patch(
+        '/reports/$id/state/',
+        body: {'is_read': nextIsRead},
+      );
+      if (response.statusCode != 200) throw Exception();
+      final result = asApiMap(decodeApiJson(response.body));
+      final confirmedIsRead = result['is_read'] is bool
+          ? result['is_read'] as bool
+          : nextIsRead;
+      if (!mounted) return;
+      setState(() {
+        _reports = (_reports ?? const [])
+            .map(
+              (item) => item.id == id
+                  ? item.copyWith(isRead: confirmedIsRead)
+                  : item,
+            )
+            .toList();
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update report state.')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pendingReadStateIds.remove(id));
+      }
+    }
   }
 
   List<CompletedVisitReport> get _filtered {
@@ -581,8 +622,14 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
         itemBuilder: (context, index) {
           final report = filtered[index];
           return Card(
+            key: Key('report-history-card-${report.id}'),
+            color: reportUnreadRowColor(context, report.isRead),
             child: ReportHistoryListTile(
               report: report,
+              readStatePending: report.id != null &&
+                  _pendingReadStateIds.contains(report.id),
+              onReadStateChanged: (nextIsRead) =>
+                  _toggleReportReadState(report, nextIsRead),
               onTap: () async {
                 await widget.onOpenReport(report);
                 if (mounted) await _load();
