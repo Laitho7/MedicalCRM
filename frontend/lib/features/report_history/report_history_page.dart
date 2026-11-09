@@ -614,7 +614,21 @@ class ReportHistoryListTile extends StatelessWidget {
   final ValueChanged<bool>? onReadStateChanged;
 
   @override
-  Widget build(BuildContext context) => ListTile(
+  Widget build(BuildContext context) {
+    final row = onReadStateChanged == null
+        ? _buildStaticRow(context)
+        : _buildInteractiveCardRow(context);
+    if (!highlightUnread) return row;
+    return Material(
+      key: Key('report-row-${report.id}'),
+      color:
+          reportUnreadRowColor(context, report.isRead) ??
+          Theme.of(context).colorScheme.surface,
+      child: row,
+    );
+  }
+
+  Widget _buildStaticRow(BuildContext context) => ListTile(
     title: Text(customerLabel ?? reportDateText(report.visitDate)),
     subtitle: Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -626,32 +640,62 @@ class ReportHistoryListTile extends StatelessWidget {
         ],
       ),
     ),
-    tileColor: highlightUnread
-        ? reportUnreadRowColor(context, report.isRead)
-        : null,
     trailing: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (onReadStateChanged == null)
-          Chip(
-            key: Key('report-read-state-${report.id}'),
-            label: Text(report.isRead ? 'Read' : 'Unread'),
-            visualDensity: VisualDensity.compact,
-          )
-        else
-          ActionChip(
-            key: Key('report-read-state-${report.id}'),
-            label: Text(report.isRead ? 'Read' : 'Unread'),
-            visualDensity: VisualDensity.compact,
-            onPressed: readStatePending
-                ? null
-                : () => onReadStateChanged!(!report.isRead),
-          ),
+        Chip(
+          key: Key('report-read-state-${report.id}'),
+          label: Text(report.isRead ? 'Read' : 'Unread'),
+          visualDensity: VisualDensity.compact,
+        ),
         const SizedBox(width: 4),
         const Icon(Icons.open_in_new),
       ],
     ),
     onTap: onTap,
+  );
+
+  Widget _buildInteractiveCardRow(BuildContext context) => Row(
+    crossAxisAlignment: CrossAxisAlignment.center,
+    children: [
+      Expanded(
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  customerLabel ?? reportDateText(report.visitDate),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                if (customerLabel != null)
+                  Text(reportDateText(report.visitDate)),
+                _HistoryReportPreview(text: report.text),
+              ],
+            ),
+          ),
+        ),
+      ),
+      ActionChip(
+        key: Key('report-read-state-${report.id}'),
+        label: Text(report.isRead ? 'Read' : 'Unread'),
+        visualDensity: VisualDensity.compact,
+        onPressed: readStatePending
+            ? null
+            : () => onReadStateChanged!(!report.isRead),
+      ),
+      const SizedBox(width: 4),
+      InkWell(
+        onTap: onTap,
+        child: const Padding(
+          padding: EdgeInsets.fromLTRB(4, 12, 16, 12),
+          child: Icon(Icons.open_in_new),
+        ),
+      ),
+    ],
   );
 }
 

@@ -379,20 +379,19 @@ void main() {
           final expectedUnreadColor = Theme.of(
             tester.element(find.byType(LatestReportsCard)),
           ).colorScheme.primaryContainer.withValues(alpha: 0.35);
-          final unreadTile = tester.widget<ListTile>(
-            find.ancestor(
-              of: find.byKey(const Key('report-read-state-1')),
-              matching: find.byType(ListTile),
-            ),
+          final unreadRow = tester.widget<Material>(
+            find.byKey(const Key('report-row-1')),
           );
-          final readTile = tester.widget<ListTile>(
-            find.ancestor(
-              of: find.byKey(const Key('report-read-state-2')),
-              matching: find.byType(ListTile),
-            ),
+          final readRow = tester.widget<Material>(
+            find.byKey(const Key('report-row-2')),
           );
-          expect(unreadTile.tileColor, expectedUnreadColor);
-          expect(readTile.tileColor, isNull);
+          expect(unreadRow.color, expectedUnreadColor);
+          expect(
+            readRow.color,
+            Theme.of(
+              tester.element(find.byType(LatestReportsCard)),
+            ).colorScheme.surface,
+          );
 
           await tester.tap(find.byKey(const Key('report-read-state-1')));
           await tester.pumpAndSettle();
