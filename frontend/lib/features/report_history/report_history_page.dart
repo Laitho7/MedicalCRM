@@ -6,6 +6,7 @@ import 'report_history_models.dart';
 
 typedef OpenCompletedReport =
     Future<void> Function(CompletedVisitReport report);
+typedef ReportReadStateChanged = void Function(ReportReadStateChange change);
 typedef ReportDateRangePicker =
     Future<DateTimeRange?> Function(
       BuildContext context,
@@ -26,6 +27,7 @@ class LatestReportsCard extends StatefulWidget {
     required this.onViewAll,
     this.client,
     this.onReportsChanged,
+    this.onReportReadStateChanged,
   });
 
   final String title;
@@ -35,6 +37,7 @@ class LatestReportsCard extends StatefulWidget {
   final VoidCallback onViewAll;
   final ApiClient? client;
   final VoidCallback? onReportsChanged;
+  final ReportReadStateChanged? onReportReadStateChanged;
 
   @override
   State<LatestReportsCard> createState() => _LatestReportsCardState();
@@ -178,6 +181,11 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
             .toList();
         _serverUnreadCount = 0;
       });
+      for (final id in updatedIds) {
+        widget.onReportReadStateChanged?.call(
+          ReportReadStateChange(reportId: id, isRead: true),
+        );
+      }
       widget.onReportsChanged?.call();
     } catch (_) {
       if (mounted) {
@@ -236,6 +244,9 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
               .clamp(0, 1 << 30);
         }
       });
+      widget.onReportReadStateChanged?.call(
+        ReportReadStateChange(reportId: id, isRead: confirmedIsRead),
+      );
       widget.onReportsChanged?.call();
     } catch (_) {
       if (mounted) {
@@ -403,6 +414,7 @@ class ReportHistoryPage extends StatefulWidget {
     ApiClient? client,
     DateTime Function()? now,
     ReportDateRangePicker? dateRangePicker,
+    this.onReportReadStateChanged,
   }) : client = client ?? apiClient,
        now = now ?? DateTime.now,
        dateRangePicker = dateRangePicker ?? _showDateRange;
@@ -412,6 +424,7 @@ class ReportHistoryPage extends StatefulWidget {
   final ApiClient client;
   final DateTime Function() now;
   final ReportDateRangePicker dateRangePicker;
+  final ReportReadStateChanged? onReportReadStateChanged;
 
   @override
   State<ReportHistoryPage> createState() => _ReportHistoryPageState();
@@ -495,6 +508,9 @@ class _ReportHistoryPageState extends State<ReportHistoryPage> {
             )
             .toList();
       });
+      widget.onReportReadStateChanged?.call(
+        ReportReadStateChange(reportId: id, isRead: confirmedIsRead),
+      );
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

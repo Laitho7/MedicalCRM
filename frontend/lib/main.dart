@@ -1992,11 +1992,13 @@ class _DoctorListPageState extends State<DoctorListPage> {
 class PharmacistDetailsPage extends StatefulWidget {
   final int? pharmacyId;
   final String pharmacistName;
+  final ReportReadStateChanged? onReportReadStateChanged;
 
   const PharmacistDetailsPage({
     super.key,
     this.pharmacyId,
     required this.pharmacistName,
+    this.onReportReadStateChanged,
   });
 
   @override
@@ -2223,6 +2225,7 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                   });
                 }
               },
+              onReportReadStateChanged: widget.onReportReadStateChanged,
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -2234,6 +2237,8 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                       ),
                           onOpenReport: (report) =>
                           openCompletedReport(context, report),
+                          onReportReadStateChanged:
+                              widget.onReportReadStateChanged,
                     ),
                   ),
                 );
@@ -2471,8 +2476,14 @@ class _DoctorRelationshipsPanelState extends State<DoctorRelationshipsPanel> {
 class DoctorDetailsPage extends StatefulWidget {
   final int? doctorId;
   final String doctorName;
+  final ReportReadStateChanged? onReportReadStateChanged;
 
-  const DoctorDetailsPage({super.key, this.doctorId, required this.doctorName});
+  const DoctorDetailsPage({
+    super.key,
+    this.doctorId,
+    required this.doctorName,
+    this.onReportReadStateChanged,
+  });
 
   @override
   State<DoctorDetailsPage> createState() => _DoctorDetailsPageState();
@@ -2739,6 +2750,7 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   });
                 }
               },
+              onReportReadStateChanged: widget.onReportReadStateChanged,
               onViewAll: () async {
                 await Navigator.push<void>(
                   context,
@@ -2750,6 +2762,8 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                       ),
                       onOpenReport: (report) =>
                           openCompletedReport(context, report),
+                      onReportReadStateChanged:
+                          widget.onReportReadStateChanged,
                     ),
                   ),
                 );
@@ -8891,6 +8905,26 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     selectedReportIds.clear();
   }
 
+  void _applyExternalReportReadState(ReportReadStateChange change) {
+    final reportId = change.reportId;
+    final isRead = change.isRead;
+    Map<String, dynamic>? report;
+    for (final row in reports) {
+      if (_asInt(row['id']) == reportId) {
+        report = row;
+        break;
+      }
+    }
+    final previousIsRead = report?['is_read'] == true;
+    _reportStateStore.confirmLocalState(reportId, isRead: isRead);
+    if (report == null || previousIsRead == isRead || !mounted) return;
+    final currentReport = report;
+    setState(() {
+      currentReport['is_read'] = isRead;
+      _changeUnreadCounts(currentReport, isRead ? -1 : 1);
+    });
+  }
+
   Future<void> _updateState(
     Map<String, dynamic> report, {
     bool? isRead,
@@ -9464,6 +9498,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                           isRead: isRead,
                                           isBookmarked: isBookmarked,
                                         ),
+                                onReportReadStateChanged:
+                                    _applyExternalReportReadState,
                                 onDelete: widget.role == 'representative' ||
                                         widget.role == 'report_monitor'
                                     ? null
@@ -9661,6 +9697,7 @@ class AdminRecentReportDetailsPage extends StatefulWidget {
   final int reportId;
   final Future<void> Function({bool? isRead, bool? isBookmarked})
   onStateChanged;
+  final ReportReadStateChanged? onReportReadStateChanged;
   final Future<bool> Function()? onDelete;
   final bool allowEdit;
   final Future<void> Function()? onCustomerProfileChanged;
@@ -9669,6 +9706,7 @@ class AdminRecentReportDetailsPage extends StatefulWidget {
     super.key,
     required this.reportId,
     required this.onStateChanged,
+    this.onReportReadStateChanged,
     this.onDelete,
     this.allowEdit = false,
     this.onCustomerProfileChanged,
@@ -9797,10 +9835,12 @@ class _AdminRecentReportDetailsPageState
             ? DoctorDetailsPage(
                 doctorId: id,
                 doctorName: _customerName(current),
+                onReportReadStateChanged: widget.onReportReadStateChanged,
               )
             : PharmacistDetailsPage(
                 pharmacyId: id,
                 pharmacistName: _customerName(current),
+                onReportReadStateChanged: widget.onReportReadStateChanged,
               ),
       ),
     );

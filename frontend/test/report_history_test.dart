@@ -319,6 +319,7 @@ void main() {
         ]) {
           final requests = <http.BaseRequest>[];
           final readStates = <int, bool>{1: false, 2: true, 3: false};
+          final stateChanges = <ReportReadStateChange>[];
           final client = ApiClient(
             client: _HistoryClient((request) async {
               requests.add(request);
@@ -370,6 +371,7 @@ void main() {
                   client: client,
                   onOpenReport: (_) async => opened++,
                   onViewAll: () {},
+                  onReportReadStateChanged: stateChanges.add,
                 ),
               ),
             ),
@@ -396,6 +398,10 @@ void main() {
           await tester.tap(find.byKey(const Key('report-read-state-1')));
           await tester.pumpAndSettle();
           expect(readStates[1], isTrue);
+          expect(
+            stateChanges.single,
+            const ReportReadStateChange(reportId: 1, isRead: true),
+          );
           expect(find.text('1 unread report'), findsOneWidget);
           expect(find.byKey(const Key('report-read-state-1')), findsOneWidget);
           expect(
@@ -666,6 +672,7 @@ void main() {
         var getCount = 0;
         var patchCount = 0;
         var opened = 0;
+        final stateChanges = <ReportReadStateChange>[];
         final client = ApiClient(
           client: _HistoryClient((request) async {
             if (request.method == 'GET') {
@@ -695,6 +702,7 @@ void main() {
               target: target,
               client: client,
               onOpenReport: (_) async => opened++,
+              onReportReadStateChanged: stateChanges.add,
             ),
           ),
         );
@@ -728,6 +736,10 @@ void main() {
         expect(opened, 0);
         expect(getCount, 1);
         expect(patchCount, 1);
+        expect(
+          stateChanges.single,
+          const ReportReadStateChange(reportId: 1, isRead: true),
+        );
 
         await tester.tap(find.text('Read').first);
         await tester.pump();
@@ -751,6 +763,10 @@ void main() {
         expect(opened, 0);
         expect(getCount, 1);
         expect(patchCount, 2);
+        expect(
+          stateChanges.last,
+          const ReportReadStateChange(reportId: 2, isRead: false),
+        );
 
         await tester.tap(find.text('Unread').first);
         await tester.pump();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -96,6 +97,121 @@ class _ReportsClient extends http.BaseClient {
   }
 }
 
+class _BackNavigationClient extends http.BaseClient {
+  _BackNavigationClient({required this.customerType});
+
+  final String customerType;
+  final List<Uri> requests = <Uri>[];
+  bool persistedIsRead = false;
+  int statePatchRequests = 0;
+  int mainPageRequests = 0;
+  bool delayNextMainResponse = false;
+  final Completer<http.StreamedResponse> staleMainResponse =
+      Completer<http.StreamedResponse>();
+
+  String get customerName =>
+      customerType == 'pharmacy' ? 'Pharmacy One' : 'Doctor One';
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests.add(request.url);
+    final path = request.url.path;
+    if (request.method == 'PATCH' && path.endsWith('/reports/1/state/')) {
+      statePatchRequests++;
+      final body = jsonDecode((request as http.Request).body)
+          as Map<String, dynamic>;
+      persistedIsRead = body['is_read'] as bool;
+      return _jsonResponse({
+        'is_read': persistedIsRead,
+        'is_bookmarked': false,
+      });
+    }
+    if (path.endsWith('/reports/1/')) {
+      return _jsonResponse(
+        _backNavigationReport(
+          isRead: persistedIsRead,
+          customerType: customerType,
+        ),
+      );
+    }
+    if (path.endsWith('/reports/bulk-state/preview/')) {
+      return _jsonResponse({
+        'matching_count': 1,
+        'unread_count': persistedIsRead ? 0 : 1,
+      });
+    }
+    if (path.endsWith('/reports/')) {
+      final unread = persistedIsRead ? 0 : 1;
+      final report = _backNavigationReport(
+        isRead: persistedIsRead,
+        customerType: customerType,
+      );
+      final isMainReportsRequest =
+          request.url.queryParameters.containsKey('view');
+      if (isMainReportsRequest) {
+        mainPageRequests++;
+        if (delayNextMainResponse && mainPageRequests == 2) {
+          delayNextMainResponse = false;
+          return staleMainResponse.future;
+        }
+      }
+      return _jsonResponse(
+        isMainReportsRequest
+            ? _page([report], hasMore: false, total: 1, unread: unread)
+            : [report],
+      );
+    }
+    if (path.endsWith('/representatives/')) {
+      return _jsonResponse([
+        {'id': 3, 'full_name': 'Representative', 'unread_report_count': 1},
+      ]);
+    }
+    if (path.endsWith('/doctors/7/')) {
+      return _jsonResponse({
+        'id': 7,
+        'name': customerName,
+        'doctor_profile': null,
+        'related_pharmacies': const [],
+      });
+    }
+    if (path.endsWith('/pharmacies/9/')) {
+      return _jsonResponse({
+        'id': 9,
+        'name': customerName,
+        'related_doctors': const [],
+      });
+    }
+    if (path.endsWith('/doctors/7/relationships/')) {
+      return _jsonResponse({'relationships': const []});
+    }
+    if (path.endsWith('/gifts/')) {
+      return _jsonResponse(const []);
+    }
+    throw StateError('Unexpected request: ${request.method} ${request.url}');
+  }
+}
+
+Map<String, dynamic> _backNavigationReport({
+  required bool isRead,
+  required String customerType,
+}) => {
+  'id': 1,
+  'doctor': customerType == 'doctor' ? 7 : null,
+  'pharmacy': customerType == 'pharmacy' ? 9 : null,
+  'customer_name': customerType == 'pharmacy' ? 'Pharmacy One' : 'Doctor One',
+  'customer_type': customerType,
+  'representative': 3,
+  'representative_name': 'Representative',
+  'governorate': 'Damascus',
+  'visit_date': '2026-10-01',
+  'created_at': '2026-10-01T09:00:00Z',
+  'updated_at': '2026-10-01T09:00:00Z',
+  'report': 'Report body',
+  'is_draft': false,
+  'is_read': isRead,
+  'is_bookmarked': false,
+};
+
 Map<String, dynamic> _report(int id, String customer, {required bool isRead}) =>
     {
       'id': id,
@@ -150,7 +266,100 @@ Future<void> _loadSecondPage(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _exerciseCustomerBackNavigation(
+  WidgetTester tester, {
+  required String customerType,
+}) async {
+  final client = _BackNavigationClient(customerType: customerType);
+  apiClient = ApiClient(client: client)..token = 'local-test-token';
+  final customerName = client.customerName;
+
+  await tester.pumpWidget(
+    MaterialApp(home: AdminRecentReportsPage(key: ValueKey(customerType))),
+  );
+  await tester.pumpAndSettle();
+
+  client.delayNextMainResponse = true;
+  await tester.pump(const Duration(seconds: 30));
+  await tester.pump();
+  expect(client.mainPageRequests, 2);
+  expect(client.staleMainResponse.isCompleted, isFalse);
+
+  await tester.tap(find.text(customerName).first);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(customerName).last);
+  await tester.pumpAndSettle();
+
+  final readStateKey = const Key('report-read-state-1');
+  expect(find.text('Could not load reports.'), findsNothing);
+  for (var attempt = 0;
+      attempt < 12 && find.byKey(readStateKey).evaluate().isEmpty;
+      attempt++) {
+    await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+    await tester.pump();
+  }
+  expect(find.byKey(readStateKey), findsOneWidget);
+  await tester.ensureVisible(find.byKey(readStateKey));
+  await tester.pump();
+  await tester.tap(find.byKey(readStateKey));
+  await tester.pumpAndSettle();
+
+  expect(client.persistedIsRead, isTrue);
+  expect(client.statePatchRequests, 1);
+
+  await tester.pageBack();
+  await tester.pumpAndSettle();
+  await tester.pageBack();
+  await tester.pumpAndSettle();
+
+  expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
+  final mainCard = tester.widget<Card>(
+    find.ancestor(
+      of: find.text(customerName),
+      matching: find.byType(Card),
+    ).first,
+  );
+  expect(mainCard.color, isNull);
+
+  client.staleMainResponse.complete(
+    _jsonResponse(
+      _page(
+        [
+          _backNavigationReport(
+            isRead: false,
+            customerType: customerType,
+          ),
+        ],
+        hasMore: false,
+        total: 1,
+        unread: 1,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
+
+  final mainMenu = find.byType(PopupMenuButton<String>).first;
+  await tester.ensureVisible(mainMenu);
+  await tester.pump();
+  await tester.tap(mainMenu);
+  await tester.pumpAndSettle();
+  expect(find.text('Mark as unread'), findsOneWidget);
+}
+
 void main() {
+  testWidgets('doctor card state propagates through real back navigation', (
+    tester,
+  ) async {
+    await _exerciseCustomerBackNavigation(tester, customerType: 'doctor');
+  });
+
+  testWidgets('pharmacy card state propagates through real back navigation', (
+    tester,
+  ) async {
+    await _exerciseCustomerBackNavigation(tester, customerType: 'pharmacy');
+  });
+
   testWidgets(
     'same-filter polling preserves a loaded report viewport position',
     (tester) async {

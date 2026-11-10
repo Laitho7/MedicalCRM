@@ -4,6 +4,22 @@ enum ReportHistoryFilter { all, thisMonth, lastThreeMonths, thisYear, custom }
 
 enum ReportReadFilter { all, unread, read }
 
+class ReportReadStateChange {
+  const ReportReadStateChange({required this.reportId, required this.isRead});
+
+  final int reportId;
+  final bool isRead;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ReportReadStateChange &&
+      other.reportId == reportId &&
+      other.isRead == isRead;
+
+  @override
+  int get hashCode => Object.hash(reportId, isRead);
+}
+
 class ReportHistoryTarget {
   const ReportHistoryTarget._({
     required this.doctorId,
