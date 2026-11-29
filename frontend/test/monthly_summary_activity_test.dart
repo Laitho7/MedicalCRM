@@ -195,4 +195,34 @@ void main() {
     expect(find.text('No recorded reports doctor'), findsOneWidget);
     expect(find.text('A+ stale doctor'), findsNothing);
   });
+
+  testWidgets('summary controls remain readable on narrow screens', (tester) async {
+    final client = _SummaryClient();
+    apiClient = ApiClient(client: client)..token = 'manager-token';
+    addTearDown(() {
+      apiClient.close();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    for (final direction in [TextDirection.ltr, TextDirection.rtl]) {
+      for (final width in [320.0, 375.0, 390.0, 430.0]) {
+        tester.view.physicalSize = Size(width, 1000);
+        tester.view.devicePixelRatio = 1;
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.25)),
+            child: Directionality(
+              textDirection: direction,
+              child: const MaterialApp(home: AdminMonthlySummaryPage()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Date range and filters'), findsOneWidget);
+        expect(find.text('Current classification'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
 }

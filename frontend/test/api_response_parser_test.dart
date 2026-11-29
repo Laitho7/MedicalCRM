@@ -89,6 +89,25 @@ void main() {
       expect(response['token'], 'token');
       expect(apiInt(user['id']), 4);
     });
+
+    test('server errors expose safe API details without HTML or internals', () {
+      expect(
+        safeApiErrorMessage(
+          400,
+          '{"detail":"This report has no valid representative recipient."}',
+          fallback: 'fallback',
+        ),
+        'This report has no valid representative recipient.',
+      );
+      expect(
+        safeApiErrorMessage(
+          500,
+          '<html>Traceback: secret database details</html>',
+          fallback: 'fallback',
+        ),
+        'The server could not complete this action. Please try again.',
+      );
+    });
   });
 }
 

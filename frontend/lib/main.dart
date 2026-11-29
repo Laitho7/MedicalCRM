@@ -8984,10 +8984,9 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
               onChanged: (value) => _changeFilter(() => selectedRange = value!),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final month = DropdownButtonFormField<int>(
                     initialValue: selectedMonth,
                     decoration: const InputDecoration(
                       labelText: 'Month',
@@ -8999,13 +8998,9 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                     ],
                     onChanged: loading || selectedRange != 'month'
                         ? null
-                        : (value) =>
-                              _changeFilter(() => selectedMonth = value!),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: DropdownButtonFormField<int>(
+                      : (value) => _changeFilter(() => selectedMonth = value!),
+                );
+                final year = DropdownButtonFormField<int>(
                     initialValue: selectedYear,
                     decoration: const InputDecoration(
                       labelText: 'Year',
@@ -9022,28 +9017,46 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                     onChanged: loading || selectedRange != 'month'
                         ? null
                         : (value) => _changeFilter(() => selectedYear = value!),
-                  ),
-                ),
+                );
+                if (constraints.maxWidth < 600) {
+                  return Column(
+                    children: [month, const SizedBox(height: 12), year],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: month),
+                    const SizedBox(width: 12),
+                    Expanded(child: year),
               ],
+                );
+              },
             ),
             if (selectedRange == 'custom') ...[
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final start = OutlinedButton(
                       onPressed: loading ? null : () => _pickDate(start: true),
                       child: Text('Start: ${_dateValue(customStartDate!)}'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
+                  );
+                  final end = OutlinedButton(
                       onPressed: loading ? null : () => _pickDate(start: false),
                       child: Text('End: ${_dateValue(customEndDate!)}'),
-                    ),
-                  ),
+                  );
+                  if (constraints.maxWidth < 600) {
+                    return Column(
+                      children: [start, const SizedBox(height: 12), end],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: start),
+                      const SizedBox(width: 12),
+                      Expanded(child: end),
                 ],
+                  );
+                },
               ),
             ],
             const SizedBox(height: 12),
@@ -9069,28 +9082,39 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                   _changeFilter(() => selectedGovernorate = value!),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _filterDropdown(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final type = _filterDropdown(
                     label: 'Customer type',
                     value: selectedCustomerType,
                     values: const ['All', 'doctor', 'pharmacy'],
                     onChanged: (value) =>
                         _changeFilter(() => selectedCustomerType = value!),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _filterDropdown(
+                );
+                final classification = _filterDropdown(
                     label: 'Current classification',
                     value: selectedClassification,
                     values: const ['All', 'A+', 'A', 'B', 'C', 'UNRATED'],
                     onChanged: (value) =>
                         _changeFilter(() => selectedClassification = value!),
-                  ),
-                ),
+                );
+                if (constraints.maxWidth < 600) {
+                  return Column(
+                    children: [
+                      type,
+                      const SizedBox(height: 12),
+                      classification,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: type),
+                    const SizedBox(width: 12),
+                    Expanded(child: classification),
               ],
+                );
+              },
             ),
             const SizedBox(height: 12),
             _filterDropdown(
@@ -9149,7 +9173,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
               )
             else ...[
               GridView.count(
-                crossAxisCount: 2,
+                crossAxisCount: MediaQuery.sizeOf(context).width < 600 ? 1 : 2,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisSpacing: 12,
@@ -9288,10 +9312,9 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                 style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _filterDropdown(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final coverageView = _filterDropdown(
                       label: 'Coverage view',
                       value: selectedCoverageView,
                       values: const [
@@ -9303,12 +9326,10 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                       ],
                       onChanged: (value) =>
                           _changeFilter(() => selectedCoverageView = value!),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
+                  );
+                  final age = DropdownButtonFormField<int>(
                       initialValue: notVisitedDays,
+                    isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'No recorded visit report for N days',
                         border: OutlineInputBorder(),
@@ -9325,9 +9346,20 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                           ? null
                           : (value) =>
                                 _changeFilter(() => notVisitedDays = value!),
-                    ),
-                  ),
+                  );
+                  if (constraints.maxWidth < 600) {
+                    return Column(
+                      children: [coverageView, const SizedBox(height: 12), age],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: coverageView),
+                      const SizedBox(width: 12),
+                      Expanded(child: age),
                 ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
               ...((coverage['results'] is List
@@ -10171,6 +10203,93 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     }
   }
 
+  Widget _buildReportTypeFilter({bool compact = false}) {
+    return SegmentedButton<String>(
+      segments: [
+        ButtonSegment(
+          value: 'All',
+          label: const Text('All', softWrap: false),
+        ),
+        ButtonSegment(
+          value: 'Doctor',
+          label: const Text('Doctors', softWrap: false),
+          icon: compact ? null : const Icon(Icons.medical_services_outlined),
+        ),
+        ButtonSegment(
+          value: 'Pharmacy',
+          label: const Text('Pharmacies', softWrap: false),
+          icon: compact ? null : const Icon(Icons.local_pharmacy_outlined),
+        ),
+      ],
+      style: compact
+          ? const ButtonStyle(
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 4),
+              ),
+            )
+          : null,
+      selected: {selectedType},
+      onSelectionChanged: (selection) {
+        _resetReportsViewport();
+        setState(() {
+          selectedType = selection.first;
+          _resetReportSelection();
+        });
+        _loadReports();
+      },
+    );
+  }
+
+  Widget _buildReportClassificationFilter() {
+    return Tooltip(
+      message: 'Current linked doctor/pharmacy customer rating',
+      child: DropdownButtonFormField<String>(
+        initialValue: selectedClassification,
+        decoration: const InputDecoration(
+          labelText: 'Customer classification (linked rating)',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        isExpanded: true,
+        items: const [
+          DropdownMenuItem(
+            value: 'All',
+            child: Text('All classifications'),
+          ),
+          DropdownMenuItem(
+            value: 'A+',
+            child: Text('A+'),
+          ),
+          DropdownMenuItem(
+            value: 'A',
+            child: Text('A'),
+          ),
+          DropdownMenuItem(
+            value: 'B',
+            child: Text('B'),
+          ),
+          DropdownMenuItem(
+            value: 'C',
+            child: Text('C'),
+          ),
+          DropdownMenuItem(
+            value: 'UNRATED',
+            child: Text('Unrated'),
+          ),
+        ],
+        onChanged: (value) {
+          if (value == null) return;
+          _resetReportsViewport();
+          setState(() {
+            selectedClassification = value;
+            _resetReportSelection();
+          });
+          _loadReports();
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final filtered = filteredReports;
@@ -10264,94 +10383,35 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       },
                     ),
                     const SizedBox(height: 12),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final narrow = constraints.maxWidth < 600;
+                            if (narrow) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(
-                              child: SegmentedButton<String>(
-                      segments: const [
-                                  ButtonSegment(
-                                    value: 'All',
-                                    label: Text('All'),
-                                  ),
-                        ButtonSegment(
-                          value: 'Doctor',
-                          label: Text('Doctors'),
-                          icon: Icon(Icons.medical_services_outlined),
-                        ),
-                        ButtonSegment(
-                          value: 'Pharmacy',
-                          label: Text('Pharmacies'),
-                          icon: Icon(Icons.local_pharmacy_outlined),
-                        ),
+                                  _buildReportTypeFilter(compact: true),
+                                  const SizedBox(height: 12),
+                                  _buildReportClassificationFilter(),
                       ],
-                      selected: {selectedType},
-                      onSelectionChanged: (selection) {
-                        _resetReportsViewport();
-                        setState(() {
-                          selectedType = selection.first;
-                          _resetReportSelection();
-                        });
-                        _loadReports();
-                      },
-                    ),
-                            ),
+                              );
+                            }
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: _buildReportTypeFilter()),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: Tooltip(
-                                message:
-                                    'Current linked doctor/pharmacy customer rating',
-                                child: DropdownButtonFormField<String>(
-                                  initialValue: selectedClassification,
-                                  decoration: const InputDecoration(
-                                    labelText:
-                                        'Customer classification (linked rating)',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: 'All',
-                                      child: Text('All classifications'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'A+',
-                                      child: Text('A+'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'A',
-                                      child: Text('A'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'B',
-                                      child: Text('B'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'C',
-                                      child: Text('C'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'UNRATED',
-                                      child: Text('Unrated'),
+                                  child: _buildReportClassificationFilter(),
                                     ),
                                   ],
-                                  onChanged: (value) {
-                                    if (value == null) return;
-                                    _resetReportsViewport();
-                                    setState(() {
-                                      selectedClassification = value;
-                                      _resetReportSelection();
-                                    });
-                                    _loadReports();
+                            );
                                   },
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<int?>(
                       initialValue: selectedRepresentativeId,
+                          isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Representative',
                         border: OutlineInputBorder(),
@@ -10382,6 +10442,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String?>(
                       initialValue: selectedGovernorate,
+                          isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Governorate',
                         border: OutlineInputBorder(),
@@ -10883,6 +10944,7 @@ class _AdminRecentReportDetailsPageState
 
   Future<void> _sendCelebration() async {
     if (_sendingCelebration || report == null) return;
+    String? serverError;
     setState(() => _sendingCelebration = true);
     try {
       final key =
@@ -10892,6 +10954,11 @@ class _AdminRecentReportDetailsPageState
         body: {'idempotency_key': key},
       );
       if (response.statusCode != 200 && response.statusCode != 201) {
+        serverError = safeApiErrorMessage(
+          response.statusCode,
+          response.body,
+          fallback: 'Could not send celebration.',
+        );
         throw Exception();
       }
       if (!mounted) return;
@@ -10901,7 +10968,9 @@ class _AdminRecentReportDetailsPageState
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not send celebration.')),
+        SnackBar(
+          content: Text(serverError ?? 'Could not send celebration.'),
+        ),
       );
     } finally {
       if (mounted) setState(() => _sendingCelebration = false);

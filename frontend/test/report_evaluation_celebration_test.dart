@@ -9,6 +9,8 @@ import 'package:http/testing.dart';
 import 'package:frontend/core/api_client.dart';
 import 'package:frontend/features/celebrations/report_celebration.dart';
 import 'package:frontend/features/report_evaluation/report_evaluation_panel.dart';
+import 'package:frontend/main.dart'
+    show AdminRecentReportDetailsPage, AppSession;
 
 http.Response jsonResponse(int status, Object body) => http.Response(
   jsonEncode(body),
@@ -91,6 +93,90 @@ void main() {
       expect(find.byKey(const Key('report-evaluation-clear')), findsNothing);
     },
   );
+
+  testWidgets('evaluation failure shows a safe server message', (tester) async {
+    final client = ApiClient(
+      client: MockClient(
+        (_) async => jsonResponse(500, {'detail': 'internal database details'}),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReportEvaluationPanel(
+          reportId: 7,
+          report: const {'evaluation_rating': null},
+          apiClient: client,
+          canEdit: true,
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('report-evaluation-star-5')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('The server could not complete this action. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('internal database details'), findsNothing);
+  });
+
+  testWidgets('celebration failure shows a safe server message', (tester) async {
+    final originalClient = apiClient;
+    Map<String, dynamic>? celebrationBody;
+    apiClient = ApiClient(
+      client: MockClient((request) async {
+        if (request.method == 'GET') {
+          return jsonResponse(200, {
+            'id': 5727,
+            'doctor': 7,
+            'pharmacy': null,
+            'representative': 3,
+            'representative_name': 'Rep One',
+            'customer_name': 'Doctor One',
+            'customer_type': 'doctor',
+            'customer_area_name': 'Central',
+            'governorate': 'Damascus',
+            'visit_date': '2026-10-01',
+            'created_at': '2026-10-01T09:00:00Z',
+            'updated_at': '2026-10-01T09:00:00Z',
+            'report': 'Report body',
+            'is_draft': false,
+            'is_read': false,
+            'is_bookmarked': false,
+            'product_questions': [],
+          });
+        }
+        celebrationBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return jsonResponse(400, {'detail': 'This report has no valid recipient.'});
+      }),
+    );
+    AppSession.user = {'role': 'general_manager'};
+    addTearDown(() {
+      apiClient.close();
+      apiClient = originalClient;
+      AppSession.clear();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminRecentReportDetailsPage(
+          reportId: 5727,
+          onStateChanged: ({bool? isRead, bool? isBookmarked}) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('send-report-celebration')),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('send-report-celebration')));
+    await tester.pumpAndSettle();
+
+    expect(celebrationBody?['idempotency_key'], isA<String>());
+    expect(find.text('This report has no valid recipient.'), findsOneWidget);
+  });
 
   testWidgets(
     'representative sees a celebration, opens exact report, then acknowledges',

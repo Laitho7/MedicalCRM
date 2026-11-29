@@ -1175,7 +1175,10 @@ class VisitReportEvaluationView(APIView):
     permission_classes = [IsAuthenticated]
 
     def _get_report(self, request, pk, *, lock=False):
-        queryset = _manager_report_queryset(request.user).filter(pk=pk)
+        queryset = _manager_report_queryset(
+            request.user,
+            with_related=not lock,
+        ).filter(pk=pk)
         if lock:
             queryset = queryset.select_for_update()
         return get_object_or_404(queryset)
@@ -1253,7 +1256,10 @@ class VisitReportCelebrationSendView(APIView):
 
         with transaction.atomic():
             report = get_object_or_404(
-                _manager_report_queryset(request.user).select_for_update(),
+                _manager_report_queryset(
+                    request.user,
+                    with_related=False,
+                ).select_for_update(),
                 pk=pk,
             )
             existing_key = ReportCelebration.objects.filter(
@@ -1346,17 +1352,19 @@ class ReportCelebrationAcknowledgeView(APIView):
         return Response({"id": event.id, "acknowledged_at": event.acknowledged_at})
 
 
-def _manager_report_queryset(user):
-    queryset = VisitReport.objects.filter(is_draft=False).select_related(
-        "doctor",
-        "doctor__area",
-        "doctor__representative",
-        "pharmacy",
-        "pharmacy__area",
-        "pharmacy__representative",
-        "representative__user",
-        "representative__manager",
-    )
+def _manager_report_queryset(user, *, with_related=True):
+    queryset = VisitReport.objects.filter(is_draft=False)
+    if with_related:
+        queryset = queryset.select_related(
+            "doctor",
+            "doctor__area",
+            "doctor__representative",
+            "pharmacy",
+            "pharmacy__area",
+            "pharmacy__representative",
+            "representative__user",
+            "representative__manager",
+        )
     return scope_report_queryset(queryset, user)
 
 

@@ -51,6 +51,7 @@ class _ReportEvaluationPanelState extends State<ReportEvaluationPanel> {
 
   Future<void> _save(int? rating) async {
     if (!widget.canEdit || _saving) return;
+    String? serverError;
     setState(() {
       _saving = true;
       _error = null;
@@ -61,6 +62,11 @@ class _ReportEvaluationPanelState extends State<ReportEvaluationPanel> {
         body: {'rating': rating},
       );
       if (response.statusCode != 200) {
+        serverError = safeApiErrorMessage(
+          response.statusCode,
+          response.body,
+          fallback: 'Could not save the report evaluation.',
+        );
         throw Exception();
       }
       final data = decodeApiMap(response.body);
@@ -76,7 +82,7 @@ class _ReportEvaluationPanelState extends State<ReportEvaluationPanel> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Could not save the report evaluation.';
+        _error = serverError ?? 'Could not save the report evaluation.';
       });
     }
   }
@@ -108,7 +114,8 @@ class _ReportEvaluationPanelState extends State<ReportEvaluationPanel> {
               Text('Evaluated at ${_evaluatedAt.toString()}'),
             ],
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 4,
               children: List.generate(5, (index) {
                 final star = index + 1;
                 return IconButton(

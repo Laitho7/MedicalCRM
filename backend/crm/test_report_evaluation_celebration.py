@@ -1,11 +1,15 @@
 from datetime import date
+from unittest import skipUnless
 
+from django.db import connection
+from django.db.utils import NotSupportedError
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 
 from .models import Doctor, ReportCelebration, VisitReport, VisitReportUserState
 from .tests import CRMAPITestCase
+from .views import _manager_report_queryset
 
 
 class ReportEvaluationTests(CRMAPITestCase):
@@ -56,6 +60,24 @@ class ReportEvaluationTests(CRMAPITestCase):
         self.assertIsNone(self.report.evaluation_rating)
         self.assertIsNone(self.report.evaluation_evaluator)
         self.assertIsNone(self.report.evaluation_evaluated_at)
+
+    def test_general_manager_can_evaluate_doctor_and_pharmacy_reports(self):
+        pharmacy_report = VisitReport.objects.create(
+            pharmacy=self.pharmacy,
+            representative=self.rep,
+            visit_date=date(2026, 11, 11),
+            report="Pharmacy evaluation target",
+        )
+        self.authenticate(self.general_user)
+
+        for report, rating in ((self.report, 5), (pharmacy_report, 4)):
+            response = self.client.patch(
+                self.evaluation_url(report), {"rating": rating}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            report.refresh_from_db()
+            self.assertEqual(report.evaluation_rating, rating)
+            self.assertEqual(report.evaluation_evaluator, self.general_user)
 
     def test_rating_validation_and_role_enforcement(self):
         self.authenticate(self.general_user)
@@ -108,6 +130,21 @@ class ReportEvaluationTests(CRMAPITestCase):
         self.report.refresh_from_db()
         self.assertEqual(self.report.visit_date, date(2026, 11, 10))
         self.assertEqual(self.report.representative_id, self.rep.pk)
+
+    def test_evaluation_lock_query_does_not_lock_nullable_customer_joins(self):
+        related = _manager_report_queryset(self.general_user)
+        locked = _manager_report_queryset(self.general_user, with_related=False)
+
+        self.assertTrue(related.query.select_related)
+        self.assertFalse(locked.query.select_related)
+
+    @skipUnless(connection.vendor == "postgresql", "PostgreSQL locking regression")
+    def test_postgresql_reproduces_nullable_join_locking_failure(self):
+        with self.assertRaisesMessage(
+            NotSupportedError,
+            "nullable side of an outer join",
+        ):
+            list(_manager_report_queryset(self.general_user).select_for_update())
 
 
 class ReportCelebrationTests(CRMAPITestCase):
@@ -165,6 +202,26 @@ class ReportCelebrationTests(CRMAPITestCase):
             format="json",
         )
         self.assertEqual(conflict.status_code, status.HTTP_409_CONFLICT)
+
+    def test_general_manager_can_send_doctor_and_pharmacy_celebrations(self):
+        pharmacy_report = VisitReport.objects.create(
+            pharmacy=self.pharmacy,
+            representative=self.rep,
+            visit_date=date(2026, 11, 12),
+            report="Pharmacy celebration target",
+        )
+        self.authenticate(self.general_user)
+
+        for report, key in (
+            (self.report, "doctor-celebration"),
+            (pharmacy_report, "pharmacy-celebration"),
+        ):
+            response = self.client.post(
+                self.send_url(report), {"idempotency_key": key}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(response.data["report_id"], report.pk)
+            self.assertEqual(response.data["recipient_representative"], self.rep.pk)
 
     def test_recipient_is_persisted_across_customer_reassignment(self):
         self.authenticate(self.general_user)
