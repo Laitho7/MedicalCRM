@@ -1,5 +1,6 @@
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 
+from .models import RATING_CHOICES, RATING_UNRATED, VisitReportUserState
 from .permissions import get_user_role
 
 
@@ -57,6 +58,31 @@ def report_owner_governorate_q(governorate):
             representative__isnull=True,
             pharmacy__representative__governorate=governorate,
         )
+    )
+
+
+def report_customer_classification_q(classification):
+    """Match the current linked customer's classification.
+
+    Blank/null ratings are legacy representations of an unclassified linked
+    customer, so they belong to ``UNRATED``.  The linked-customer guard is
+    intentional: a missing customer is not an ``UNRATED`` customer.
+    """
+    if classification == RATING_UNRATED:
+        doctor_unrated = Q(doctor__isnull=False) & (
+            Q(doctor__rating=RATING_UNRATED)
+            | Q(doctor__rating__isnull=True)
+            | Q(doctor__rating="")
+        )
+        pharmacy_unrated = Q(pharmacy__isnull=False) & (
+            Q(pharmacy__rating=RATING_UNRATED)
+            | Q(pharmacy__rating__isnull=True)
+            | Q(pharmacy__rating="")
+        )
+        return doctor_unrated | pharmacy_unrated
+    return Q(doctor__isnull=False, doctor__rating=classification) | Q(
+        pharmacy__isnull=False,
+        pharmacy__rating=classification,
     )
 
 
@@ -125,6 +151,33 @@ def apply_report_request_filters(
         queryset = queryset.filter(doctor__isnull=False)
     elif customer_type == "pharmacy":
         queryset = queryset.filter(pharmacy__isnull=False)
+
+    classification = request.query_params.get("classification")
+    if classification is None:
+        # Keep the API tolerant of the existing serialized field name while
+        # the Reports UI uses the clearer filter name.
+        classification = request.query_params.get("customer_rating")
+    if classification:
+        canonical_classifications = {value for value, _ in RATING_CHOICES}
+        if classification not in canonical_classifications:
+            return queryset.none()
+        queryset = queryset.filter(report_customer_classification_q(classification))
+
+    read_status = request.query_params.get("read_status")
+    if read_status is None:
+        is_read = request.query_params.get("is_read")
+        if is_read in {"true", "false"}:
+            read_status = "read" if is_read == "true" else "unread"
+    if read_status in {"read", "unread"}:
+        viewer_state = VisitReportUserState.objects.filter(
+            report_id=OuterRef("pk"),
+            user=user,
+            is_read=True,
+        )
+        queryset = queryset.annotate(_viewer_has_read=Exists(viewer_state))
+        queryset = queryset.filter(
+            _viewer_has_read=read_status == "read"
+        )
 
     report_view = request.query_params.get("view")
     if default_submitted or report_view in {"recent", "all", "bookmarked"}:

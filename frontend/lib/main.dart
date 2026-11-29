@@ -97,7 +97,11 @@ class AppSession {
 class DoctorProfilePage extends StatefulWidget {
   final int profileId;
   final String profileName;
-  const DoctorProfilePage({super.key, required this.profileId, required this.profileName});
+  const DoctorProfilePage({
+    super.key,
+    required this.profileId,
+    required this.profileName,
+  });
   @override
   State<DoctorProfilePage> createState() => _DoctorProfilePageState();
 }
@@ -105,96 +109,288 @@ class DoctorProfilePage extends StatefulWidget {
 class _DoctorProfilePageState extends State<DoctorProfilePage> {
   late Future<Map<String, dynamic>> _profile;
   static const _relationTypes = <String, String>{
-    'parent': 'Parent', 'child': 'Child', 'spouse': 'Spouse', 'sibling': 'Sibling',
-    'colleague_partner': 'Colleague/Partner', 'professional_referral': 'Professional Referral', 'other': 'Other',
+    'parent': 'Parent',
+    'child': 'Child',
+    'spouse': 'Spouse',
+    'sibling': 'Sibling',
+    'colleague_partner': 'Colleague/Partner',
+    'professional_referral': 'Professional Referral',
+    'other': 'Other',
   };
-  bool get _canEditRelationships => AppSession.user?['role']?.toString() == 'general_manager';
-  String _inverseRelation(String relation) => relation == 'parent' ? 'child' : relation == 'child' ? 'parent' : relation;
+  bool get _canEditRelationships =>
+      AppSession.user?['role']?.toString() == 'general_manager';
+  String _inverseRelation(String relation) => relation == 'parent'
+      ? 'child'
+      : relation == 'child'
+      ? 'parent'
+      : relation;
   @override
-  void initState() { super.initState(); _profile = _load(); }
+  void initState() {
+    super.initState();
+    _profile = _load();
+  }
+
   Future<Map<String, dynamic>> _load() async {
-    final response = await apiClient.get('/doctor-profiles/${widget.profileId}/');
-    if (response.statusCode != 200) throw Exception('Unable to load shared profile');
+    final response = await apiClient.get(
+      '/doctor-profiles/${widget.profileId}/',
+    );
+    if (response.statusCode != 200)
+      throw Exception('Unable to load shared profile');
     return _decodeApiMap(response.body);
   }
+
   Future<void> _removeRelationship(int id) async {
-    final response = await apiClient.delete('/doctor-profile-relationships/$id/');
-    if (response.statusCode == 204 || response.statusCode == 200) setState(() { _profile = _load(); });
-    else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to remove this relationship.')));
+    final response = await apiClient.delete(
+      '/doctor-profile-relationships/$id/',
+    );
+    if (response.statusCode == 204 || response.statusCode == 200)
+      setState(() {
+        _profile = _load();
+      });
+    else if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'You do not have permission to remove this relationship.',
+          ),
+        ),
+      );
   }
+
   Future<void> _editRelationship({Map<String, dynamic>? relationship}) async {
     final allResponse = await apiClient.get('/doctor-profiles/?page_size=100');
     if (allResponse.statusCode != 200 || !mounted) return;
-    final profiles = _decodeApiList(_decodeApiJson(allResponse.body), allowWrappedResults: true)
-        .where((p) => _asInt(p['id']) != widget.profileId).toList();
+    final profiles = _decodeApiList(
+      _decodeApiJson(allResponse.body),
+      allowWrappedResults: true,
+    ).where((p) => _asInt(p['id']) != widget.profileId).toList();
     final editing = relationship != null;
     int? relatedId = editing ? _asInt(relationship['related_profile']) : null;
-    String relation = editing ? relationship['relation_type']?.toString() ?? 'colleague_partner' : 'colleague_partner';
-    final note = TextEditingController(text: editing ? relationship['note']?.toString() ?? '' : '');
-    await showDialog<void>(context: context, builder: (dialogContext) => StatefulBuilder(builder: (context, setDialogState) => AlertDialog(
-      title: Text(editing ? 'Edit doctor relationship' : 'Add doctor relationship'),
-      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+    String relation = editing
+        ? relationship['relation_type']?.toString() ?? 'colleague_partner'
+        : 'colleague_partner';
+    final note = TextEditingController(
+      text: editing ? relationship['note']?.toString() ?? '' : '',
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(
+            editing ? 'Edit doctor relationship' : 'Add doctor relationship',
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
         DropdownButtonFormField<int>(
-          decoration: const InputDecoration(labelText: 'Related doctor', border: OutlineInputBorder()),
-          items: profiles.map((p) => DropdownMenuItem<int>(value: _asInt(p['id']), child: Text(p['name']?.toString() ?? '-'))).toList(),
+                  decoration: const InputDecoration(
+                    labelText: 'Related doctor',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: profiles
+                      .map(
+                        (p) => DropdownMenuItem<int>(
+                          value: _asInt(p['id']),
+                          child: Text(p['name']?.toString() ?? '-'),
+                        ),
+                      )
+                      .toList(),
           initialValue: relatedId,
-          onChanged: editing ? null : (v) => setDialogState(() => relatedId = v),
+                  onChanged: editing
+                      ? null
+                      : (v) => setDialogState(() => relatedId = v),
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
           initialValue: relation,
-          decoration: const InputDecoration(labelText: 'Relationship', border: OutlineInputBorder()),
-          items: _relationTypes.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
-          onChanged: (v) => setDialogState(() => relation = v ?? relation),
+                  decoration: const InputDecoration(
+                    labelText: 'Relationship',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _relationTypes.entries
+                      .map(
+                        (e) => DropdownMenuItem(
+                          value: e.key,
+                          child: Text(e.value),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) =>
+                      setDialogState(() => relation = v ?? relation),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: note,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Note (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
         ),
-        const SizedBox(height: 12), TextField(controller: note, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', border: OutlineInputBorder())),
-      ])),
-      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')), FilledButton(onPressed: relatedId == null ? null : () async {
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: relatedId == null
+                  ? null
+                  : () async {
         final payload = <String, dynamic>{
-          'relation_type': editing && relationship['inverse'] == true ? _inverseRelation(relation) : relation,
+                        'relation_type':
+                            editing && relationship['inverse'] == true
+                            ? _inverseRelation(relation)
+                            : relation,
           'note': note.text.trim(),
-          if (!editing) ...{'profile': widget.profileId, 'related_profile': relatedId},
+                        if (!editing) ...{
+                          'profile': widget.profileId,
+                          'related_profile': relatedId,
+                        },
         };
         final response = editing
-            ? await apiClient.patch('/doctor-profile-relationships/${relationship['id']}/', body: payload)
-            : await apiClient.post('/doctor-profile-relationships/', body: payload);
+                          ? await apiClient.patch(
+                              '/doctor-profile-relationships/${relationship['id']}/',
+                              body: payload,
+                            )
+                          : await apiClient.post(
+                              '/doctor-profile-relationships/',
+                              body: payload,
+                            );
         if (dialogContext.mounted) Navigator.pop(dialogContext);
-        if (response.statusCode == (editing ? 200 : 201)) setState(() { _profile = _load(); });
-        else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to save this relationship.')));
-      }, child: Text(editing ? 'Save' : 'Add'))],
-    )));
+                      if (response.statusCode == (editing ? 200 : 201))
+                        setState(() {
+                          _profile = _load();
+                        });
+                      else if (mounted)
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'You do not have permission to save this relationship.',
+                            ),
+                          ),
+                        );
+                    },
+              child: Text(editing ? 'Save' : 'Add'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(widget.profileName)),
-    body: FutureBuilder<Map<String, dynamic>>(future: _profile, builder: (context, snapshot) {
-      if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+    body: FutureBuilder<Map<String, dynamic>>(
+      future: _profile,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData)
+          return const Center(child: CircularProgressIndicator());
       final p = snapshot.data!;
-      final locations = (p['locations'] as List?)?.map((v) => _asApiMap(v)).toList() ?? const <Map<String, dynamic>>[];
-      final relationships = (p['relationships'] as List?)?.map((v) => _asApiMap(v)).toList() ?? const <Map<String, dynamic>>[];
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        _InfoCard(title: 'Shared doctor information', children: [
-          _InfoRow(label: 'Name', value: _entityValue(p['name'])), _InfoRow(label: 'Specialty', value: _entityValue(p['specialty'])),
-          _InfoRow(label: 'Phone', value: _entityValue(p['phone'])), _InfoRow(label: 'General notes', value: _entityValue(p['notes'])),
-        ]), const SizedBox(height: 12),
-        _InfoCard(title: 'Locations', children: locations.isEmpty ? [const Text('No locations are visible in your scope.')] : locations.map((location) {
-          final clinicHours = _optionalStoredText(location['clinic_hours']);
+        final locations =
+            (p['locations'] as List?)?.map((v) => _asApiMap(v)).toList() ??
+            const <Map<String, dynamic>>[];
+        final relationships =
+            (p['relationships'] as List?)?.map((v) => _asApiMap(v)).toList() ??
+            const <Map<String, dynamic>>[];
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _InfoCard(
+              title: 'Shared doctor information',
+              children: [
+                _InfoRow(label: 'Name', value: _entityValue(p['name'])),
+                _InfoRow(
+                  label: 'Specialty',
+                  value: _entityValue(p['specialty']),
+                ),
+                _InfoRow(label: 'Phone', value: _entityValue(p['phone'])),
+                _InfoRow(
+                  label: 'General notes',
+                  value: _entityValue(p['notes']),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _InfoCard(
+              title: 'Locations',
+              children: locations.isEmpty
+                  ? [const Text('No locations are visible in your scope.')]
+                  : locations.map((location) {
+                      final clinicHours = _optionalStoredText(
+                        location['clinic_hours'],
+                      );
           return ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(_entityValue(location['name'])),
-            subtitle: Text([
+                        subtitle: Text(
+                          [
               '${_entityValue(location['representative_name'])} • ${_entityValue(location['area_name'])}',
-              if (clinicHours != null) 'Clinic hours: $clinicHours',
-            ].join('\n')),
-            onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => DoctorDetailsPage(doctorId: _asInt(location['id']), doctorName: location['name']?.toString() ?? widget.profileName))),
-          );
-        }).toList()), const SizedBox(height: 12),
-        _InfoCard(title: 'Relationships', children: [
-          ...relationships.map((r) => ListTile(contentPadding: EdgeInsets.zero, title: Text('${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})'), subtitle: Text(_entityValue(r['note'])), trailing: _canEditRelationships ? Wrap(children: [IconButton(key: const Key('profile-relationship-edit'), icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(relationship: r)), IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _removeRelationship(_requiredApiInt(r['id'])))]) : null)),
-          if (_canEditRelationships) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
-        ]),
-      ]);
-    }),
+                            if (clinicHours != null)
+                              'Clinic hours: $clinicHours',
+                          ].join('\n'),
+                        ),
+                        onTap: () => Navigator.push<void>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => DoctorDetailsPage(
+                              doctorId: _asInt(location['id']),
+                              doctorName:
+                                  location['name']?.toString() ??
+                                  widget.profileName,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+            ),
+            const SizedBox(height: 12),
+            _InfoCard(
+              title: 'Relationships',
+              children: [
+                ...relationships.map(
+                  (r) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '${_entityValue(r['related_profile_name'])} (${_entityValue(r['relation_type'])})',
+                    ),
+                    subtitle: Text(_entityValue(r['note'])),
+                    trailing: _canEditRelationships
+                        ? Wrap(
+                            children: [
+                              IconButton(
+                                key: const Key('profile-relationship-edit'),
+                                icon: const Icon(Icons.edit_outlined),
+                                onPressed: () =>
+                                    _editRelationship(relationship: r),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: () => _removeRelationship(
+                                  _requiredApiInt(r['id']),
+                                ),
+                              ),
+                            ],
+                          )
+                        : null,
+                  ),
+                ),
+                if (_canEditRelationships)
+                  OutlinedButton.icon(
+                    onPressed: () => _editRelationship(),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add relationship'),
+                  ),
+              ],
+            ),
+          ],
+        );
+      },
+    ),
   );
 }
 
@@ -235,49 +431,103 @@ class ProductManagerHomePage extends StatefulWidget {
 class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
   late Future<List<Map<String, dynamic>>> _questions;
   @override
-  void initState() { super.initState(); _questions = _load(); }
+  void initState() {
+    super.initState();
+    _questions = _load();
+  }
+
   Future<List<Map<String, dynamic>>> _load() async {
     final response = await apiClient.get('/product-questions/');
     if (response.statusCode != 200) throw Exception('Unable to load questions');
-    return _decodeApiList(_decodeApiJson(response.body), allowWrappedResults: true);
+    return _decodeApiList(
+      _decodeApiJson(response.body),
+      allowWrappedResults: true,
+    );
   }
+
   Future<void> _answer(Map<String, dynamic> question) async {
-    final answer = TextEditingController(text: question['answer_text']?.toString() ?? '');
-    await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+    final answer = TextEditingController(
+      text: question['answer_text']?.toString() ?? '',
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
       title: const Text('Answer Product Manager question'),
-      content: TextField(controller: answer, minLines: 4, maxLines: 8, decoration: const InputDecoration(border: OutlineInputBorder())),
+        content: TextField(
+          controller: answer,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(border: OutlineInputBorder()),
+        ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-        FilledButton(onPressed: () async {
-          final response = await apiClient.patch('/product-questions/${question['id']}/', body: {'answer_text': answer.text.trim()});
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final response = await apiClient.patch(
+                '/product-questions/${question['id']}/',
+                body: {'answer_text': answer.text.trim()},
+              );
           if (dialogContext.mounted) Navigator.pop(dialogContext);
-          if (response.statusCode == 200 && mounted) setState(() => _questions = _load());
-        }, child: const Text('Save answer')),
+              if (response.statusCode == 200 && mounted)
+                setState(() => _questions = _load());
+            },
+            child: const Text('Save answer'),
+          ),
       ],
-    ));
+      ),
+    );
     answer.dispose();
   }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Product Questions - ${widget.signedInName}'), actions: [NotificationButton(role: 'product_manager', signedInName: widget.signedInName)]),
+    appBar: AppBar(
+      title: Text('Product Questions - ${widget.signedInName}'),
+      actions: [
+        NotificationButton(
+          role: 'product_manager',
+          signedInName: widget.signedInName,
+        ),
+      ],
+    ),
     body: FutureBuilder<List<Map<String, dynamic>>>(
       future: _questions,
       builder: (context, snapshot) {
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData)
+          return const Center(child: CircularProgressIndicator());
         final questions = snapshot.data!;
-        if (questions.isEmpty) return const Center(child: Text('No assigned questions.'));
+        if (questions.isEmpty)
+          return const Center(child: Text('No assigned questions.'));
         return ListView.builder(
-          padding: const EdgeInsets.all(16), itemCount: questions.length,
+          padding: const EdgeInsets.all(16),
+          itemCount: questions.length,
           itemBuilder: (context, index) {
             final q = questions[index];
             final report = _asApiMap(q['report_details']);
             final status = q['status']?.toString() ?? 'open';
-            return Card(child: ListTile(
+            return Card(
+              child: ListTile(
               title: Text(q['question_text']?.toString() ?? '-'),
-              subtitle: Text('$status - Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}'),
-              onTap: () => Navigator.push<void>(context, MaterialPageRoute(builder: (_) => ProductQuestionReportPage(report: report))),
-              trailing: status == 'answered' ? const Icon(Icons.check_circle_outline) : IconButton(icon: const Icon(Icons.reply_outlined), onPressed: () => _answer(q)),
-            ));
+                subtitle: Text(
+                  '$status - Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}',
+                ),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ProductQuestionReportPage(report: report),
+                  ),
+                ),
+                trailing: status == 'answered'
+                    ? const Icon(Icons.check_circle_outline)
+                    : IconButton(
+                        icon: const Icon(Icons.reply_outlined),
+                        onPressed: () => _answer(q),
+                      ),
+              ),
+            );
           },
         );
       },
@@ -293,17 +543,41 @@ class ProductQuestionReportPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Linked report (read-only)')),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        _InfoCard(title: 'Customer context', children: [
-          _InfoRow(label: 'Customer', value: _entityValue(report['customer_name'])),
-          _InfoRow(label: 'Type', value: _entityValue(report['customer_type'])),
-          _InfoRow(label: 'Area', value: _entityValue(report['customer_area_name'])),
-          _InfoRow(label: 'Representative', value: _entityValue(report['representative_name'])),
-          _InfoRow(label: 'Visit date', value: _entityValue(report['visit_date'])),
-        ]),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _InfoCard(
+            title: 'Customer context',
+            children: [
+              _InfoRow(
+                label: 'Customer',
+                value: _entityValue(report['customer_name']),
+              ),
+              _InfoRow(
+                label: 'Type',
+                value: _entityValue(report['customer_type']),
+              ),
+              _InfoRow(
+                label: 'Area',
+                value: _entityValue(report['customer_area_name']),
+              ),
+              _InfoRow(
+                label: 'Representative',
+                value: _entityValue(report['representative_name']),
+              ),
+              _InfoRow(
+                label: 'Visit date',
+                value: _entityValue(report['visit_date']),
+              ),
+            ],
+          ),
         const SizedBox(height: 12),
-        _InfoCard(title: 'Full report', children: [Text(_entityValue(report['report']))]),
-      ]),
+          _InfoCard(
+            title: 'Full report',
+            children: [Text(_entityValue(report['report']))],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -375,14 +649,19 @@ void _authenticatedNavigationReady() {
   if (token != null) notificationTapNavigation.authenticated(token);
 }
 
-Widget? authenticatedHomeForRole({required String role, required String signedInName}) {
+Widget? authenticatedHomeForRole({
+  required String role,
+  required String signedInName,
+}) {
   if (role == 'representative') {
     return DoctorListPage(representativeName: signedInName);
   }
   if (role == 'product_manager') {
     return ProductManagerHomePage(signedInName: signedInName);
   }
-  if (role == 'manager' || role == 'general_manager' || role == 'report_monitor') {
+  if (role == 'manager' ||
+      role == 'general_manager' ||
+      role == 'report_monitor') {
     return AdminDashboardPage(role: role, signedInName: signedInName);
   }
   return null;
@@ -774,10 +1053,7 @@ class _LoginPageState extends State<LoginPage> {
 
       if (!mounted) return;
 
-      final nextPage = authenticatedHomeForRole(
-        role: role,
-        signedInName: name,
-      );
+      final nextPage = authenticatedHomeForRole(role: role, signedInName: name);
       if (nextPage != null) {
         if (role == 'representative' ||
             role == 'manager' ||
@@ -1648,13 +1924,17 @@ class _DoctorListPageState extends State<DoctorListPage> {
 
     final filteredList = currentList
         .where(
-          (item) => [
+          (item) =>
+              [
             item['name'],
             item['area_name'],
             item['representative_name'],
             item['operational_status'],
             item['operational_status_note'],
-          ].map((v) => (v ?? '').toString().toLowerCase()).join(' ').contains(query),
+                  ]
+                  .map((v) => (v ?? '').toString().toLowerCase())
+                  .join(' ')
+                  .contains(query),
         )
         .toList();
 
@@ -2081,9 +2361,12 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
 
               final pharmacy = snapshot.data!;
 
-              final supportive = _supportStatusLabel(pharmacy['is_supportive']);
+                final supportive = _supportStatusLabel(
+                  pharmacy['is_supportive'],
+                );
 
-              final socialMedia = pharmacy['interested_in_social_media'] == true
+                final socialMedia =
+                    pharmacy['interested_in_social_media'] == true
                   ? 'Yes'
                   : 'No';
 
@@ -2104,13 +2387,20 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                   ),
                   _InfoRow(
                     label: 'Rating',
-                    value: ratingDisplayLabel(_displayValue(pharmacy['rating'])),
+                      value: ratingDisplayLabel(
+                        _displayValue(pharmacy['rating']),
+                      ),
                   ),
                   _InfoRow(
                     label: 'Operational status',
-                    value: operationalStatusLabel(pharmacy['operational_status']),
+                      value: operationalStatusLabel(
+                        pharmacy['operational_status'],
+                      ),
                   ),
-                  if (_optionalStoredText(pharmacy['operational_status_note']) != null)
+                    if (_optionalStoredText(
+                          pharmacy['operational_status_note'],
+                        ) !=
+                        null)
                     _InfoRow(
                       label: 'Status note',
                       value: pharmacy['operational_status_note'].toString(),
@@ -2128,7 +2418,10 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     value: _displayValue(pharmacy['representative_name']),
                   ),
                   _InfoRow(label: 'Supportive', value: supportive),
-                  _InfoRow(label: 'Social media interest', value: socialMedia),
+                    _InfoRow(
+                      label: 'Social media interest',
+                      value: socialMedia,
+                    ),
                   _InfoRow(
                     label: 'Not supportive reason',
                     value: _displayValue(pharmacy['not_supportive_reason']),
@@ -2140,8 +2433,8 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                       'Related doctors',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
-                    ...((pharmacy['related_doctors'] as List?) ?? const []).map(
-                      (raw) {
+                      ...((pharmacy['related_doctors'] as List?) ?? const [])
+                          .map((raw) {
                         final related = _asApiMap(raw);
                         return ListTile(
                           contentPadding: EdgeInsets.zero,
@@ -2155,13 +2448,13 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                             MaterialPageRoute(
                               builder: (_) => DoctorDetailsPage(
                                 doctorId: _asInt(related['id']),
-                                doctorName: related['name']?.toString() ?? '-',
+                                    doctorName:
+                                        related['name']?.toString() ?? '-',
                               ),
                             ),
                           ),
                         );
-                      },
-                    ),
+                          }),
                   ],
                 ],
               );
@@ -2309,7 +2602,9 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                     );
                     if (submitted == true && mounted) {
                       setState(() {
-                        _reports = _loadReports(pharmacyId: widget.pharmacyId);
+                          _reports = _loadReports(
+                            pharmacyId: widget.pharmacyId,
+                          );
                       });
                     }
                   },
@@ -2358,7 +2653,8 @@ class DoctorRelationshipsPanel extends StatefulWidget {
   const DoctorRelationshipsPanel({super.key, required this.doctorId});
 
   @override
-  State<DoctorRelationshipsPanel> createState() => _DoctorRelationshipsPanelState();
+  State<DoctorRelationshipsPanel> createState() =>
+      _DoctorRelationshipsPanelState();
 }
 
 class _DoctorRelationshipsPanelState extends State<DoctorRelationshipsPanel> {
@@ -2381,65 +2677,168 @@ class _DoctorRelationshipsPanelState extends State<DoctorRelationshipsPanel> {
   }
 
   Future<Map<String, dynamic>> _load() async {
-    final response = await apiClient.get('/doctors/${widget.doctorId}/relationships/');
-    if (response.statusCode != 200) throw Exception('Could not load doctor relationships.');
+    final response = await apiClient.get(
+      '/doctors/${widget.doctorId}/relationships/',
+    );
+    if (response.statusCode != 200)
+      throw Exception('Could not load doctor relationships.');
     return _asApiMap(_decodeApiJson(response.body));
   }
 
-  String inverseRelation(String relation) => relation == 'parent' ? 'child' : relation == 'child' ? 'parent' : relation;
+  String inverseRelation(String relation) => relation == 'parent'
+      ? 'child'
+      : relation == 'child'
+      ? 'parent'
+      : relation;
 
   Future<void> _deleteRelationship(int id) async {
-    final response = await apiClient.delete('/doctor-profile-relationships/$id/');
-    if (response.statusCode == 204 || response.statusCode == 200) setState(() { relationships = _load(); });
+    final response = await apiClient.delete(
+      '/doctor-profile-relationships/$id/',
+    );
+    if (response.statusCode == 204 || response.statusCode == 200)
+      setState(() {
+        relationships = _load();
+      });
   }
 
   Future<void> _editRelationship({Map<String, dynamic>? existing}) async {
     final doctorsResponse = await apiClient.get('/doctors/?page_size=100');
     if (doctorsResponse.statusCode != 200 || !mounted) return;
-    final doctors = _decodeApiList(_decodeApiJson(doctorsResponse.body), allowWrappedResults: true)
-        .where((doctor) => _asInt(doctor['id']) != widget.doctorId).toList();
+    final doctors = _decodeApiList(
+      _decodeApiJson(doctorsResponse.body),
+      allowWrappedResults: true,
+    ).where((doctor) => _asInt(doctor['id']) != widget.doctorId).toList();
     final editing = existing != null;
-    int? relatedDoctorId = editing ? _asInt(existing['related_doctor_id']) : null;
-    String relation = existing?['relation_type']?.toString() ?? 'colleague_partner';
-    final note = TextEditingController(text: existing?['note']?.toString() ?? '');
+    int? relatedDoctorId = editing
+        ? _asInt(existing['related_doctor_id'])
+        : null;
+    String relation =
+        existing?['relation_type']?.toString() ?? 'colleague_partner';
+    final note = TextEditingController(
+      text: existing?['note']?.toString() ?? '',
+    );
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: Text(editing ? 'Edit doctor relationship' : 'Add doctor relationship'),
-          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          title: Text(
+            editing ? 'Edit doctor relationship' : 'Add doctor relationship',
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
             if (editing)
-              TextFormField(initialValue: existing['related_profile_name']?.toString() ?? '-', readOnly: true, decoration: const InputDecoration(labelText: 'Related doctor', border: OutlineInputBorder()))
+                  TextFormField(
+                    initialValue:
+                        existing['related_profile_name']?.toString() ?? '-',
+                    readOnly: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Related doctor',
+                      border: OutlineInputBorder(),
+                    ),
+                  )
             else
               Autocomplete<Map<String, dynamic>>(
-                displayStringForOption: (doctor) => doctor['name']?.toString() ?? '',
+                    displayStringForOption: (doctor) =>
+                        doctor['name']?.toString() ?? '',
                 optionsBuilder: (value) {
                   final query = value.text.trim().toLowerCase();
-                  return doctors.where((doctor) => query.isEmpty || (doctor['name']?.toString().toLowerCase().contains(query) ?? false));
+                      return doctors.where(
+                        (doctor) =>
+                            query.isEmpty ||
+                            (doctor['name']?.toString().toLowerCase().contains(
+                                  query,
+                                ) ??
+                                false),
+                      );
                 },
-                onSelected: (doctor) => setDialogState(() => relatedDoctorId = _asInt(doctor['id'])),
-                fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextFormField(key: const Key('doctor-relationship-search'), controller: controller, focusNode: focusNode, decoration: const InputDecoration(labelText: 'Search another doctor', border: OutlineInputBorder())),
+                    onSelected: (doctor) => setDialogState(
+                      () => relatedDoctorId = _asInt(doctor['id']),
+                    ),
+                    fieldViewBuilder:
+                        (context, controller, focusNode, onSubmitted) =>
+                            TextFormField(
+                              key: const Key('doctor-relationship-search'),
+                              controller: controller,
+                              focusNode: focusNode,
+                              decoration: const InputDecoration(
+                                labelText: 'Search another doctor',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                  ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: relation,
+                  decoration: const InputDecoration(
+                    labelText: 'Relationship',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: relationTypes.entries
+                      .map(
+                        (entry) => DropdownMenuItem(
+                          value: entry.key,
+                          child: Text(entry.value),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) =>
+                      setDialogState(() => relation = value ?? relation),
               ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: relation,
-              decoration: const InputDecoration(labelText: 'Relationship', border: OutlineInputBorder()),
-              items: relationTypes.entries.map((entry) => DropdownMenuItem(value: entry.key, child: Text(entry.value))).toList(),
-              onChanged: (value) => setDialogState(() => relation = value ?? relation),
+                TextField(
+                  controller: note,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Note (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(controller: note, maxLines: 3, decoration: const InputDecoration(labelText: 'Note (optional)', border: OutlineInputBorder())),
-          ])),
+            ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
             FilledButton(
-              onPressed: relatedDoctorId == null && !editing ? null : () async {
+              onPressed: relatedDoctorId == null && !editing
+                  ? null
+                  : () async {
                 final response = editing
-                    ? await apiClient.patch('/doctor-profile-relationships/${existing['id']}/', body: {'relation_type': existing['inverse'] == true ? inverseRelation(relation) : relation, 'note': note.text.trim()})
-                    : await apiClient.post('/doctors/${widget.doctorId}/relationships/', body: {'related_doctor': relatedDoctorId, 'relation_type': relation, 'note': note.text.trim()});
+                          ? await apiClient.patch(
+                              '/doctor-profile-relationships/${existing['id']}/',
+                              body: {
+                                'relation_type': existing['inverse'] == true
+                                    ? inverseRelation(relation)
+                                    : relation,
+                                'note': note.text.trim(),
+                              },
+                            )
+                          : await apiClient.post(
+                              '/doctors/${widget.doctorId}/relationships/',
+                              body: {
+                                'related_doctor': relatedDoctorId,
+                                'relation_type': relation,
+                                'note': note.text.trim(),
+                              },
+                            );
                 if (dialogContext.mounted) Navigator.pop(dialogContext);
-                if ((editing && response.statusCode == 200) || (!editing && response.statusCode == 201)) setState(() { relationships = _load(); });
-                else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You do not have permission to save this relationship.')));
+                      if ((editing && response.statusCode == 200) ||
+                          (!editing && response.statusCode == 201))
+                        setState(() {
+                          relationships = _load();
+                        });
+                      else if (mounted)
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'You do not have permission to save this relationship.',
+                            ),
+                          ),
+                        );
               },
               child: Text(editing ? 'Save' : 'Add'),
             ),
@@ -2453,22 +2852,60 @@ class _DoctorRelationshipsPanelState extends State<DoctorRelationshipsPanel> {
   Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
     future: relationships,
     builder: (context, snapshot) {
-      if (snapshot.connectionState == ConnectionState.waiting) return const Card(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator()));
-      if (snapshot.hasError || !snapshot.hasData) return const _InfoCard(title: 'Doctor relationships', children: [Text('Could not load doctor relationships.')]);
-      final rows = (snapshot.data!['relationships'] as List?)?.map((raw) => _asApiMap(raw)).toList() ?? const <Map<String, dynamic>>[];
-      return _InfoCard(title: 'Doctor relationships', children: [
+      if (snapshot.connectionState == ConnectionState.waiting)
+        return const Card(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: CircularProgressIndicator(),
+          ),
+        );
+      if (snapshot.hasError || !snapshot.hasData)
+        return const _InfoCard(
+          title: 'Doctor relationships',
+          children: [Text('Could not load doctor relationships.')],
+        );
+      final rows =
+          (snapshot.data!['relationships'] as List?)
+              ?.map((raw) => _asApiMap(raw))
+              .toList() ??
+          const <Map<String, dynamic>>[];
+      return _InfoCard(
+        title: 'Doctor relationships',
+        children: [
         if (rows.isEmpty) const Text('No relationships recorded.'),
-        ...rows.map((row) => ListTile(
+          ...rows.map(
+            (row) => ListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text('${_entityValue(row['related_profile_name'])} (${relationTypes[row['relation_type']] ?? _entityValue(row['relation_type'])})'),
+              title: Text(
+                '${_entityValue(row['related_profile_name'])} (${relationTypes[row['relation_type']] ?? _entityValue(row['relation_type'])})',
+              ),
           subtitle: Text(_entityValue(row['note'])),
-          trailing: canEdit ? Wrap(children: [
-            IconButton(key: const Key('doctor-relationship-edit'), icon: const Icon(Icons.edit_outlined), onPressed: () => _editRelationship(existing: row)),
-            IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _deleteRelationship(_requiredApiInt(row['id']))),
-          ]) : null,
-        )),
-        if (canEdit) OutlinedButton.icon(onPressed: () => _editRelationship(), icon: const Icon(Icons.add), label: const Text('Add relationship')),
-      ]);
+              trailing: canEdit
+                  ? Wrap(
+                      children: [
+                        IconButton(
+                          key: const Key('doctor-relationship-edit'),
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _editRelationship(existing: row),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () =>
+                              _deleteRelationship(_requiredApiInt(row['id'])),
+                        ),
+                      ],
+                    )
+                  : null,
+            ),
+          ),
+          if (canEdit)
+            OutlinedButton.icon(
+              onPressed: () => _editRelationship(),
+              icon: const Icon(Icons.add),
+              label: const Text('Add relationship'),
+            ),
+        ],
+      );
     },
   );
 }
@@ -2595,9 +3032,14 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   ),
                   _InfoRow(
                     label: 'Operational status',
-                    value: operationalStatusLabel(doctor['operational_status']),
+                      value: operationalStatusLabel(
+                        doctor['operational_status'],
+                      ),
                   ),
-                  if (_optionalStoredText(doctor['operational_status_note']) != null)
+                    if (_optionalStoredText(
+                          doctor['operational_status_note'],
+                        ) !=
+                        null)
                     _InfoRow(
                       label: 'Status note',
                       value: doctor['operational_status_note'].toString(),
@@ -2616,13 +3058,17 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                   ),
                    _InfoRow(
                      label: 'Nearest pharmacies',
-                     value: ((doctor['related_pharmacies'] as List?) ?? const [])
+                      value:
+                          ((doctor['related_pharmacies'] as List?) ?? const [])
                                  .map((raw) => _asApiMap(raw)['name']?.toString())
                                  .whereType<String>()
                                  .join(', ')
                                  .isNotEmpty
-                             ? ((doctor['related_pharmacies'] as List?) ?? const [])
-                                 .map((raw) => _asApiMap(raw)['name']?.toString())
+                          ? ((doctor['related_pharmacies'] as List?) ??
+                                    const [])
+                                .map(
+                                  (raw) => _asApiMap(raw)['name']?.toString(),
+                                )
                                  .whereType<String>()
                                  .join(', ')
                              : doctor['nearest_pharmacy_name']?.toString() ?? '-',
@@ -2632,7 +3078,10 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
                     value: doctor['representative_name']?.toString() ?? '-',
                   ),
                   _InfoRow(label: 'Supportive', value: supportive),
-                  _InfoRow(label: 'Social media interest', value: socialMedia),
+                    _InfoRow(
+                      label: 'Social media interest',
+                      value: socialMedia,
+                    ),
                   _InfoRow(
                     label: 'Not supportive reason',
                     value: doctor['not_supportive_reason']?.toString() ?? '-',
@@ -2672,7 +3121,8 @@ class _DoctorDetailsPageState extends State<DoctorDetailsPage> {
             },
           ),
           const SizedBox(height: 12),
-          if (widget.doctorId != null) DoctorRelationshipsPanel(doctorId: widget.doctorId!),
+            if (widget.doctorId != null)
+              DoctorRelationshipsPanel(doctorId: widget.doctorId!),
           const SizedBox(height: 12),
           if (_doctorProfileId != null)
             OutlinedButton.icon(
@@ -3668,11 +4118,15 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
       text: draft?['report']?.toString() ?? '',
     );
     final questions = (draft?['product_questions'] as List?) ?? const [];
-    final firstQuestion = questions.isNotEmpty ? _asApiMap(questions.first) : null;
+    final firstQuestion = questions.isNotEmpty
+        ? _asApiMap(questions.first)
+        : null;
     questionController = TextEditingController(
       text: firstQuestion?['question_text']?.toString() ?? '',
     );
-    selectedProductManagerId = _asInt(firstQuestion?['assigned_product_manager']);
+    selectedProductManagerId = _asInt(
+      firstQuestion?['assigned_product_manager'],
+    );
     dateController.addListener(_handleChanged);
     reportController.addListener(_handleChanged);
     questionController.addListener(_handleChanged);
@@ -3683,7 +4137,10 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
     try {
       final response = await apiClient.get('/product-managers/');
       if (response.statusCode != 200 || !mounted) return;
-      final managers = _decodeApiList(_decodeApiJson(response.body), allowWrappedResults: true);
+      final managers = _decodeApiList(
+        _decodeApiJson(response.body),
+        allowWrappedResults: true,
+      );
       setState(() {
         productManagers = managers;
         if (managers.length == 1 && selectedProductManagerId == null) {
@@ -3864,13 +4321,18 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
         if (selectedProductManagerId == null || submittedId == null) {
           throw Exception('Select a Product Manager for the question.');
         }
-        final questionResponse = await apiClient.post('/product-questions/', body: {
+        final questionResponse = await apiClient.post(
+          '/product-questions/',
+          body: {
           'report': submittedId,
           'assigned_product_manager': selectedProductManagerId,
           'question_text': questionText,
-        });
+          },
+        );
         if (questionResponse.statusCode != 201) {
-          throw Exception('The report was submitted, but the Product Manager question could not be created.');
+          throw Exception(
+            'The report was submitted, but the Product Manager question could not be created.',
+          );
         }
       }
       _submitted = true;
@@ -4085,17 +4547,35 @@ class _AddVisitReportPageState extends State<AddVisitReportPage> {
                 maxLines: 5,
                 decoration: const InputDecoration(
                   labelText: 'Question for Product Manager (optional)',
-                  hintText: 'Ask a product-related question after submitting this report...',
+                  hintText:
+                      'Ask a product-related question after submitting this report...',
                   border: OutlineInputBorder(),
                 ),
               ),
-              if (questionController.text.trim().isNotEmpty && productManagers.length != 1) ...[
+              if (questionController.text.trim().isNotEmpty &&
+                  productManagers.length != 1) ...[
                 const SizedBox(height: 12),
                 DropdownButtonFormField<int>(
-                  initialValue: productManagers.any((m) => _asInt(m['id']) == selectedProductManagerId) ? selectedProductManagerId : null,
-                  decoration: const InputDecoration(labelText: 'Assign Product Manager', border: OutlineInputBorder()),
-                  items: productManagers.map((m) => DropdownMenuItem<int>(value: _asInt(m['id']), child: Text(m['name']?.toString() ?? '-'))).toList(),
-                  onChanged: (value) => setState(() => selectedProductManagerId = value),
+                  initialValue:
+                      productManagers.any(
+                        (m) => _asInt(m['id']) == selectedProductManagerId,
+                      )
+                      ? selectedProductManagerId
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Assign Product Manager',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: productManagers
+                      .map(
+                        (m) => DropdownMenuItem<int>(
+                          value: _asInt(m['id']),
+                          child: Text(m['name']?.toString() ?? '-'),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) =>
+                      setState(() => selectedProductManagerId = value),
                 ),
               ],
 
@@ -4281,7 +4761,10 @@ class _AddGiftPageState extends State<AddGiftPage> {
           children: [
             Text(
               widget.customerName,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
             ),
             const SizedBox(height: 16),
             TextField(
@@ -4448,7 +4931,8 @@ class _EditDoctorInfoPageState extends State<EditDoctorInfoPage> {
 
         phoneController.text = doctor['phone']?.toString() ?? '';
         clinicHoursController.text = doctor['clinic_hours']?.toString() ?? '';
-        locationNotesController.text = doctor['location_notes']?.toString() ?? '';
+        locationNotesController.text =
+            doctor['location_notes']?.toString() ?? '';
 
         reasonController.text =
             doctor['not_supportive_reason']?.toString() ?? '';
@@ -5756,7 +6240,9 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(isReportMonitor ? 'Report Monitor Dashboard' : 'Admin Dashboard'),
+        title: Text(
+          isReportMonitor ? 'Report Monitor Dashboard' : 'Admin Dashboard',
+        ),
         actions: [
           if (!isReportMonitor)
             NotificationButton(role: role, signedInName: signedInName),
@@ -5961,7 +6447,9 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                       onTap: () {
                         Navigator.push(
                           context,
-                          MaterialPageRoute(builder: (_) => CustomerImportPage()),
+                          MaterialPageRoute(
+                            builder: (_) => CustomerImportPage(),
+                          ),
                         );
                       },
                     ),
@@ -8471,6 +8959,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String selectedType = 'All';
   String selectedView = 'recent';
   String? selectedGovernorate;
+  String selectedClassification = 'All';
   List<Map<String, dynamic>> governorates = [];
   int? unreadCount;
   int? totalCount;
@@ -8499,13 +8988,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   void initState() {
     super.initState();
     _loadReports();
-    _reportRefreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) {
-        if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight) return;
+    _reportRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight)
+        return;
         _loadReports(background: true);
-      },
-    );
+    });
   }
 
   Future<void> _loadReports({
@@ -8794,6 +9281,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         if (retry) restoreAfterLayout(false);
       });
     }
+
     restoreAfterLayout(true);
   }
 
@@ -8813,10 +9301,14 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
           (selectedType == 'Doctor'
               ? report['customer_type'] == 'doctor'
               : report['customer_type'] == 'pharmacy');
+      final matchesClassification =
+          selectedClassification == 'All' ||
+          report['customer_rating']?.toString() == selectedClassification;
       final matchesRepresentative =
           selectedRepresentativeId == null ||
           _asInt(
-                report['report_owner_representative'] ?? report['representative'],
+                report['report_owner_representative'] ??
+                    report['representative'],
               ) ==
               selectedRepresentativeId;
       final searchable = [
@@ -8825,7 +9317,10 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         report['report'],
         report['visit_date'],
       ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
-      return matchesType && matchesRepresentative && searchable.contains(query);
+      return matchesType &&
+          matchesClassification &&
+          matchesRepresentative &&
+          searchable.contains(query);
     }).toList();
   }
 
@@ -8840,12 +9335,20 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   String _reportQuery({int? page, bool includePaging = true}) {
     final query = <String>['view=$selectedView'];
     if (selectedGovernorate != null) {
-      query.add('governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}');
+      query.add(
+        'governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}',
+      );
     }
     if (selectedRepresentativeId != null) {
       query.add('representative=$selectedRepresentativeId');
     }
-    if (selectedType != 'All') query.add('customer_type=${selectedType.toLowerCase()}');
+    if (selectedType != 'All')
+      query.add('customer_type=${selectedType.toLowerCase()}');
+    if (selectedClassification != 'All') {
+      query.add(
+        'classification=${Uri.encodeQueryComponent(selectedClassification)}',
+      );
+    }
     if (searchText.trim().isNotEmpty) {
       query.add('search=${Uri.encodeQueryComponent(searchText.trim())}');
     }
@@ -8857,7 +9360,23 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   }
 
   Future<Map<String, dynamic>> _loadReportReferenceData() async {
-    final response = await apiClient.get('/representatives/');
+    final referenceQuery = <String>['view=$selectedView'];
+    if (selectedGovernorate != null) {
+      referenceQuery.add(
+        'governorate=${Uri.encodeQueryComponent(selectedGovernorate!)}',
+      );
+    }
+    if (selectedType != 'All') {
+      referenceQuery.add('customer_type=${selectedType.toLowerCase()}');
+    }
+    if (selectedClassification != 'All') {
+      referenceQuery.add(
+        'classification=${Uri.encodeQueryComponent(selectedClassification)}',
+      );
+    }
+    final response = await apiClient.get(
+      '/representatives/?${referenceQuery.join('&')}',
+    );
     if (response.statusCode != 200) throw Exception();
     return {
       'representatives': _decodeApiList(
@@ -8867,9 +9386,7 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     };
   }
 
-  Future<Map<String, dynamic>> _loadLegacyReportMetadata(
-    String query,
-  ) async {
+  Future<Map<String, dynamic>> _loadLegacyReportMetadata(String query) async {
     final response = await apiClient.get('/reports/metadata/?$query');
     if (response.statusCode != 200) throw Exception();
     return _asApiMap(_decodeApiJson(response.body));
@@ -8880,14 +9397,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
         ? List<Map<String, dynamic>>.of(representatives)
         : representatives
               .where(
-                (row) =>
-                    row['governorate']?.toString() == selectedGovernorate,
+                (row) => row['governorate']?.toString() == selectedGovernorate,
               )
               .toList();
     if (selectedRepresentativeId != null &&
-        !visible.any(
-          (row) => _asInt(row['id']) == selectedRepresentativeId,
-        )) {
+        !visible.any((row) => _asInt(row['id']) == selectedRepresentativeId)) {
       visible.addAll(
         representatives.where(
           (row) => _asInt(row['id']) == selectedRepresentativeId,
@@ -8958,18 +9472,21 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       for (final row in reports) {
         if (_asInt(row['id']) == id) {
           if (confirmedRead != null) row['is_read'] = confirmedRead;
-          if (confirmedBookmarked != null) row['is_bookmarked'] = confirmedBookmarked;
+          if (confirmedBookmarked != null)
+            row['is_bookmarked'] = confirmedBookmarked;
         }
       }
       if (confirmedRead != null) report['is_read'] = confirmedRead;
-      if (confirmedBookmarked != null) report['is_bookmarked'] = confirmedBookmarked;
+      if (confirmedBookmarked != null)
+        report['is_bookmarked'] = confirmedBookmarked;
     }
     if (mounted) {
       setState(() {
         if (confirmedRead != null && wasRead != confirmedRead) {
           _changeUnreadCounts(report, confirmedRead ? -1 : 1);
         }
-        if (confirmedBookmarked != null && wasBookmarked != confirmedBookmarked) {
+        if (confirmedBookmarked != null &&
+            wasBookmarked != confirmedBookmarked) {
           if (bookmarkedCount != null) {
             bookmarkedCount = bookmarkedCount! + (confirmedBookmarked ? 1 : -1);
           }
@@ -9024,7 +9541,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     );
     if (response.statusCode != 200) throw Exception();
     final responseData = _asApiMap(_decodeApiJson(response.body));
-    final updatedIds = (responseData['updated_ids'] as List?)
+    final updatedIds =
+        (responseData['updated_ids'] as List?)
             ?.map(_asInt)
             .whereType<int>()
             .toSet() ??
@@ -9104,7 +9622,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not mark matching reports as read.')),
+          const SnackBar(
+            content: Text('Could not mark matching reports as read.'),
+          ),
         );
       }
     } finally {
@@ -9210,7 +9730,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     TextField(
                       decoration: const InputDecoration(
                         labelText: 'Search',
-                        hintText: 'Customer, representative, report or date',
+                            hintText:
+                                'Customer, representative, report or date',
                         prefixIcon: Icon(Icons.search),
                         border: OutlineInputBorder(),
                       ),
@@ -9237,10 +9758,15 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                           value: 'recent',
                           label: Text('Recent Reports'),
                         ),
-                        ButtonSegment(value: 'all', label: Text('All Reports')),
+                            ButtonSegment(
+                              value: 'all',
+                              label: Text('All Reports'),
+                            ),
                         ButtonSegment(
                           value: 'bookmarked',
-                          label: Text('Bookmarked (${bookmarkedCount ?? '—'})'),
+                              label: Text(
+                                'Bookmarked (${bookmarkedCount ?? '—'})',
+                              ),
                         ),
                       ],
                       selected: {selectedView},
@@ -9254,9 +9780,16 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                       },
                     ),
                     const SizedBox(height: 12),
-                    SegmentedButton<String>(
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: SegmentedButton<String>(
                       segments: const [
-                        ButtonSegment(value: 'All', label: Text('All')),
+                                  ButtonSegment(
+                                    value: 'All',
+                                    label: Text('All'),
+                                  ),
                         ButtonSegment(
                           value: 'Doctor',
                           label: Text('Doctors'),
@@ -9278,6 +9811,60 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         _loadReports();
                       },
                     ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Tooltip(
+                                message:
+                                    'Current linked doctor/pharmacy customer rating',
+                                child: DropdownButtonFormField<String>(
+                                  initialValue: selectedClassification,
+                                  decoration: const InputDecoration(
+                                    labelText:
+                                        'Customer classification (linked rating)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: const [
+                                    DropdownMenuItem(
+                                      value: 'All',
+                                      child: Text('All classifications'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'A+',
+                                      child: Text('A+'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'A',
+                                      child: Text('A'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'B',
+                                      child: Text('B'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'C',
+                                      child: Text('C'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'UNRATED',
+                                      child: Text('Unrated'),
+                                    ),
+                                  ],
+                                  onChanged: (value) {
+                                    if (value == null) return;
+                                    _resetReportsViewport();
+                                    setState(() {
+                                      selectedClassification = value;
+                                      _resetReportSelection();
+                                    });
+                                    _loadReports();
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<int?>(
                       initialValue: selectedRepresentativeId,
@@ -9355,7 +9942,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                           SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
                           ),
                           SizedBox(width: 10),
                           Text('Loading matching report counters…'),
@@ -9400,23 +9989,27 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                   : 'Select reports',
                             ),
                           ),
-                          if (selectionMode)
-                            ...[
+                              if (selectionMode) ...[
                               Text(
                                 '${selectedReportIds.length} loaded report${selectedReportIds.length == 1 ? '' : 's'} selected',
                               ),
                               OutlinedButton(
-                                onPressed: isBulkStateInFlight || reports.isEmpty
+                                  onPressed:
+                                      isBulkStateInFlight || reports.isEmpty
                                     ? null
                                     : () => setState(() {
-                                        if (selectedReportIds.length == reports.length) {
+                                          if (selectedReportIds.length ==
+                                              reports.length) {
                                           selectedReportIds.clear();
                                         } else {
                                           selectedReportIds
                                             ..clear()
                                             ..addAll(
                                               reports
-                                                  .map((report) => _asInt(report['id']))
+                                                    .map(
+                                                      (report) =>
+                                                          _asInt(report['id']),
+                                                    )
                                                   .whereType<int>(),
                                             );
                                         }
@@ -9428,17 +10021,23 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                 ),
                               ),
                               FilledButton.icon(
-                                onPressed: selectedReportIds.isEmpty || isBulkStateInFlight
+                                  onPressed:
+                                      selectedReportIds.isEmpty ||
+                                          isBulkStateInFlight
                                     ? null
                                     : () => _markSelectedAs(isRead: true),
                                 icon: const Icon(Icons.done),
                                 label: const Text('Mark selected as read'),
                               ),
                               OutlinedButton.icon(
-                                onPressed: selectedReportIds.isEmpty || isBulkStateInFlight
+                                  onPressed:
+                                      selectedReportIds.isEmpty ||
+                                          isBulkStateInFlight
                                     ? null
                                     : () => _markSelectedAs(isRead: false),
-                                icon: const Icon(Icons.mark_email_unread_outlined),
+                                  icon: const Icon(
+                                    Icons.mark_email_unread_outlined,
+                                  ),
                                 label: const Text('Mark selected as unread'),
                               ),
                             ],
@@ -9458,7 +10057,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     else
                       ...filtered.map(
                         (report) => _AdminRecentReportCard(
-                          key: ValueKey('report-widget-${_asInt(report['id'])}'),
+                              key: ValueKey(
+                                'report-widget-${_asInt(report['id'])}',
+                              ),
                           cardKey: _reportKeyFor(_asInt(report['id'])!),
                           report: report,
                           selectionMode: selectionMode,
@@ -9500,7 +10101,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                                         ),
                                 onReportReadStateChanged:
                                     _applyExternalReportReadState,
-                                onDelete: widget.role == 'representative' ||
+                                    onDelete:
+                                        widget.role == 'representative' ||
                                         widget.role == 'report_monitor'
                                     ? null
                                     : () => _deleteReport(report),
@@ -9517,7 +10119,9 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         padding: const EdgeInsets.all(12),
                         child: Center(
                           child: loadingMoreReports
-                              ? const CircularProgressIndicator(strokeWidth: 2)
+                                  ? const CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    )
                               : TextButton(
                                   onPressed: _loadMoreReports,
                                   child: const Text('Load more'),
@@ -9644,8 +10248,7 @@ class _AdminRecentReportCard extends StatelessWidget {
             ),
             if (_customerArea(report).isNotEmpty)
               Text('Area: ${_customerArea(report)}'),
-            if (customerRating != null)
-              const Text('Customer rating'),
+            if (customerRating != null) const Text('Customer rating'),
             Text(_reportValue(report['visit_date'])),
             if (_reportValue(report['governorate']).isNotEmpty)
               Text('Governorate: ${_reportValue(report['governorate'])}'),
@@ -9993,15 +10596,27 @@ class _AdminRecentReportDetailsPageState
                     ),
                   ),
                 ),
-                if ((report!['product_questions'] as List?)?.isNotEmpty == true) ...[
+                if ((report!['product_questions'] as List?)?.isNotEmpty ==
+                    true) ...[
                   const SizedBox(height: 16),
-                  const Text('Product Manager questions', style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold)),
-                  ...((report!['product_questions'] as List?) ?? const []).map((raw) {
+                  const Text(
+                    'Product Manager questions',
+                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                  ),
+                  ...((report!['product_questions'] as List?) ?? const []).map((
+                    raw,
+                  ) {
                     final question = _asApiMap(raw);
-                    return Card(child: ListTile(
-                      title: Text(question['question_text']?.toString() ?? '-'),
-                      subtitle: Text('${question['status'] ?? 'open'}\n${question['answer_text'] ?? 'Awaiting answer'}'),
-                    ));
+                    return Card(
+                      child: ListTile(
+                        title: Text(
+                          question['question_text']?.toString() ?? '-',
+                        ),
+                        subtitle: Text(
+                          '${question['status'] ?? 'open'}\n${question['answer_text'] ?? 'Awaiting answer'}',
+                        ),
+                      ),
+                    );
                   }),
                 ],
                 if ((report!['related_customers'] as List?)?.isNotEmpty ==
@@ -12284,7 +12899,8 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
           representativeId == null ||
           _asInt(e['representative']) == representativeId;
       final matchesOperationalStatus =
-          operationalStatus == 'All' || e['operational_status'] == operationalStatus;
+          operationalStatus == 'All' ||
+          e['operational_status'] == operationalStatus;
       final haystack = [
         e['name'],
         e['area_name'],
@@ -12454,7 +13070,8 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
                         ),
                       ),
                     ],
-                    onChanged: (v) => setState(() => operationalStatus = v ?? 'All'),
+                    onChanged: (v) =>
+                        setState(() => operationalStatus = v ?? 'All'),
                   ),
                   const SizedBox(height: 20),
                   Text(
@@ -12493,7 +13110,9 @@ class AdminEntityCard extends StatelessWidget {
     final detail = doctor ? entity['specialty'] : entity['pharmacist_name'];
     final rep = entity['representative_name']?.toString().trim() ?? '';
     final area = entity['area_name']?.toString().trim() ?? '';
-    final clinicHours = _optionalStoredText(doctor ? entity['clinic_hours'] : null);
+    final clinicHours = _optionalStoredText(
+      doctor ? entity['clinic_hours'] : null,
+    );
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
@@ -12547,7 +13166,8 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
   String? error;
   bool get doctor => widget.entityType == 'Doctor';
   String get base => doctor ? 'doctors' : 'pharmacies';
-  bool get canEdit => widget.role == 'general_manager' || widget.role == 'manager';
+  bool get canEdit =>
+      widget.role == 'general_manager' || widget.role == 'manager';
   bool get canDelete =>
       widget.role == 'general_manager' || widget.role == 'manager';
   @override
@@ -12693,7 +13313,10 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
         MapEntry('Pharmacist Name', _entityValue(e['pharmacist_name'])),
       MapEntry('Phone', _entityValue(e['phone'])),
       MapEntry('Rating', ratingDisplayLabel(_entityValue(e['rating']))),
-      MapEntry('Operational status', operationalStatusLabel(e['operational_status'])),
+      MapEntry(
+        'Operational status',
+        operationalStatusLabel(e['operational_status']),
+      ),
       if (_optionalStoredText(e['operational_status_note']) != null)
         MapEntry('Status note', e['operational_status_note'].toString()),
       MapEntry('Area', _entityValue(e['area_name'])),
@@ -12871,7 +13494,10 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
   bool social = false, loading = true, saving = false;
   bool sharedLocation = false;
   String? loadError, saveError;
-  List<Map<String, dynamic>> representatives = [], areas = [], pharmacies = [], doctorProfiles = [];
+  List<Map<String, dynamic>> representatives = [],
+      areas = [],
+      pharmacies = [],
+      doctorProfiles = [];
   final List<int> selectedNearestPharmacyIds = [];
   bool get editing => widget.entity != null;
   bool get doctor => type == 'Doctor';
@@ -12896,7 +13522,9 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     phone = TextEditingController(text: e?['phone']?.toString());
     address = TextEditingController(text: e?['address']?.toString());
     clinicHours = TextEditingController(text: e?['clinic_hours']?.toString());
-    locationNotes = TextEditingController(text: e?['location_notes']?.toString());
+    locationNotes = TextEditingController(
+      text: e?['location_notes']?.toString(),
+    );
     reason = TextEditingController(
       text: e?['not_supportive_reason']?.toString(),
     );
@@ -12979,12 +13607,13 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 allowWrappedResults: true,
               )
             : [];
-        final profileResponse = doctor
-            ? responses.last as http.Response
-            : null;
+        final profileResponse = doctor ? responses.last as http.Response : null;
         doctorProfiles = profileResponse == null
             ? []
-            : _decodeApiList(_decodeApiJson(profileResponse.body), allowWrappedResults: true);
+            : _decodeApiList(
+                _decodeApiJson(profileResponse.body),
+                allowWrappedResults: true,
+              );
         loading = false;
       });
     } catch (_) {
@@ -12999,18 +13628,31 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
 
   Future<void> _save() async {
     if (!key.currentState!.validate() || saving) return;
-    if (doctor && editing && doctorProfileId != null && doctorProfileId != originalDoctorProfileId) {
-      final confirmed = await showDialog<bool>(
+    if (doctor &&
+        editing &&
+        doctorProfileId != null &&
+        doctorProfileId != originalDoctorProfileId) {
+      final confirmed =
+          await showDialog<bool>(
             context: context,
             builder: (dialogContext) => AlertDialog(
               title: const Text('Link doctor location to shared profile?'),
-              content: const Text('This links the current doctor location to the selected shared profile. Existing representative, reports, gifts, events, nearest pharmacies, clinic hours, notes, and other location data will be preserved.'),
+              content: const Text(
+                'This links the current doctor location to the selected shared profile. Existing representative, reports, gifts, events, nearest pharmacies, clinic hours, notes, and other location data will be preserved.',
+              ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
-                FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Link profile')),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: const Text('Link profile'),
+                ),
               ],
             ),
-          ) ?? false;
+          ) ??
+          false;
       if (!confirmed) return;
     }
     setState(() {
@@ -13037,7 +13679,9 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
     };
     if (doctor) {
       body['specialty'] = secondary.text.trim();
-      body['related_pharmacy_ids'] = selectedNearestPharmacyIds.toSet().toList();
+      body['related_pharmacy_ids'] = selectedNearestPharmacyIds
+          .toSet()
+          .toList();
       // Keep the legacy field aligned for older clients/imported records.
       body['nearest_pharmacy'] = selectedNearestPharmacyIds.isEmpty
           ? null
@@ -13140,8 +13784,14 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 if (doctor) ...[
                   SegmentedButton<bool>(
                     segments: const [
-                      ButtonSegment(value: false, label: Text('Independent doctor')),
-                      ButtonSegment(value: true, label: Text('Works at another location')),
+                      ButtonSegment(
+                        value: false,
+                        label: Text('Independent doctor'),
+                      ),
+                      ButtonSegment(
+                        value: true,
+                        label: Text('Works at another location'),
+                      ),
                     ],
                     selected: {sharedLocation},
                     onSelectionChanged: (v) => setState(() {
@@ -13152,18 +13802,38 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                   if (sharedLocation) ...[
                     const SizedBox(height: 12),
                     Autocomplete<Map<String, dynamic>>(
-                      initialValue: TextEditingValue(text: widget.entity?['doctor_profile_name']?.toString() ?? ''),
-                      displayStringForOption: (p) => p['name']?.toString() ?? '',
+                      initialValue: TextEditingValue(
+                        text:
+                            widget.entity?['doctor_profile_name']?.toString() ??
+                            '',
+                      ),
+                      displayStringForOption: (p) =>
+                          p['name']?.toString() ?? '',
                       optionsBuilder: (value) {
                         final q = value.text.trim().toLowerCase();
-                        return doctorProfiles.where((p) => q.isEmpty || (p['name']?.toString().toLowerCase().contains(q) ?? false));
+                        return doctorProfiles.where(
+                          (p) =>
+                              q.isEmpty ||
+                              (p['name']?.toString().toLowerCase().contains(
+                                    q,
+                                  ) ??
+                                  false),
+                        );
                       },
-                      onSelected: (p) => setState(() => doctorProfileId = _asInt(p['id'])),
-                      fieldViewBuilder: (context, controller, focusNode, onSubmitted) => TextFormField(
+                      onSelected: (p) =>
+                          setState(() => doctorProfileId = _asInt(p['id'])),
+                      fieldViewBuilder:
+                          (context, controller, focusNode, onSubmitted) =>
+                              TextFormField(
                         controller: controller,
                         focusNode: focusNode,
-                        decoration: const InputDecoration(labelText: 'Search shared doctor', border: OutlineInputBorder()),
-                        validator: (_) => doctorProfileId == null ? 'Select an existing shared doctor' : null,
+                                decoration: const InputDecoration(
+                                  labelText: 'Search shared doctor',
+                                  border: OutlineInputBorder(),
+                                ),
+                                validator: (_) => doctorProfileId == null
+                                    ? 'Select an existing shared doctor'
+                                    : null,
                       ),
                     ),
                   ],
@@ -13180,7 +13850,12 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     border: OutlineInputBorder(),
                   ),
                    items: const ['A+', 'A', 'B', 'C', 'UNRATED']
-                       .map((v) => DropdownMenuItem(value: v, child: Text(v == 'UNRATED' ? 'غير مقيّم' : v)))
+                      .map(
+                        (v) => DropdownMenuItem(
+                          value: v,
+                          child: Text(v == 'UNRATED' ? 'غير مقيّم' : v),
+                        ),
+                      )
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setState(() => rating = v);
@@ -13194,14 +13869,17 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                     border: OutlineInputBorder(),
                   ),
                   items: operationalStatusValues
-                      .map((v) => DropdownMenuItem(
+                      .map(
+                        (v) => DropdownMenuItem(
                             value: v,
                             child: Text(operationalStatusLabel(v)),
-                          ))
+                        ),
+                      )
                       .toList(),
                   onChanged: saving
                       ? null
-                      : (v) => setState(() => operationalStatus = v ?? 'ACTIVE'),
+                      : (v) =>
+                            setState(() => operationalStatus = v ?? 'ACTIVE'),
                 ),
                 const SizedBox(height: 16),
                 field(operationalStatusNote, 'Status note', lines: 2),
@@ -13328,12 +14006,15 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                             }
                           }
                           return InputChip(
-                            label: Text(pharmacy?['name']?.toString() ?? 'Pharmacy $id'),
+                            label: Text(
+                              pharmacy?['name']?.toString() ?? 'Pharmacy $id',
+                            ),
                             onDeleted: saving
                                 ? null
                                 : () => setState(() {
                                     selectedNearestPharmacyIds.remove(id);
-                                    nearestPharmacyId = selectedNearestPharmacyIds.isEmpty
+                                    nearestPharmacyId =
+                                        selectedNearestPharmacyIds.isEmpty
                                         ? null
                                         : selectedNearestPharmacyIds.first;
                                   }),
@@ -13342,12 +14023,19 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                       ),
                     ),
                   ],
-                  ...pharmacies.where((p) {
+                  ...pharmacies
+                      .where((p) {
                     final query = pharmacySearch.text.trim().toLowerCase();
                     return query.isNotEmpty &&
-                        (p['name']?.toString().toLowerCase().contains(query) ?? false) &&
-                        !_selectedNearestPharmacyIdsContains(_asInt(p['id']));
-                  }).map(
+                            (p['name']?.toString().toLowerCase().contains(
+                                  query,
+                                ) ??
+                                false) &&
+                            !_selectedNearestPharmacyIdsContains(
+                              _asInt(p['id']),
+                            );
+                      })
+                      .map(
                     (p) => ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(p['name']?.toString() ?? ''),
@@ -13360,7 +14048,9 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                             : () => setState(() {
                                 final id = _asInt(p['id']);
                                 if (id != null &&
-                                    !_selectedNearestPharmacyIdsContains(id)) {
+                                        !_selectedNearestPharmacyIdsContains(
+                                          id,
+                                        )) {
                                   selectedNearestPharmacyIds.add(id);
                                   nearestPharmacyId = id;
                                   pharmacySearch.clear();
@@ -13402,7 +14092,9 @@ class _AdminEntityFormPageState extends State<_AdminEntityFormPage> {
                 ),
                 if (doctor && editing && widget.entity?['id'] != null) ...[
                   const SizedBox(height: 12),
-                  DoctorRelationshipsPanel(doctorId: _asInt(widget.entity!['id'])!),
+                  DoctorRelationshipsPanel(
+                    doctorId: _asInt(widget.entity!['id'])!,
+                  ),
                 ],
                 if (saveError != null)
                   Text(
