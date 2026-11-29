@@ -29,6 +29,7 @@ from .models import (
     Pharmacy,
     Representative,
     RepresentativeLeave,
+    ReportCelebration,
     VisitReport,
     VisitReportUserState,
 )
@@ -58,6 +59,7 @@ from .permissions import (
     scope_manager_queryset,
     scope_notification_queryset,
 )
+from .monthly_summary import SummaryParameterError, build_summary
 
 
 class StaffDeletionConflict(APIException):
@@ -1138,6 +1140,210 @@ class VisitReportDetailView(
                     report=instance,
                     user__manager_profile__isnull=False,
                 ).update(is_read=False, updated_at=timezone.now())
+
+
+def _effective_report_representative(report):
+    if report.representative is not None:
+        return report.representative
+    customer = report.doctor or report.pharmacy
+    return customer.representative if customer is not None else None
+
+
+def _celebration_payload(event, *, report_available=True):
+    payload = {
+        "id": event.id,
+        "report_id": event.report_id,
+        "recipient_representative": event.recipient_id,
+        "recipient_name": event.recipient.user.get_full_name() or event.recipient.user.username,
+        "sent_at": event.sent_at,
+        "acknowledged_at": event.acknowledged_at,
+        "report_available": report_available,
+    }
+    if report_available:
+        report = event.report
+        customer = report.doctor or report.pharmacy
+        payload.update({
+            "customer_name": customer.name if customer else None,
+            "customer_type": "doctor" if report.doctor else "pharmacy" if report.pharmacy else None,
+            "visit_date": report.visit_date,
+            "report_excerpt": (report.report or "")[:240],
+        })
+    return payload
+
+
+class VisitReportEvaluationView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_report(self, request, pk, *, lock=False):
+        queryset = _manager_report_queryset(request.user).filter(pk=pk)
+        if lock:
+            queryset = queryset.select_for_update()
+        return get_object_or_404(queryset)
+
+    def get(self, request, pk):
+        report = self._get_report(request, pk)
+        return Response({
+            "evaluation_rating": report.evaluation_rating,
+            "evaluation_evaluator_name": (
+                report.evaluation_evaluator.get_full_name()
+                or report.evaluation_evaluator.username
+            ) if report.evaluation_evaluator else None,
+            "evaluation_evaluated_at": report.evaluation_evaluated_at,
+        })
+
+    def patch(self, request, pk):
+        if get_user_role(request.user) != "general_manager":
+            return Response(
+                {"detail": "Only the general manager can modify report evaluations."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if "rating" not in request.data:
+            return Response(
+                {"rating": "Provide an integer from 1 to 5, or null to clear the evaluation."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        rating = request.data.get("rating")
+        if rating is not None and (
+            isinstance(rating, bool)
+            or not isinstance(rating, int)
+            or rating < 1
+            or rating > 5
+        ):
+            return Response(
+                {"rating": "Rating must be an integer from 1 to 5, or null."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            report = self._get_report(request, pk, lock=True)
+            if rating is None:
+                report.evaluation_rating = None
+                report.evaluation_evaluator = None
+                report.evaluation_evaluated_at = None
+            else:
+                report.evaluation_rating = rating
+                report.evaluation_evaluator = request.user
+                report.evaluation_evaluated_at = timezone.now()
+            report.save(update_fields=[
+                "evaluation_rating",
+                "evaluation_evaluator",
+                "evaluation_evaluated_at",
+            ])
+        return self.get(request, pk)
+
+
+class VisitReportCelebrationSendView(APIView):
+    permission_classes = [IsGeneralManager]
+
+    def post(self, request, pk):
+        idempotency_key = (
+            request.headers.get("Idempotency-Key")
+            or request.data.get("idempotency_key")
+        )
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            return Response(
+                {"detail": "An Idempotency-Key is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = idempotency_key.strip()
+        if len(idempotency_key) > 100:
+            return Response(
+                {"detail": "Idempotency-Key is too long."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            report = get_object_or_404(
+                _manager_report_queryset(request.user).select_for_update(),
+                pk=pk,
+            )
+            existing_key = ReportCelebration.objects.filter(
+                idempotency_key=idempotency_key,
+            ).first()
+            if existing_key is not None and existing_key.report_id != report.id:
+                return Response(
+                    {"detail": "This Idempotency-Key was already used for another report."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            existing = ReportCelebration.objects.select_related(
+                "recipient__user",
+                "report__doctor",
+                "report__pharmacy",
+            ).filter(report=report).first()
+            if existing is not None:
+                return Response(_celebration_payload(existing), status=status.HTTP_200_OK)
+
+            recipient = _effective_report_representative(report)
+            if (
+                recipient is None
+                or recipient.user is None
+                or not recipient.is_active
+                or not recipient.user.is_active
+            ):
+                return Response(
+                    {"detail": "This report has no valid representative recipient."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            event = ReportCelebration.objects.create(
+                report=report,
+                recipient=recipient,
+                idempotency_key=idempotency_key,
+            )
+            event = ReportCelebration.objects.select_related(
+                "recipient__user",
+                "report__doctor",
+                "report__pharmacy",
+            ).get(pk=event.pk)
+        return Response(_celebration_payload(event), status=status.HTTP_201_CREATED)
+
+
+class PendingReportCelebrationsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if get_user_role(request.user) != "representative":
+            return Response([])
+        events = list(
+            ReportCelebration.objects.filter(
+                recipient__user=request.user,
+                acknowledged_at__isnull=True,
+                report__is_draft=False,
+            ).select_related(
+                "recipient__user",
+                "report__doctor",
+                "report__pharmacy",
+            )
+        )
+        visible_report_ids = set(
+            scope_report_queryset(
+                VisitReport.objects.filter(pk__in=[event.report_id for event in events]),
+                request.user,
+            ).values_list("id", flat=True)
+        )
+        return Response([
+            _celebration_payload(
+                event,
+                report_available=event.report_id in visible_report_ids,
+            )
+            for event in events
+        ])
+
+
+class ReportCelebrationAcknowledgeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if get_user_role(request.user) != "representative":
+            raise Http404
+        with transaction.atomic():
+            event = get_object_or_404(
+                ReportCelebration.objects.select_for_update().select_related("recipient__user"),
+                pk=pk,
+                recipient__user=request.user,
+            )
+            if event.acknowledged_at is None:
+                event.acknowledged_at = timezone.now()
+                event.save(update_fields=["acknowledged_at"])
+        return Response({"id": event.id, "acknowledged_at": event.acknowledged_at})
 
 
 def _manager_report_queryset(user):
@@ -2373,131 +2579,11 @@ class MonthlyReportSummaryView(APIView):
     permission_classes = [DashboardAccessPermission]
 
     def get(self, request):
-        user = request.user
-        role = get_user_role(user)
-
-        today = timezone.localdate()
-
         try:
-            year = int(
-                request.query_params.get(
-                    "year",
-                    today.year,
-                )
-            )
-
-            month = int(
-                request.query_params.get(
-                    "month",
-                    today.month,
-                )
-            )
-
-        except ValueError:
-            return Response(
-                {
-                    "detail": (
-                        "Year and month must be valid numbers."
-                    )
-                },
-                status=400,
-            )
-
-        if month < 1 or month > 12:
-            return Response(
-                {
-                    "detail": "Month must be between 1 and 12.",
-                },
-                status=400,
-            )
-
-        representatives = Representative.objects.select_related(
-            "user",
-            "manager",
-            "manager__user",
-        )
-
-        if role == "report_monitor":
-            representatives = representatives
-        elif role == "manager":
-            representatives = scope_manager_representatives(representatives, user)
-
-        elif role == "representative":
-            representatives = representatives.filter(
-                user=user,
-            )
-
-        elif role not in {"general_manager", "report_monitor"}:
-            return Response(
-                {
-                    "detail": "Permission denied.",
-                },
-                status=403,
-            )
-
-        representatives = representatives.annotate(
-            completed_reports_count=Count(
-                "visit_reports",
-                filter=Q(
-                    visit_reports__visit_date__year=year,
-                    visit_reports__visit_date__month=month,
-                    visit_reports__is_draft=False,
-                ),
-            ),
-            draft_reports_count=Count(
-                "visit_reports",
-                filter=Q(
-                    visit_reports__visit_date__year=year,
-                    visit_reports__visit_date__month=month,
-                    visit_reports__is_draft=True,
-                ),
-            ),
-        ).order_by(
-            "user__first_name",
-            "user__last_name",
-            "user__username",
-        )
-
-        results = []
-
-        for representative in representatives:
-            representative_name = (
-                representative.user.get_full_name()
-                or representative.user.username
-            )
-
-            manager_name = None
-
-            if representative.manager:
-                manager_name = (
-                    representative.manager.user.get_full_name()
-                    or representative.manager.user.username
-                )
-
-            results.append(
-                {
-                    "representative_id": representative.id,
-                    "representative_name": representative_name,
-                    "manager_id": (
-                        representative.manager_id
-                    ),
-                    "manager_name": manager_name,
-                    "completed_reports_count": (
-                        representative.completed_reports_count
-                    ),
-                    "draft_reports_count": (
-                        representative.draft_reports_count
-                    ),
-                }
-            )
-
-        return Response(
-            {
-                "year": year,
-                "month": month,
-                "results": results,
-            }
-        )
+            data = build_summary(request.user, request.query_params)
+        except (SummaryParameterError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(data)
 
 class TodayCompletedReportsView(generics.ListAPIView):
     serializer_class = VisitReportSerializer

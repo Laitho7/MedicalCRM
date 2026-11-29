@@ -924,6 +924,7 @@ class VisitReportSerializer(serializers.ModelSerializer):
     is_bookmarked = serializers.SerializerMethodField()
     related_customers = serializers.SerializerMethodField()
     product_questions = serializers.SerializerMethodField()
+    evaluation_evaluator_name = serializers.SerializerMethodField()
 
     class Meta:
         model = VisitReport
@@ -947,6 +948,9 @@ class VisitReportSerializer(serializers.ModelSerializer):
             "is_draft",
             "created_at",
             "updated_at",
+            "evaluation_rating",
+            "evaluation_evaluator_name",
+            "evaluation_evaluated_at",
             "is_read",
             "is_bookmarked",
             "related_customers",
@@ -956,6 +960,8 @@ class VisitReportSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "created_at",
             "updated_at",
+            "evaluation_rating",
+            "evaluation_evaluated_at",
         ]
 
     def get_representative_name(self, obj):
@@ -1010,6 +1016,12 @@ class VisitReportSerializer(serializers.ModelSerializer):
         if customer is None or not customer.rating:
             return None
         return customer.rating
+
+    def get_evaluation_evaluator_name(self, obj):
+        evaluator = obj.evaluation_evaluator
+        if evaluator is None:
+            return None
+        return evaluator.get_full_name() or evaluator.username
 
     def get_governorate(self, obj):
         representative = self._report_owner(obj)

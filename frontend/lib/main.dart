@@ -15,6 +15,8 @@ import 'features/gift_history/gift_history_page.dart';
 import 'features/customer_import/customer_import_page.dart';
 import 'features/push_notifications/push_notification_service.dart';
 import 'features/push_notifications/notification_tap_navigation.dart';
+import 'features/report_evaluation/report_evaluation_panel.dart';
+import 'features/celebrations/report_celebration.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -87,6 +89,7 @@ class AppSession {
   static Map<String, dynamic>? user;
 
   static void clear() {
+    reportCelebrationService.endSession();
     notificationTapNavigation.clearSession();
     token = null;
     user = null;
@@ -635,6 +638,12 @@ final notificationTapNavigation = NotificationTapNavigation(
   },
 );
 
+final reportCelebrationService = ReportCelebrationService(
+  apiClient: apiClient,
+  navigatorKeyProvider: () => notificationTapNavigation.navigatorKey,
+  onViewReport: _openCelebrationReport,
+);
+
 PushNotificationService pushNotificationService = PushNotificationService(
   apiClient: apiClient,
   onForegroundMessage: kIsWeb
@@ -646,7 +655,13 @@ PushNotificationService pushNotificationService = PushNotificationService(
 
 void _authenticatedNavigationReady() {
   final token = AppSession.token;
-  if (token != null) notificationTapNavigation.authenticated(token);
+  if (token != null) {
+    notificationTapNavigation.authenticated(token);
+    reportCelebrationService.startSession(
+      token,
+      AppSession.user?['role']?.toString() ?? 'unknown',
+    );
+  }
 }
 
 Widget? authenticatedHomeForRole({
@@ -891,6 +906,7 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   apiClient.onUnauthorized = appSessionController.invalidate;
   WidgetsBinding.instance.addObserver(notificationTapNavigation);
+  WidgetsBinding.instance.addObserver(reportCelebrationService);
   unawaited(pushNotificationService.initializeTapHandling());
   runApp(const MedicalCrmApp());
   FlutterNativeSplash.remove();
@@ -3979,21 +3995,19 @@ Future<void> openCompletedReport(
   BuildContext context,
   CompletedVisitReport report,
 ) {
-  if (AppSession.user?['role']?.toString() == 'representative' &&
+  final role = AppSession.user?['role']?.toString();
+  if ((role == 'representative' || role == 'general_manager') &&
       report.id != null) {
     return Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => AdminRecentReportDetailsPage(
           reportId: report.id!,
-          allowEdit: true,
+          allowEdit: role == 'representative',
           onStateChanged: ({bool? isRead, bool? isBookmarked}) async {
             final response = await apiClient.patch(
               '/reports/${report.id}/state/',
-              body: {
-                if (isRead != null) 'is_read': isRead,
-                if (isBookmarked != null) 'is_bookmarked': isBookmarked,
-              },
+              body: {'is_read': ?isRead, 'is_bookmarked': ?isBookmarked},
             );
             if (response.statusCode != 200) {
               throw Exception('Could not update report state.');
@@ -4010,6 +4024,26 @@ Future<void> openCompletedReport(
         customerName: report.customerName,
         date: reportDateText(report.visitDate),
         reportText: report.text,
+      ),
+    ),
+  );
+}
+
+Future<void> _openCelebrationReport(BuildContext context, int reportId) {
+  return Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => AdminRecentReportDetailsPage(
+        reportId: reportId,
+        onStateChanged: ({bool? isRead, bool? isBookmarked}) async {
+          final response = await apiClient.patch(
+            '/reports/$reportId/state/',
+            body: {'is_read': ?isRead, 'is_bookmarked': ?isBookmarked},
+          );
+          if (response.statusCode != 200) {
+            throw Exception('Could not update report state.');
+          }
+        },
       ),
     ),
   );
@@ -5513,10 +5547,15 @@ class _TodayReportsPageState extends State<TodayReportsPage> {
           return ListView.separated(
             padding: const EdgeInsets.all(16),
             itemCount: reports.length,
-            separatorBuilder: (_, __) => const Divider(),
+            separatorBuilder: (_, _) => const Divider(),
             itemBuilder: (context, index) {
               final report = reports[index];
               final type = report['customer_type']?.toString() ?? '';
+              final reportId = _asInt(report['id']);
+              final role = AppSession.user?['role']?.toString();
+              final canUseReportDetail =
+                  reportId != null &&
+                  (role == 'representative' || role == 'general_manager');
               return ListTile(
                 leading: const Icon(Icons.description),
                 title: Text(report['customer_name']?.toString() ?? '-'),
@@ -5530,11 +5569,31 @@ class _TodayReportsPageState extends State<TodayReportsPage> {
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => ReportDetailsPage(
-                      customerName: report['customer_name']?.toString(),
-                      date: report['visit_date']?.toString() ?? '-',
-                      reportText: report['report']?.toString() ?? '',
-                    ),
+                    builder: (_) => canUseReportDetail
+                        ? AdminRecentReportDetailsPage(
+                            reportId: reportId,
+                            allowEdit: role == 'representative',
+                            onStateChanged:
+                                ({bool? isRead, bool? isBookmarked}) async {
+                                  final response = await apiClient.patch(
+                                    '/reports/$reportId/state/',
+                                    body: {
+                                      'is_read': ?isRead,
+                                      'is_bookmarked': ?isBookmarked,
+                                    },
+                                  );
+                                  if (response.statusCode != 200) {
+                                    throw Exception(
+                                      'Could not update report state.',
+                                    );
+                                  }
+                                },
+                          )
+                        : ReportDetailsPage(
+                            customerName: report['customer_name']?.toString(),
+                            date: report['visit_date']?.toString() ?? '-',
+                            reportText: report['report']?.toString() ?? '',
+                          ),
                   ),
                 ),
               );
@@ -8625,24 +8684,73 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
     'November',
     'December',
   ];
-  late int selectedMonth, selectedYear, activeMonth, activeYear;
+  late int selectedMonth, selectedYear;
+  String selectedRange = 'month';
+  DateTime? customStartDate;
+  DateTime? customEndDate;
   int? selectedRepresentativeId;
+  String selectedGovernorate = 'All';
+  String selectedCustomerType = 'All';
+  String selectedClassification = 'All';
+  String selectedOperationalStatus = 'ACTIVE';
+  String selectedCoverageView = 'no_recorded_for_days';
+  int notVisitedDays = 30;
+  int coveragePage = 1;
   List<Map<String, dynamic>> results = [];
+  Map<String, dynamic> metrics = {};
+  Map<String, dynamic> coverage = {};
+  List<String> governorates = [];
   bool loading = true;
   String? error;
+  int _loadGeneration = 0;
 
   List<int> get years {
     final year = DateTime.now().year;
     return [for (var value = year - 5; value <= year + 1; value++) value];
   }
 
-  List<Map<String, dynamic>> get displayed => selectedRepresentativeId == null
-      ? results
-      : results
-            .where(
-              (row) => row['representative_id'] == selectedRepresentativeId,
-            )
-            .toList();
+  List<Map<String, dynamic>> get displayed => results;
+
+  String _dateValue(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
+
+  Map<String, String> _queryParameters({int? page}) {
+    final parameters = <String, String>{
+      'range': selectedRange,
+      'customer_type': selectedCustomerType == 'All'
+          ? ''
+          : selectedCustomerType,
+      'classification': selectedClassification == 'All'
+          ? ''
+          : selectedClassification,
+      'operational_status': selectedOperationalStatus,
+      'coverage_view': selectedCoverageView,
+      'not_visited_days': '$notVisitedDays',
+      'coverage_page': '${page ?? coveragePage}',
+      'coverage_page_size': '25',
+    };
+    if (selectedRepresentativeId != null) {
+      parameters['representative'] = '$selectedRepresentativeId';
+    }
+    if (selectedGovernorate != 'All') {
+      parameters['governorate'] = selectedGovernorate;
+    }
+    if (selectedRange == 'month') {
+      parameters['year'] = '$selectedYear';
+      parameters['month'] = '$selectedMonth';
+    } else if (selectedRange == 'custom' &&
+        customStartDate != null &&
+        customEndDate != null) {
+      parameters['start_date'] = _dateValue(customStartDate!);
+      parameters['end_date'] = _dateValue(customEndDate!);
+      parameters['reference_date'] = _dateValue(customEndDate!);
+    }
+    parameters.removeWhere((key, value) => value.isEmpty);
+    return parameters;
+  }
+
+  String _querySignature({int? page}) =>
+      Uri(queryParameters: _queryParameters(page: page)).query;
 
   @override
   void initState() {
@@ -8650,26 +8758,26 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
     final now = DateTime.now();
     selectedMonth = now.month;
     selectedYear = now.year;
-    activeMonth = now.month;
-    activeYear = now.year;
+    customStartDate = DateTime(now.year, now.month, now.day);
+    customEndDate = customStartDate;
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({int? page}) async {
+    if (page != null) coveragePage = page;
+    final generation = ++_loadGeneration;
+    final signature = _querySignature();
     setState(() {
       loading = true;
       error = null;
     });
     try {
       final response = await apiClient.get(
-        '/dashboard/monthly-reports/?year=$selectedYear&month=$selectedMonth',
+        '/dashboard/monthly-reports/?$signature',
       );
       if (response.statusCode != 200) throw Exception();
       final decoded = _decodeApiJson(response.body);
-      if (decoded is! Map ||
-          _asInt(decoded['year']) != selectedYear ||
-          _asInt(decoded['month']) != selectedMonth ||
-          decoded['results'] is! List) {
+      if (decoded is! Map || decoded['results'] is! List) {
         throw const ApiResponseFormatException();
       }
       final loaded = _decodeApiList(decoded, allowWrappedResults: true).map((
@@ -8689,11 +8797,26 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
         row['draft_reports_count'] = drafts;
         return row;
       }).toList();
-      if (!mounted) return;
+      if (!mounted ||
+          generation != _loadGeneration ||
+          signature != _querySignature()) {
+        return;
+      }
       setState(() {
         results = loaded;
-        activeMonth = selectedMonth;
-        activeYear = selectedYear;
+        metrics = decoded['metrics'] is Map
+            ? Map<String, dynamic>.from(decoded['metrics'] as Map)
+            : <String, dynamic>{};
+        coverage = decoded['coverage'] is Map
+            ? Map<String, dynamic>.from(decoded['coverage'] as Map)
+            : <String, dynamic>{};
+        governorates =
+            decoded['filter_options'] is Map &&
+                (decoded['filter_options'] as Map)['governorates'] is List
+            ? ((decoded['filter_options'] as Map)['governorates'] as List)
+                  .map((item) => item.toString())
+                  .toList()
+            : <String>[];
         if (selectedRepresentativeId != null &&
             !results.any(
               (row) => row['representative_id'] == selectedRepresentativeId,
@@ -8703,26 +8826,137 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
         loading = false;
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted &&
+          generation == _loadGeneration &&
+          signature == _querySignature()) {
         setState(() {
           loading = false;
-          error = 'Could not load monthly summary.';
+          error = 'Could not load activity summary.';
         });
       }
     }
   }
 
+  Future<void> _pickDate({required bool start}) async {
+    final initial = start ? customStartDate! : customEndDate!;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+    );
+    if (picked == null) return;
+    setState(() {
+      if (start) {
+        customStartDate = picked;
+        if (customEndDate!.isBefore(picked)) customEndDate = picked;
+      } else {
+        customEndDate = picked;
+        if (customStartDate!.isAfter(picked)) customStartDate = picked;
+      }
+      coveragePage = 1;
+    });
+    await _load(page: 1);
+  }
+
+  Future<void> _changeFilter(VoidCallback change) async {
+    setState(() {
+      change();
+      coveragePage = 1;
+    });
+    await _load(page: 1);
+  }
+
+  String _classificationLabel(String value) =>
+      value == 'UNRATED' ? 'Unrated' : value;
+
+  String _filterOptionLabel(String value) {
+    switch (value) {
+      case 'no_recorded_for_days':
+        return 'No report for N days';
+      case 'not_recorded_in_period':
+        return 'No report in selected period';
+      case 'no_recorded_reports':
+        return 'No recorded reports';
+      case 'reported_in_period':
+        return 'Reported in selected period';
+      case 'INACTIVE_TRAVELLED':
+        return 'Inactive - travelled';
+      case 'AWAITING_NEW_LOCATION':
+        return 'Awaiting new location';
+      default:
+        return value == 'All' ? 'All' : _classificationLabel(value);
+    }
+  }
+
+  Widget _filterDropdown({
+    required String label,
+    required String value,
+    required List<String> values,
+    required ValueChanged<String?> onChanged,
+  }) {
+    return DropdownButtonFormField<String>(
+      initialValue: values.contains(value) ? value : values.first,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+      ),
+      items: values
+          .map(
+            (item) => DropdownMenuItem(
+              value: item,
+              child: Text(_filterOptionLabel(item)),
+            ),
+          )
+          .toList(),
+      onChanged: onChanged,
+    );
+  }
+
+  int _metric(String key) => _asInt(metrics[key]) ?? _asInt(coverage[key]) ?? 0;
+
+  Widget _metricCard(String title, int value, IconData icon) =>
+      AdminStatisticCard(title: title, value: '$value', icon: icon);
+
+  Widget _breakdownCard(
+    String title,
+    List<dynamic> rows,
+    String firstKey,
+    String secondKey,
+  ) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            ...rows.map((raw) {
+              final row = raw is Map ? raw : <dynamic, dynamic>{};
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text('${row[firstKey]}: ${row[secondKey]}'),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = displayed;
-    final completed = rows.fold<int>(
-      0,
-      (sum, row) => sum + (row['completed_reports_count'] as int),
-    );
-    final drafts = rows.fold<int>(
-      0,
-      (sum, row) => sum + (row['draft_reports_count'] as int),
-    );
+    final completed = _metric('submitted_report_count');
+    final drafts = _metric('draft_reports');
+    final startDate = metrics['start_date']?.toString() ?? '';
+    final endDate = metrics['end_date']?.toString() ?? '';
+    final referenceDate = coverage['reference_date']?.toString() ?? endDate;
     final selectedName = selectedRepresentativeId == null
         ? 'All Representatives'
         : results
@@ -8731,7 +8965,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
               )['representative_name']
               .toString();
     return Scaffold(
-      appBar: AppBar(title: const Text('Monthly Summary')),
+      appBar: AppBar(title: const Text('Activity & Coverage Summary')),
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
@@ -8739,8 +8973,15 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
           padding: const EdgeInsets.all(16),
           children: [
             const Text(
-              'Period',
+              'Date range and filters',
               style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            _filterDropdown(
+              label: 'Range',
+              value: selectedRange,
+              values: const ['today', 'week', 'month', 'custom'],
+              onChanged: (value) => _changeFilter(() => selectedRange = value!),
             ),
             const SizedBox(height: 12),
             Row(
@@ -8756,13 +8997,10 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                       for (var i = 0; i < months.length; i++)
                         DropdownMenuItem(value: i + 1, child: Text(months[i])),
                     ],
-                    onChanged: loading
+                    onChanged: loading || selectedRange != 'month'
                         ? null
-                        : (value) {
-                            if (value != null) {
-                              setState(() => selectedMonth = value);
-                            }
-                          },
+                        : (value) =>
+                              _changeFilter(() => selectedMonth = value!),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -8781,52 +9019,103 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                           ),
                         )
                         .toList(),
-                    onChanged: loading
+                    onChanged: loading || selectedRange != 'month'
                         ? null
-                        : (value) {
-                            if (value != null) {
-                              setState(() => selectedYear = value);
-                            }
-                          },
+                        : (value) => _changeFilter(() => selectedYear = value!),
                   ),
                 ),
               ],
+            ),
+            if (selectedRange == 'custom') ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: loading ? null : () => _pickDate(start: true),
+                      child: Text('Start: ${_dateValue(customStartDate!)}'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: loading ? null : () => _pickDate(start: false),
+                      child: Text('End: ${_dateValue(customEndDate!)}'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            _filterDropdown(
+              label: 'Representative',
+              value: selectedRepresentativeId?.toString() ?? 'All',
+              values: [
+                'All',
+                ...results.map((row) => row['representative_id'].toString()),
+              ],
+              onChanged: (value) => _changeFilter(
+                () => selectedRepresentativeId = value == 'All'
+                    ? null
+                    : int.tryParse(value!),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _filterDropdown(
+              label: 'Governorate',
+              value: selectedGovernorate,
+              values: ['All', ...governorates.where((item) => item != 'All')],
+              onChanged: (value) =>
+                  _changeFilter(() => selectedGovernorate = value!),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _filterDropdown(
+                    label: 'Customer type',
+                    value: selectedCustomerType,
+                    values: const ['All', 'doctor', 'pharmacy'],
+                    onChanged: (value) =>
+                        _changeFilter(() => selectedCustomerType = value!),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _filterDropdown(
+                    label: 'Current classification',
+                    value: selectedClassification,
+                    values: const ['All', 'A+', 'A', 'B', 'C', 'UNRATED'],
+                    onChanged: (value) =>
+                        _changeFilter(() => selectedClassification = value!),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _filterDropdown(
+              label: 'Included customer status',
+              value: selectedOperationalStatus,
+              values: const [
+                'ACTIVE',
+                'all',
+                'CLOSED',
+                'INACTIVE_TRAVELLED',
+                'AWAITING_NEW_LOCATION',
+                'DECEASED',
+              ],
+              onChanged: (value) =>
+                  _changeFilter(() => selectedOperationalStatus = value!),
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: loading ? null : _load,
               icon: const Icon(Icons.refresh),
-              label: const Text('Load Summary'),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<int?>(
-              key: ValueKey(
-                '$activeYear-$activeMonth-$selectedRepresentativeId',
-              ),
-              initialValue: selectedRepresentativeId,
-              decoration: const InputDecoration(
-                labelText: 'Representative',
-                border: OutlineInputBorder(),
-              ),
-              items: [
-                const DropdownMenuItem<int?>(
-                  value: null,
-                  child: Text('All Representatives'),
-                ),
-                ...results.map(
-                  (row) => DropdownMenuItem<int?>(
-                    value: row['representative_id'] as int,
-                    child: Text(row['representative_name'].toString()),
-                  ),
-                ),
-              ],
-              onChanged: loading
-                  ? null
-                  : (value) => setState(() => selectedRepresentativeId = value),
+              label: const Text('Refresh Summary'),
             ),
             const SizedBox(height: 24),
             Text(
-              '${months[activeMonth - 1]} $activeYear',
+              '$startDate → $endDate',
               style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
@@ -8858,13 +9147,6 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                   ),
                 ),
               )
-            else if (results.isEmpty)
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(child: Text('No representatives available')),
-                ),
-              )
             else ...[
               GridView.count(
                 crossAxisCount: 2,
@@ -8875,12 +9157,17 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                 childAspectRatio: 1.3,
                 children: [
                   AdminStatisticCard(
-                    title: 'Completed Reports',
+                    title: 'Submitted visit reports',
                     value: '$completed',
                     icon: Icons.task_alt_outlined,
                   ),
+                  _metricCard(
+                    'Submitted-report visits',
+                    _metric('submitted_visit_count'),
+                    Icons.directions_walk_outlined,
+                  ),
                   AdminStatisticCard(
-                    title: 'Draft Reports',
+                    title: 'Draft report records',
                     value: '$drafts',
                     icon: Icons.edit_note_outlined,
                   ),
@@ -8890,12 +9177,207 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                     icon: Icons.groups_outlined,
                   ),
                   AdminStatisticCard(
-                    title: 'Total Report Records',
-                    value: '${completed + drafts}',
+                    title: 'Submitted + draft records',
+                    value: '${_metric('submitted_report_count') + drafts}',
                     icon: Icons.description_outlined,
+                  ),
+                  _metricCard(
+                    'Doctor submitted reports',
+                    _metric('doctor_submitted_report_count'),
+                    Icons.medical_services_outlined,
+                  ),
+                  _metricCard(
+                    'Pharmacy submitted reports',
+                    _metric('pharmacy_submitted_report_count'),
+                    Icons.local_pharmacy_outlined,
+                  ),
+                  _metricCard(
+                    'Doctor submitted-report visits',
+                    _metric('doctor_visit_count'),
+                    Icons.medical_services_outlined,
+                  ),
+                  _metricCard(
+                    'Pharmacy submitted-report visits',
+                    _metric('pharmacy_visit_count'),
+                    Icons.local_pharmacy_outlined,
+                  ),
+                  _metricCard(
+                    'Distinct doctors with submitted-report visits',
+                    _metric('distinct_doctors_with_submitted_visits'),
+                    Icons.person_outline,
+                  ),
+                  _metricCard(
+                    'Distinct pharmacies with submitted-report visits',
+                    _metric('distinct_pharmacies_with_submitted_visits'),
+                    Icons.store_outlined,
+                  ),
+                  _metricCard(
+                    'Eligible Customers',
+                    _metric('eligible'),
+                    Icons.groups_outlined,
+                  ),
+                  _metricCard(
+                    'Reported in selected period',
+                    _metric('reported_in_period'),
+                    Icons.check_circle_outline,
+                  ),
+                  _metricCard(
+                    'No report in selected period',
+                    _metric('not_recorded_in_period'),
+                    Icons.warning_amber_outlined,
+                  ),
+                  _metricCard(
+                    'No report for N days',
+                    _metric('no_recorded_for_days'),
+                    Icons.schedule_outlined,
+                  ),
+                  _metricCard(
+                    'No recorded reports',
+                    _metric('no_recorded_reports'),
+                    Icons.help_outline,
                   ),
                 ],
               ),
+              const SizedBox(height: 24),
+              Text(
+                'Reference date for last qualifying report lookup: $referenceDate',
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Submitted reports represent workflow visits. Multiple reports for the same customer by the same representative on the same visit date count as one visit. Gifts and other separate administrative records are excluded; records without exactly one linked customer or a resolvable owner remain in raw in-range report totals but are excluded from visit totals. Missing dates are not fabricated.',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 16),
+              _breakdownCard(
+                'Daily submitted report counts',
+                metrics['daily_report_counts'] is List
+                    ? metrics['daily_report_counts'] as List
+                    : const [],
+                'date',
+                'count',
+              ),
+              _breakdownCard(
+                'Weekly submitted report counts',
+                metrics['weekly_report_counts'] is List
+                    ? metrics['weekly_report_counts'] as List
+                    : const [],
+                'week_start',
+                'count',
+              ),
+              _breakdownCard(
+                'Daily submitted-report visit counts',
+                metrics['daily_visit_counts'] is List
+                    ? metrics['daily_visit_counts'] as List
+                    : const [],
+                'date',
+                'count',
+              ),
+              _breakdownCard(
+                'Weekly submitted-report visit counts',
+                metrics['weekly_visit_counts'] is List
+                    ? metrics['weekly_visit_counts'] as List
+                    : const [],
+                'week_start',
+                'count',
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Customer coverage detail',
+                style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _filterDropdown(
+                      label: 'Coverage view',
+                      value: selectedCoverageView,
+                      values: const [
+                        'no_recorded_for_days',
+                        'not_recorded_in_period',
+                        'no_recorded_reports',
+                        'reported_in_period',
+                        'all',
+                      ],
+                      onChanged: (value) =>
+                          _changeFilter(() => selectedCoverageView = value!),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      initialValue: notVisitedDays,
+                      decoration: const InputDecoration(
+                        labelText: 'No recorded visit report for N days',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [7, 14, 30, 60, 90, 180]
+                          .map(
+                            (days) => DropdownMenuItem(
+                              value: days,
+                              child: Text('$days days'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: loading
+                          ? null
+                          : (value) =>
+                                _changeFilter(() => notVisitedDays = value!),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ...((coverage['results'] is List
+                      ? coverage['results'] as List
+                      : const [])
+                  .map((raw) {
+                    final row = raw is Map ? raw : <dynamic, dynamic>{};
+                    final lastReport =
+                        row['last_qualifying_report_date']?.toString() ??
+                        'No recorded reports';
+                    return Card(
+                      child: ListTile(
+                        title: Text(row['customer_name']?.toString() ?? ''),
+                        subtitle: Text(
+                          '${row['customer_type']} • ${_classificationLabel(row['classification']?.toString() ?? 'UNRATED')} • ${row['representative_name'] ?? 'Unassigned'} • ${row['area'] ?? 'No area'}\nLast qualifying report: $lastReport',
+                        ),
+                        trailing: Text(
+                          row['days_since_last_report']?.toString() ??
+                              'No report',
+                        ),
+                      ),
+                    );
+                  })),
+              if ((_asInt(coverage['page']) ?? 1) > 1 ||
+                  (_asInt(coverage['num_pages']) ?? 1) >
+                      (_asInt(coverage['page']) ?? 1))
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    OutlinedButton(
+                      onPressed: loading || (_asInt(coverage['page']) ?? 1) <= 1
+                          ? null
+                          : () => _load(
+                              page: (_asInt(coverage['page']) ?? 2) - 1,
+                            ),
+                      child: const Text('Previous customers'),
+                    ),
+                    OutlinedButton(
+                      onPressed:
+                          loading ||
+                              (_asInt(coverage['page']) ?? 1) >=
+                                  (_asInt(coverage['num_pages']) ?? 1)
+                          ? null
+                          : () => _load(
+                              page: (_asInt(coverage['page']) ?? 0) + 1,
+                            ),
+                      child: const Text('Next customers'),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 24),
               const Text(
                 'Representative Breakdown',
@@ -8904,6 +9386,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
               const SizedBox(height: 12),
               ...rows.map((row) {
                 final done = row['completed_reports_count'] as int;
+                final visits = row['completed_visits_count'] as int? ?? 0;
                 final draft = row['draft_reports_count'] as int;
                 final manager = row['manager_name']?.toString().trim() ?? '';
                 return Card(
@@ -8920,7 +9403,8 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
                     subtitle: Text(
                       [
                         if (manager.isNotEmpty) manager,
-                        '$done completed',
+                        '$done submitted',
+                        '$visits visits',
                         '$draft draft',
                       ].join(' • '),
                     ),
@@ -10326,6 +10810,7 @@ class _AdminRecentReportDetailsPageState
   bool isLoading = true;
   String? errorMessage;
   int _detailRequestGeneration = 0;
+  bool _sendingCelebration = false;
 
   @override
   void initState() {
@@ -10393,6 +10878,33 @@ class _AdminRecentReportDetailsPageState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not update report state.')),
       );
+    }
+  }
+
+  Future<void> _sendCelebration() async {
+    if (_sendingCelebration || report == null) return;
+    setState(() => _sendingCelebration = true);
+    try {
+      final key =
+          'report-${widget.reportId}-${DateTime.now().microsecondsSinceEpoch}';
+      final response = await apiClient.post(
+        '/reports/${widget.reportId}/celebrate/',
+        body: {'idempotency_key': key},
+      );
+      if (response.statusCode != 200 && response.statusCode != 201) {
+        throw Exception();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Celebration sent.')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not send celebration.')),
+      );
+    } finally {
+      if (mounted) setState(() => _sendingCelebration = false);
     }
   }
 
@@ -10539,6 +11051,14 @@ class _AdminRecentReportDetailsPageState
                   ),
                 ),
                 const SizedBox(height: 12),
+                ReportEvaluationPanel(
+                  reportId: widget.reportId,
+                  report: report!,
+                  apiClient: apiClient,
+                  canEdit:
+                      AppSession.user?['role']?.toString() == 'general_manager',
+                ),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   children: [
@@ -10547,6 +11067,18 @@ class _AdminRecentReportDetailsPageState
                         onPressed: _editReport,
                         icon: const Icon(Icons.edit_outlined),
                         label: const Text('Edit report'),
+                      ),
+                    if (AppSession.user?['role']?.toString() ==
+                        'general_manager')
+                      OutlinedButton.icon(
+                        key: const Key('send-report-celebration'),
+                        onPressed: _sendingCelebration
+                            ? null
+                            : _sendCelebration,
+                        icon: const Icon(Icons.celebration_outlined),
+                        label: Text(
+                          _sendingCelebration ? 'Sending…' : 'Send celebration',
+                        ),
                       ),
                     FilledButton.tonal(
                       onPressed: () => _updateState(

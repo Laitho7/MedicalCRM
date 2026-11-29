@@ -382,6 +382,24 @@ class VisitReport(models.Model):
 
     updated_at = models.DateTimeField(auto_now=True)
 
+    evaluation_rating = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    evaluation_evaluator = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name="evaluated_visit_reports",
+        null=True,
+        blank=True,
+    )
+
+    evaluation_evaluated_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
     class Meta:
         constraints = [
             models.CheckConstraint(
@@ -390,6 +408,13 @@ class VisitReport(models.Model):
                     | models.Q(doctor__isnull=True, pharmacy__isnull=False)
                 ),
                 name="visit_report_exactly_one_customer",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(evaluation_rating__isnull=True)
+                    | models.Q(evaluation_rating__gte=1, evaluation_rating__lte=5)
+                ),
+                name="visit_report_evaluation_rating_range",
             ),
         ]
 
@@ -414,6 +439,33 @@ class VisitReport(models.Model):
         report_type = "Draft" if self.is_draft else "Report"
 
         return f"{report_type}: {customer_name} - {self.visit_date}"
+
+
+class ReportCelebration(models.Model):
+    report = models.OneToOneField(
+        VisitReport,
+        on_delete=models.CASCADE,
+        related_name="celebration",
+    )
+
+    recipient = models.ForeignKey(
+        Representative,
+        on_delete=models.PROTECT,
+        related_name="report_celebrations",
+    )
+
+    idempotency_key = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        unique=True,
+    )
+
+    sent_at = models.DateTimeField(auto_now_add=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["sent_at", "id"]
 
 
 class VisitReportUserState(models.Model):

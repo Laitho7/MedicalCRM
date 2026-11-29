@@ -26,6 +26,10 @@ from .views import (
     RepresentativeDetailView,
     RepresentativeListCreateView,
     VisitReportDetailView,
+    VisitReportEvaluationView,
+    VisitReportCelebrationSendView,
+    PendingReportCelebrationsView,
+    ReportCelebrationAcknowledgeView,
     VisitReportListCreateView,
     VisitReportMetadataView,
     VisitReportStateView,
@@ -167,6 +171,26 @@ path(
     "reports/<int:pk>/",
     VisitReportDetailView.as_view(),
     name="report-detail",
+),
+path(
+    "reports/<int:pk>/evaluation/",
+    VisitReportEvaluationView.as_view(),
+    name="report-evaluation",
+),
+path(
+    "reports/<int:pk>/celebrate/",
+    VisitReportCelebrationSendView.as_view(),
+    name="report-celebrate",
+),
+path(
+    "celebrations/pending/",
+    PendingReportCelebrationsView.as_view(),
+    name="pending-report-celebrations",
+),
+path(
+    "celebrations/<int:pk>/acknowledge/",
+    ReportCelebrationAcknowledgeView.as_view(),
+    name="report-celebration-acknowledge",
 ),
     path(
         "reports/<int:pk>/state/",
