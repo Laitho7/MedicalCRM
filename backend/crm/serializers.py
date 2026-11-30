@@ -1074,6 +1074,10 @@ class VisitReportSerializer(serializers.ModelSerializer):
                 "assigned_product_manager": question.assigned_product_manager_id,
                 "created_at": question.created_at,
                 "answered_at": question.answered_at,
+                "answer_edited_at": question.answer_edited_at,
+                "answer_editor": question.answer_editor_id,
+                "answer_version": question.answer_version,
+                "asking_representative_name": question.sender_display_name,
             }
             for question in obj.product_questions.all()
         ]
@@ -1153,11 +1157,16 @@ class VisitReportSerializer(serializers.ModelSerializer):
 
 class ProductQuestionSerializer(serializers.ModelSerializer):
     report_details = VisitReportSerializer(source="report", read_only=True)
-    asking_representative_name = serializers.CharField(source="asking_representative.user.username", read_only=True)
+    asking_representative_name = serializers.CharField(source="sender_display_name", read_only=True)
     class Meta:
         model = ProductQuestion
-        fields = ["id", "report", "report_details", "asking_representative", "asking_representative_name", "assigned_product_manager", "question_text", "answer_text", "status", "created_at", "answered_at"]
-        read_only_fields = ["asking_representative", "status", "created_at", "answered_at", "report_details"]
+        fields = ["id", "report", "report_details", "asking_representative", "asking_representative_name", "assigned_product_manager", "question_text", "answer_text", "status", "created_at", "answered_at", "answer_version", "answer_editor", "answer_edited_at"]
+        read_only_fields = ["asking_representative", "status", "created_at", "answered_at", "report_details", "answer_version", "answer_editor", "answer_edited_at"]
+
+    def validate(self, attrs):
+        if self.instance is None and attrs.get("answer_text"):
+            raise serializers.ValidationError({"answer_text": "Only the assigned Product Manager can answer."})
+        return attrs
 
     def validate_report(self, report):
         if report.is_draft:

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'core/api_client.dart';
+import 'features/product_questions/answer_dialog.dart';
 import 'core/api_response_parser.dart';
 import 'core/auth_storage.dart';
 import 'core/reference_data_cache.dart';
@@ -89,6 +90,7 @@ class AppSession {
   static Map<String, dynamic>? user;
 
   static void clear() {
+    areaReferenceDataCache.invalidate();
     reportCelebrationService.endSession();
     notificationTapNavigation.clearSession();
     token = null;
@@ -439,8 +441,27 @@ class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
     _questions = _load();
   }
 
+  bool _loggingOut = false;
+
+  Future<void> _logout() async {
+    if (_loggingOut) return;
+    setState(() => _loggingOut = true);
+    try {
+      await confirmLogout(context);
+    } finally {
+      if (mounted) setState(() => _loggingOut = false);
+    }
+  }
+
   Future<List<Map<String, dynamic>>> _load() async {
+    final sessionRevision = appSessionController.revision.value;
+    final sessionToken = apiClient.token;
     final response = await apiClient.get('/product-questions/');
+    if (!mounted ||
+        sessionRevision != appSessionController.revision.value ||
+        sessionToken != apiClient.token) {
+      return const [];
+    }
     if (response.statusCode != 200) throw Exception('Unable to load questions');
     return _decodeApiList(
       _decodeApiJson(response.body),
@@ -449,40 +470,22 @@ class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
   }
 
   Future<void> _answer(Map<String, dynamic> question) async {
-    final answer = TextEditingController(
-      text: question['answer_text']?.toString() ?? '',
-    );
-    await showDialog<void>(
+    final sessionRevision = appSessionController.revision.value;
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-      title: const Text('Answer Product Manager question'),
-        content: TextField(
-          controller: answer,
-          minLines: 4,
-          maxLines: 8,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
-        ),
-      actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final response = await apiClient.patch(
-                '/product-questions/${question['id']}/',
-                body: {'answer_text': answer.text.trim()},
-              );
-          if (dialogContext.mounted) Navigator.pop(dialogContext);
-              if (response.statusCode == 200 && mounted)
-                setState(() => _questions = _load());
-            },
-            child: const Text('Save answer'),
-          ),
-      ],
+      barrierDismissible: false,
+      builder: (_) => AnswerDialog(
+        question: question,
+        save: (answer, version) async => (await apiClient.patch(
+          '/product-questions/${question['id']}/',
+          body: {'answer_text': answer, 'answer_version': version},
+        )).statusCode,
       ),
     );
-    answer.dispose();
+    if (saved == true && mounted &&
+        sessionRevision == appSessionController.revision.value) {
+      setState(() { _questions = _load(); });
+    }
   }
 
   @override
@@ -490,20 +493,34 @@ class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
     appBar: AppBar(
       title: Text('Product Questions - ${widget.signedInName}'),
       actions: [
+        IconButton(tooltip: 'Refresh questions', onPressed: () => setState(() { _questions = _load(); }), icon: const Icon(Icons.refresh)),
         NotificationButton(
           role: 'product_manager',
           signedInName: widget.signedInName,
         ),
       ],
     ),
+    bottomNavigationBar: SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: OutlinedButton.icon(
+          onPressed: _loggingOut ? null : _logout,
+          icon: const Icon(Icons.logout),
+          label: Text(_loggingOut ? 'Signing out…' : 'Logout'),
+        ),
+      ),
+    ),
     body: FutureBuilder<List<Map<String, dynamic>>>(
       future: _questions,
       builder: (context, snapshot) {
-        if (!snapshot.hasData)
+        if (snapshot.hasError) return const Center(child: Text('Unable to load questions. Use Refresh to retry.'));
+        if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
+        }
         final questions = snapshot.data!;
-        if (questions.isEmpty)
+        if (questions.isEmpty) {
           return const Center(child: Text('No assigned questions.'));
+        }
         return ListView.builder(
           padding: const EdgeInsets.all(16),
           itemCount: questions.length,
@@ -513,20 +530,22 @@ class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
             final status = q['status']?.toString() ?? 'open';
             return Card(
               child: ListTile(
-              title: Text(q['question_text']?.toString() ?? '-'),
+                title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(q['asking_representative_name']?.toString() ?? 'Unknown representative', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+                  Text(q['question_text']?.toString() ?? '-'),
+                ]),
                 subtitle: Text(
-                  '$status - Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}',
+                  '$status - Report #${q['report'] ?? '-'}\nCustomer: ${report['customer_name'] ?? '-'}\n${q['answer_text'] ?? ''}${q['answer_edited_at'] != null ? '\nEdited' : ''}',
                 ),
                 onTap: () => Navigator.push<void>(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => ProductQuestionReportPage(report: report),
+                    builder: (_) => ProductQuestionReportPage(report: report, question: q),
                   ),
                 ),
-                trailing: status == 'answered'
-                    ? const Icon(Icons.check_circle_outline)
-                    : IconButton(
-                        icon: const Icon(Icons.reply_outlined),
+                trailing: IconButton(
+                        tooltip: status == 'answered' ? 'Edit answer' : 'Answer question',
+                        icon: Icon(status == 'answered' ? Icons.edit_outlined : Icons.reply_outlined),
                         onPressed: () => _answer(q),
                       ),
               ),
@@ -540,7 +559,8 @@ class _ProductManagerHomePageState extends State<ProductManagerHomePage> {
 
 class ProductQuestionReportPage extends StatelessWidget {
   final Map<String, dynamic> report;
-  const ProductQuestionReportPage({super.key, required this.report});
+  final Map<String, dynamic>? question;
+  const ProductQuestionReportPage({super.key, required this.report, this.question});
 
   @override
   Widget build(BuildContext context) {
@@ -549,6 +569,11 @@ class ProductQuestionReportPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (question != null) _InfoCard(title: question!['asking_representative_name']?.toString() ?? 'Unknown representative', children: [
+            Text(question!['question_text']?.toString() ?? ''),
+            Text(question!['answer_text']?.toString() ?? 'Awaiting answer'),
+            if (question!['answer_edited_at'] != null) const Text('Edited'),
+          ]),
           _InfoCard(
             title: 'Customer context',
             children: [
@@ -11037,7 +11062,9 @@ class _AdminRecentReportDetailsPageState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Report Details')),
+      appBar: AppBar(title: const Text('Report Details'), actions: [
+        IconButton(tooltip: 'Refresh report', onPressed: isLoading ? null : _loadReport, icon: const Icon(Icons.refresh)),
+      ]),
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : errorMessage != null
@@ -11214,7 +11241,7 @@ class _AdminRecentReportDetailsPageState
                           question['question_text']?.toString() ?? '-',
                         ),
                         subtitle: Text(
-                          '${question['status'] ?? 'open'}\n${question['answer_text'] ?? 'Awaiting answer'}',
+                          '${question['status'] ?? 'open'}\n${question['answer_text'] ?? 'Awaiting answer'}${question['answer_edited_at'] != null ? '\nEdited' : ''}',
                         ),
                       ),
                     );

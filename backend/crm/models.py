@@ -876,6 +876,14 @@ class ProductQuestion(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OPEN)
     created_at = models.DateTimeField(auto_now_add=True)
     answered_at = models.DateTimeField(null=True, blank=True)
+    answer_version = models.PositiveIntegerField(default=0, db_default=0)
+    answer_edited_at = models.DateTimeField(null=True, blank=True)
+    answer_editor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="edited_product_answers")
+
+    @property
+    def sender_display_name(self):
+        user = self.asking_representative.user
+        return user.get_full_name().strip() or user.username or "Unknown representative"
 
     class Meta:
         ordering = ["-created_at"]

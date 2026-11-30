@@ -267,7 +267,7 @@ class ProductQuestionListCreateView(generics.ListCreateAPIView):
             notification_type=Notification.TYPE_OTHER,
             source_key=f"product-question:{question.pk}",
             title="New product question",
-            message=f"{user.get_username()} asked a question about report #{question.report_id}.",
+            message=f"{question.sender_display_name} asked a question about report #{question.report_id}.",
         )
 
 
@@ -298,17 +298,53 @@ class ProductQuestionDetailView(generics.RetrieveUpdateAPIView):
         if get_user_role(self.request.user) != "product_manager":
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied("Only the assigned Product Manager can answer this question.")
-        if set(self.request.data.keys()) - {"answer_text"}:
+        if set(self.request.data.keys()) - {"answer_text", "answer_version"}:
             from rest_framework.exceptions import ValidationError
             raise ValidationError({"detail": "Only answer_text can be changed by a Product Manager."})
-        question = serializer.save(status=ProductQuestion.STATUS_ANSWERED, answered_at=timezone.now())
-        create_notification_if_missing(
-            representative=question.asking_representative,
-            notification_type=Notification.TYPE_OTHER,
-            source_key=f"product-question-answered:{question.pk}",
-            title="Product question answered",
-            message=f"Your product question for report #{question.report_id} has been answered.",
-        )
+        from django.db import transaction
+        from rest_framework.exceptions import APIException, ValidationError
+
+        class AnswerConflict(APIException):
+            status_code = 409
+            default_detail = "This answer has changed. Reload the question before editing again."
+
+        question = serializer.instance
+        answer = serializer.validated_data.get("answer_text")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValidationError({"answer_text": "Enter a non-empty answer."})
+        editing = question.status == ProductQuestion.STATUS_ANSWERED
+        version = self.request.data.get("answer_version")
+        # Older clients may submit the first answer, but must never overwrite one.
+        if version is None and not editing:
+            version = 0
+        if type(version) is not int or version < 0:
+            raise ValidationError({"answer_version": "Reload the question and supply its integer answer_version."})
+        now = timezone.now()
+        changes = dict(answer_text=answer.strip(), status=ProductQuestion.STATUS_ANSWERED, answer_version=version + 1)
+        if editing:
+            changes.update(answer_edited_at=now, answer_editor_id=self.request.user.pk)
+        else:
+            changes["answered_at"] = now
+        with transaction.atomic():
+            # Keep the version predicate on the UPDATE itself. A joined scope
+            # queryset can turn it into a snapshot-based PK subquery on PostgreSQL.
+            updated = ProductQuestion.objects.filter(
+                pk=question.pk,
+                assigned_product_manager_id=self.request.user.product_manager_profile.pk,
+                answer_version=version,
+                status=question.status,
+            ).update(**changes)
+            if not updated:
+                raise AnswerConflict()
+            question.refresh_from_db()
+            if not editing:
+                create_notification_if_missing(
+                    representative=question.asking_representative,
+                    notification_type=Notification.TYPE_OTHER,
+                    source_key=f"product-question-answered:{question.pk}",
+                    title="Product question answered",
+                    message=f"Your product question for report #{question.report_id} has been answered.",
+                )
     default_code = "staff_deletion_conflict"
 
 
