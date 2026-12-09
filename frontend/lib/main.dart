@@ -757,8 +757,12 @@ String operationalStatusLabel(dynamic value) {
       return 'Awaiting new location';
     case 'DECEASED':
       return 'Deceased';
-    default:
+    case 'ACTIVE':
       return 'Active';
+    default:
+      return value == null || value.toString().trim().isEmpty
+          ? 'Not provided'
+          : 'Unknown status (${value.toString()})';
   }
 }
 
@@ -4021,7 +4025,9 @@ Future<void> openCompletedReport(
   CompletedVisitReport report,
 ) {
   final role = AppSession.user?['role']?.toString();
-  if ((role == 'representative' || role == 'general_manager') &&
+  if ((role == 'representative' ||
+          role == 'general_manager' ||
+          role == 'manager') &&
       report.id != null) {
     return Navigator.push<void>(
       context,
@@ -8668,16 +8674,20 @@ class _AdminInfoRow extends StatelessWidget {
       child: Row(
         children: [
           Expanded(child: Text(label)),
-          InkWell(
-            onTap: onTap,
-            child: Text(
-              value,
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: onTap == null
-                    ? null
-                    : Theme.of(context).colorScheme.primary,
-                decoration: onTap == null ? null : TextDecoration.underline,
+          const SizedBox(width: 12),
+          Expanded(
+            child: InkWell(
+              onTap: onTap,
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: onTap == null
+                      ? null
+                      : Theme.of(context).colorScheme.primary,
+                  decoration: onTap == null ? null : TextDecoration.underline,
+                ),
               ),
             ),
           ),
@@ -9483,6 +9493,8 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage> {
   }
 }
 
+final _managementReportRevision = ValueNotifier<int>(0);
+
 class AdminRecentReportsPage extends StatefulWidget {
   const AdminRecentReportsPage({super.key, this.role = 'manager'});
 
@@ -9507,6 +9519,8 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   int? bookmarkedCount;
   int? selectedRepresentativeId;
   String searchText = '';
+  final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
   bool selectionMode = false;
   final Set<int> selectedReportIds = <int>{};
   bool isBulkStateInFlight = false;
@@ -9528,12 +9542,24 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   @override
   void initState() {
     super.initState();
+    _managementReportRevision.addListener(_managementReportsChanged);
     _loadReports();
     _reportRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight)
+      if (!mounted ||
+          isLoading ||
+          loadingMoreReports ||
+          isBulkStateInFlight ||
+          (_searchDebounce?.isActive ?? false)) {
         return;
-        _loadReports(background: true);
+      }
+      _loadReports(background: true);
     });
+  }
+
+  void _managementReportsChanged() {
+    // Invalidate in-flight snapshots before fetching this viewer's new counters.
+    _reportsRequestGate.begin();
+    unawaited(_loadReports());
   }
 
   Future<void> _loadReports({
@@ -9545,7 +9571,13 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
       await _refreshReportsInBackground();
       return;
     }
-    if (!reset && (loadingMoreReports || !hasMoreReports)) return;
+    if (!reset &&
+        (isLoading ||
+            loadingMoreReports ||
+            !hasMoreReports ||
+            (_searchDebounce?.isActive ?? false))) {
+      return;
+    }
     final requestStateVersion = _reportStateStore.captureVersion();
     final querySignature = _reportQuery(includePaging: false);
     final sameSignature = _lastReportQuerySignature == querySignature;
@@ -9683,7 +9715,11 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   }
 
   Future<void> _refreshReportsInBackground() async {
-    if (!mounted || isLoading || loadingMoreReports || isBulkStateInFlight) {
+    if (!mounted ||
+        isLoading ||
+        loadingMoreReports ||
+        isBulkStateInFlight ||
+        (_searchDebounce?.isActive ?? false)) {
       return;
     }
     final requestStateVersion = _reportStateStore.captureVersion();
@@ -9835,7 +9871,6 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
   Future<void> _loadMoreReports() => _loadReports(reset: false);
 
   List<Map<String, dynamic>> get filteredReports {
-    final query = searchText.trim().toLowerCase();
     return reports.where((report) {
       final matchesType =
           selectedType == 'All' ||
@@ -9852,23 +9887,17 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                     report['representative'],
               ) ==
               selectedRepresentativeId;
-      final searchable = [
-        report['customer_name'],
-        report['representative_name'],
-        report['report'],
-        report['visit_date'],
-      ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
-      return matchesType &&
-          matchesClassification &&
-          matchesRepresentative &&
-          searchable.contains(query);
+      return matchesType && matchesClassification && matchesRepresentative;
     }).toList();
   }
 
   @override
   void dispose() {
+    _managementReportRevision.removeListener(_managementReportsChanged);
     _searchDebounce?.cancel();
     _reportRefreshTimer?.cancel();
+    _searchController.dispose();
+    _searchFocusNode.dispose();
     _reportsScrollController.dispose();
     super.dispose();
   }
@@ -10322,79 +10351,64 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
     final countersReady = _counterQuerySignature == activeQuerySignature;
     return Scaffold(
       appBar: AppBar(title: const Text('Reports')),
-      body: isLoading && reports.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : errorMessage != null && reports.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+      body: Stack(
+        children: [
+          NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.extentAfter < 500) {
+                _loadMoreReports();
+              }
+              return false;
+            },
+            child: RefreshIndicator(
+              onRefresh: _loadReports,
+              child: ListView(
+                key: _reportsListKey,
+                controller: _reportsScrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
                 children: [
-                  Text(errorMessage!),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: _loadReports,
-                    child: const Text('Retry'),
-                  ),
-                ],
-              ),
-            )
-          : Stack(
-              children: [
-                NotificationListener<ScrollNotification>(
-                  onNotification: (notification) {
-                    if (notification.metrics.extentAfter < 500) {
-                      _loadMoreReports();
-                    }
-                    return false;
-                  },
-                  child: RefreshIndicator(
-                    onRefresh: _loadReports,
-                    child: ListView(
-                      key: _reportsListKey,
-                      controller: _reportsScrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                    TextField(
-                      decoration: const InputDecoration(
-                        labelText: 'Search',
-                            hintText:
-                                'Customer, representative, report or date',
-                        prefixIcon: Icon(Icons.search),
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (value) {
-                        _searchDebounce?.cancel();
-                        _searchDebounce = Timer(
-                          const Duration(milliseconds: 180),
-                          () {
-                            if (!mounted) return;
-                            _resetReportsViewport();
-                            setState(() {
-                              searchText = value;
-                              _resetReportSelection();
-                            });
-                            _loadReports();
-                          },
-                        );
-                      },
+                  TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    decoration: const InputDecoration(
+                      labelText: 'Search',
+                      hintText: 'Customer, representative, report or date',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
                     ),
-                    const SizedBox(height: 12),
-                    SegmentedButton<String>(
+                    onChanged: (value) {
+                      searchText = value;
+                      _reportsRequestGate.begin();
+                      _searchDebounce?.cancel();
+                      _searchDebounce = Timer(
+                        const Duration(milliseconds: 180),
+                        () {
+                          if (!mounted) return;
+                          _resetReportsViewport();
+                          setState(() {
+                            searchText = value;
+                            _resetReportSelection();
+                          });
+                          _loadReports();
+                        },
+                      );
+                    },
+                  ),
+                  if (isLoading) const LinearProgressIndicator(),
+                  const SizedBox(height: 12),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SegmentedButton<String>(
                       segments: [
                         ButtonSegment(
                           value: 'recent',
                           label: Text('Recent Reports'),
                         ),
-                            ButtonSegment(
-                              value: 'all',
-                              label: Text('All Reports'),
-                            ),
+                        ButtonSegment(value: 'all', label: Text('All Reports')),
                         ButtonSegment(
                           value: 'bookmarked',
-                              label: Text(
-                                'Bookmarked (${bookmarkedCount ?? '—'})',
-                              ),
+                          label: Text('Bookmarked (${bookmarkedCount ?? '—'})'),
                         ),
                       ],
                       selected: {selectedView},
@@ -10407,321 +10421,310 @@ class _AdminRecentReportsPageState extends State<AdminRecentReportsPage> {
                         _loadReports();
                       },
                     ),
-                    const SizedBox(height: 12),
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            final narrow = constraints.maxWidth < 600;
-                            if (narrow) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                  ),
+                  const SizedBox(height: 12),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final narrow = constraints.maxWidth < 600;
+                      if (narrow) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                                  _buildReportTypeFilter(compact: true),
-                                  const SizedBox(height: 12),
-                                  _buildReportClassificationFilter(),
-                      ],
-                              );
-                            }
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(child: _buildReportTypeFilter()),
-                            const SizedBox(width: 12),
-                            Expanded(
-                                  child: _buildReportClassificationFilter(),
-                                    ),
-                                  ],
-                            );
-                                  },
-                                ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int?>(
-                      initialValue: selectedRepresentativeId,
-                          isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Representative',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('All Representatives'),
-                        ),
-                        ...visibleRepresentatives.map(
-                          (representative) => DropdownMenuItem<int?>(
-                            value: _asInt(representative['id']),
-                            child: Text(
-                              representativeSelectionLabel(representative),
-                            ),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        _resetReportsViewport();
-                        setState(() {
-                          selectedRepresentativeId = value;
-                          _resetReportSelection();
-                        });
-                        _loadReports();
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String?>(
-                      initialValue: selectedGovernorate,
-                          isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Governorate',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        const DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text('All Governorates'),
-                        ),
-                        ...governorates.map(
-                          (row) => DropdownMenuItem<String?>(
-                            value: row['name']?.toString(),
-                            child: Text(
-                              '${row['name']} · unread ${row['unread_count'] ?? 0}',
-                            ),
-                          ),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        _resetReportsViewport();
-                        setState(() {
-                          selectedGovernorate = value;
-                          _resetReportSelection();
-                        });
-                        _loadReports();
-                      },
-                    ),
-                    const SizedBox(height: 20),
-                    if (countersReady)
-                      Text(
-                        'Filtered total: ${totalCount ?? '—'}  ·  '
-                        'Viewer unread: ${unreadCount ?? '—'}  ·  '
-                        'Loaded/displayed: ${filtered.length}',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      )
-                    else
-                      const Row(
+                            _buildReportTypeFilter(compact: true),
+                            const SizedBox(height: 12),
+                            _buildReportClassificationFilter(),
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SizedBox(
-                            width: 18,
-                            height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                          ),
-                          SizedBox(width: 10),
-                          Text('Loading matching report counters…'),
+                          Expanded(child: _buildReportTypeFilter()),
+                          const SizedBox(width: 12),
+                          Expanded(child: _buildReportClassificationFilter()),
                         ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: selectedRepresentativeId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Representative',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text('All Representatives'),
                       ),
-                    if (errorMessage != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          errorMessage!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
+                      ...visibleRepresentatives.map(
+                        (representative) => DropdownMenuItem<int?>(
+                          value: _asInt(representative['id']),
+                          child: Text(
+                            representativeSelectionLabel(representative),
                           ),
                         ),
                       ),
-                    const SizedBox(height: 12),
-                    if (_canManageReportReads) ...[
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: isBulkStateInFlight
-                                ? null
-                                : _confirmMarkAllMatchingAsRead,
-                            icon: const Icon(Icons.done_all),
-                            label: const Text('Mark all matching as read'),
+                    ],
+                    onChanged: (value) {
+                      _resetReportsViewport();
+                      setState(() {
+                        selectedRepresentativeId = value;
+                        _resetReportSelection();
+                      });
+                      _loadReports();
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedGovernorate,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Governorate',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('All Governorates'),
+                      ),
+                      ...governorates.map(
+                        (row) => DropdownMenuItem<String?>(
+                          value: row['name']?.toString(),
+                          child: Text(
+                            '${row['name']} · unread ${row['unread_count'] ?? 0}',
                           ),
-                          OutlinedButton.icon(
-                            onPressed: isBulkStateInFlight
+                        ),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      _resetReportsViewport();
+                      setState(() {
+                        selectedGovernorate = value;
+                        _resetReportSelection();
+                      });
+                      _loadReports();
+                    },
+                  ),
+                  const SizedBox(height: 20),
+                  if (countersReady)
+                    Text(
+                      'Filtered total: ${totalCount ?? '—'}  ·  '
+                      'Viewer unread: ${unreadCount ?? '—'}  ·  '
+                      'Loaded/displayed: ${filtered.length}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    )
+                  else if (errorMessage == null)
+                    const Row(
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 10),
+                        Flexible(
+                          child: Text('Loading matching report counters…'),
+                        ),
+                      ],
+                    ),
+                  if (errorMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        errorMessage!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  if (_canManageReportReads) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: isBulkStateInFlight
+                              ? null
+                              : _confirmMarkAllMatchingAsRead,
+                          icon: const Icon(Icons.done_all),
+                          label: const Text('Mark all matching as read'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: isBulkStateInFlight
+                              ? null
+                              : () => setState(() {
+                                  selectionMode = !selectionMode;
+                                  selectedReportIds.clear();
+                                }),
+                          icon: Icon(
+                            selectionMode ? Icons.close : Icons.checklist,
+                          ),
+                          label: Text(
+                            selectionMode
+                                ? 'Cancel selection'
+                                : 'Select reports',
+                          ),
+                        ),
+                        if (selectionMode) ...[
+                          Text(
+                            '${selectedReportIds.length} loaded report${selectedReportIds.length == 1 ? '' : 's'} selected',
+                          ),
+                          OutlinedButton(
+                            onPressed: isBulkStateInFlight || reports.isEmpty
                                 ? null
                                 : () => setState(() {
-                                    selectionMode = !selectionMode;
-                                    selectedReportIds.clear();
+                                    if (selectedReportIds.length ==
+                                        reports.length) {
+                                      selectedReportIds.clear();
+                                    } else {
+                                      selectedReportIds
+                                        ..clear()
+                                        ..addAll(
+                                          reports
+                                              .map(
+                                                (report) =>
+                                                    _asInt(report['id']),
+                                              )
+                                              .whereType<int>(),
+                                        );
+                                    }
                                   }),
-                            icon: Icon(
-                              selectionMode ? Icons.close : Icons.checklist,
-                            ),
-                            label: Text(
-                              selectionMode
-                                  ? 'Cancel selection'
-                                  : 'Select reports',
+                            child: Text(
+                              selectedReportIds.length == reports.length
+                                  ? 'Clear loaded selection'
+                                  : 'Select all loaded reports',
                             ),
                           ),
-                              if (selectionMode) ...[
-                              Text(
-                                '${selectedReportIds.length} loaded report${selectedReportIds.length == 1 ? '' : 's'} selected',
-                              ),
-                              OutlinedButton(
-                                  onPressed:
-                                      isBulkStateInFlight || reports.isEmpty
-                                    ? null
-                                    : () => setState(() {
-                                          if (selectedReportIds.length ==
-                                              reports.length) {
-                                          selectedReportIds.clear();
-                                        } else {
-                                          selectedReportIds
-                                            ..clear()
-                                            ..addAll(
-                                              reports
-                                                    .map(
-                                                      (report) =>
-                                                          _asInt(report['id']),
-                                                    )
-                                                  .whereType<int>(),
-                                            );
-                                        }
-                                      }),
-                                child: Text(
-                                  selectedReportIds.length == reports.length
-                                      ? 'Clear loaded selection'
-                                      : 'Select all loaded reports',
-                                ),
-                              ),
-                              FilledButton.icon(
-                                  onPressed:
-                                      selectedReportIds.isEmpty ||
-                                          isBulkStateInFlight
-                                    ? null
-                                    : () => _markSelectedAs(isRead: true),
-                                icon: const Icon(Icons.done),
-                                label: const Text('Mark selected as read'),
-                              ),
-                              OutlinedButton.icon(
-                                  onPressed:
-                                      selectedReportIds.isEmpty ||
-                                          isBulkStateInFlight
-                                    ? null
-                                    : () => _markSelectedAs(isRead: false),
-                                  icon: const Icon(
-                                    Icons.mark_email_unread_outlined,
-                                  ),
-                                label: const Text('Mark selected as unread'),
-                              ),
-                            ],
+                          FilledButton.icon(
+                            onPressed:
+                                selectedReportIds.isEmpty || isBulkStateInFlight
+                                ? null
+                                : () => _markSelectedAs(isRead: true),
+                            icon: const Icon(Icons.done),
+                            label: const Text('Mark selected as read'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed:
+                                selectedReportIds.isEmpty || isBulkStateInFlight
+                                ? null
+                                : () => _markSelectedAs(isRead: false),
+                            icon: const Icon(Icons.mark_email_unread_outlined),
+                            label: const Text('Mark selected as unread'),
+                          ),
                         ],
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (filtered.isEmpty)
-                      const Card(
-                        child: Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Center(
-                            child: Text('No submitted reports found'),
-                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (filtered.isEmpty)
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(
+                          child: Text('No submitted reports found'),
                         ),
-                      )
-                    else
-                      ...filtered.map(
-                        (report) => _AdminRecentReportCard(
-                              key: ValueKey(
-                                'report-widget-${_asInt(report['id'])}',
-                              ),
-                          cardKey: _reportKeyFor(_asInt(report['id'])!),
-                          report: report,
-                          selectionMode: selectionMode,
-                          isSelected: selectedReportIds.contains(
-                            _asInt(report['id']),
-                          ),
-                          onSelectionChanged: selectionMode
-                              ? (selected) => setState(() {
-                                  final id = _asInt(report['id']);
-                                  if (id == null) return;
-                                  if (selected) {
-                                    selectedReportIds.add(id);
-                                  } else {
-                                    selectedReportIds.remove(id);
-                                  }
-                                })
-                              : null,
-                          onDelete: widget.role == 'representative'
-                              ? null
-                              : () => _deleteReport(report),
-                          onStateChanged:
-                              ({bool? isRead, bool? isBookmarked}) =>
-                                  _updateState(
-                                    report,
-                                    isRead: isRead,
-                                    isBookmarked: isBookmarked,
-                                  ),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => AdminRecentReportDetailsPage(
-                                reportId: _asInt(report['id'])!,
-                                onStateChanged:
-                                    ({bool? isRead, bool? isBookmarked}) =>
-                                        _updateState(
-                                          report,
-                                          isRead: isRead,
-                                          isBookmarked: isBookmarked,
-                                        ),
-                                onReportReadStateChanged:
-                                    _applyExternalReportReadState,
-                                    onDelete:
-                                        widget.role == 'representative' ||
-                                        widget.role == 'report_monitor'
-                                    ? null
-                                    : () => _deleteReport(report),
-                                allowEdit: widget.role == 'representative',
-                                onCustomerProfileChanged: () =>
-                                    _loadReports(background: true),
-                              ),
+                      ),
+                    )
+                  else
+                    ...filtered.map(
+                      (report) => _AdminRecentReportCard(
+                        key: ValueKey('report-widget-${_asInt(report['id'])}'),
+                        cardKey: _reportKeyFor(_asInt(report['id'])!),
+                        report: report,
+                        selectionMode: selectionMode,
+                        isSelected: selectedReportIds.contains(
+                          _asInt(report['id']),
+                        ),
+                        onSelectionChanged: selectionMode
+                            ? (selected) => setState(() {
+                                final id = _asInt(report['id']);
+                                if (id == null) return;
+                                if (selected) {
+                                  selectedReportIds.add(id);
+                                } else {
+                                  selectedReportIds.remove(id);
+                                }
+                              })
+                            : null,
+                        onDelete: widget.role == 'representative'
+                            ? null
+                            : () => _deleteReport(report),
+                        onStateChanged: ({bool? isRead, bool? isBookmarked}) =>
+                            _updateState(
+                              report,
+                              isRead: isRead,
+                              isBookmarked: isBookmarked,
+                            ),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => AdminRecentReportDetailsPage(
+                              reportId: _asInt(report['id'])!,
+                              onStateChanged:
+                                  ({bool? isRead, bool? isBookmarked}) =>
+                                      _updateState(
+                                        report,
+                                        isRead: isRead,
+                                        isBookmarked: isBookmarked,
+                                      ),
+                              onReportReadStateChanged:
+                                  _applyExternalReportReadState,
+                              onDelete:
+                                  widget.role == 'representative' ||
+                                      widget.role == 'report_monitor'
+                                  ? null
+                                  : () => _deleteReport(report),
+                              allowEdit: widget.role == 'representative',
+                              onCustomerProfileChanged: () =>
+                                  _loadReports(background: true),
                             ),
                           ),
-                        ),
-                      ),
-                    if (hasMoreReports)
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Center(
-                          child: loadingMoreReports
-                                  ? const CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    )
-                              : TextButton(
-                                  onPressed: _loadMoreReports,
-                                  child: const Text('Load more'),
-                                ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-                ),
-                if (_pendingNewReportIds.isNotEmpty)
-                  Positioned(
-                    top: 8,
-                    left: 16,
-                    right: 16,
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      child: Card(
-                        margin: EdgeInsets.zero,
-                        child: TextButton.icon(
-                          key: const Key('new-reports-button'),
-                          onPressed: _loadLatestReports,
-                          icon: const Icon(Icons.fiber_new_outlined),
-                          label: const Text('New reports available'),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                  if (hasMoreReports)
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Center(
+                        child: loadingMoreReports
+                            ? const CircularProgressIndicator(strokeWidth: 2)
+                            : TextButton(
+                                onPressed: _loadMoreReports,
+                                child: const Text('Load more'),
+                              ),
+                      ),
+                    ),
+                ],
+              ),
             ),
+          ),
+          if (_pendingNewReportIds.isNotEmpty)
+            Positioned(
+              top: 8,
+              left: 16,
+              right: 16,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: TextButton.icon(
+                    key: const Key('new-reports-button'),
+                    onPressed: _loadLatestReports,
+                    icon: const Icon(Icons.fiber_new_outlined),
+                    label: const Text('New reports available'),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -13685,6 +13688,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     initialValue: operationalStatus,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Operational status',
                       border: OutlineInputBorder(),
@@ -13790,6 +13794,52 @@ class AdminEntityDetailsPage extends StatefulWidget {
 
 class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
   Map<String, dynamic>? entity;
+  Future<List<CompletedVisitReport>>? _reports;
+
+  ReportHistoryTarget get _reportTarget => doctor
+      ? ReportHistoryTarget.doctor(
+          id: widget.entityId,
+          customerName: entity!['name'].toString(),
+        )
+      : ReportHistoryTarget.pharmacy(
+          id: widget.entityId,
+          customerName: entity!['name'].toString(),
+        );
+
+  void _refreshHistory() {
+    if (!mounted) return;
+    setState(() {
+      _reports = _loadReports(
+        doctorId: doctor ? widget.entityId : null,
+        pharmacyId: doctor ? null : widget.entityId,
+      );
+      _reports!.ignore();
+    });
+    _managementReportRevision.value++;
+  }
+
+  Future<void> _openReport(CompletedVisitReport report) async {
+    if (report.id == null) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AdminRecentReportDetailsPage(
+          reportId: report.id!,
+          onStateChanged: ({bool? isRead, bool? isBookmarked}) async {
+            final response = await apiClient.patch(
+              '/reports/${report.id}/state/',
+              body: {'is_read': ?isRead, 'is_bookmarked': ?isBookmarked},
+            );
+            if (response.statusCode != 200) {
+              throw Exception('Could not update report state.');
+            }
+            _managementReportRevision.value++;
+          },
+        ),
+      ),
+    );
+  }
+
   bool loading = true, deleting = false, changed = false;
   String? error;
   bool get doctor => widget.entityType == 'Doctor';
@@ -13822,6 +13872,12 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
         setState(() {
           entity = _asApiMap(decoded);
           loading = false;
+          _reports = _loadReports(
+            doctorId: doctor ? widget.entityId : null,
+            pharmacyId: doctor ? null : widget.entityId,
+          );
+          // The lazy customer list may mount the history card later.
+          _reports!.ignore();
         });
       }
     } catch (_) {
@@ -13984,6 +14040,29 @@ class _AdminEntityDetailsPageState extends State<AdminEntityDetailsPage> {
             ),
          ),
        ),
+        if (_reports != null && canEdit)
+          LatestReportsCard(
+            title: 'Visit Reports',
+            reports: _reports!,
+            target: _reportTarget,
+            client: apiClient,
+            onOpenReport: _openReport,
+            onReportsChanged: _refreshHistory,
+            onViewAll: () async {
+              await Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ReportHistoryPage(
+                    target: _reportTarget,
+                    onOpenReport: _openReport,
+                    onReportReadStateChanged: (_) =>
+                        _managementReportRevision.value++,
+                  ),
+                ),
+              );
+              _refreshHistory();
+            },
+          ),
         if (doctor && relatedPharmacies.isNotEmpty) ...[
           const SizedBox(height: 12),
           Card(

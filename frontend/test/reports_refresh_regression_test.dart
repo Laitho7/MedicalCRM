@@ -4,13 +4,15 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/api_client.dart';
-import 'package:frontend/main.dart' show AdminRecentReportsPage;
+import 'package:frontend/main.dart'
+    show AdminRecentReportsPage, AdminEntitiesPage;
 import 'package:http/http.dart' as http;
 
 class _ReportsClient extends http.BaseClient {
   _ReportsClient({this.filterResponse = false});
 
   final bool filterResponse;
+  Completer<void>? delaySearch;
   int pageOneRequests = 0;
   int statePatchRequests = 0;
   final List<Uri> requests = <Uri>[];
@@ -32,6 +34,9 @@ class _ReportsClient extends http.BaseClient {
       throw StateError('Unexpected request: ${request.url}');
     }
 
+    if (request.url.queryParameters.containsKey('search')) {
+      await delaySearch?.future;
+    }
     final customerType = request.url.queryParameters['customer_type'];
     if (filterResponse && customerType == 'pharmacy') {
       return _jsonResponse(
@@ -118,8 +123,8 @@ class _BackNavigationClient extends http.BaseClient {
     final path = request.url.path;
     if (request.method == 'PATCH' && path.endsWith('/reports/1/state/')) {
       statePatchRequests++;
-      final body = jsonDecode((request as http.Request).body)
-          as Map<String, dynamic>;
+      final body =
+          jsonDecode((request as http.Request).body) as Map<String, dynamic>;
       persistedIsRead = body['is_read'] as bool;
       return _jsonResponse({
         'is_read': persistedIsRead,
@@ -146,8 +151,9 @@ class _BackNavigationClient extends http.BaseClient {
         isRead: persistedIsRead,
         customerType: customerType,
       );
-      final isMainReportsRequest =
-          request.url.queryParameters.containsKey('view');
+      final isMainReportsRequest = request.url.queryParameters.containsKey(
+        'view',
+      );
       if (isMainReportsRequest) {
         mainPageRequests++;
         if (delayNextMainResponse && mainPageRequests == 2) {
@@ -165,6 +171,16 @@ class _BackNavigationClient extends http.BaseClient {
       return _jsonResponse([
         {'id': 3, 'full_name': 'Representative', 'unread_report_count': 1},
       ]);
+    }
+    if (path.endsWith('/doctors/') || path.endsWith('/pharmacies/')) {
+      final doctor = path.endsWith('/doctors/');
+      return _jsonResponse(
+        doctor == (customerType == 'doctor')
+            ? [
+                {'id': doctor ? 7 : 9, 'name': customerName},
+              ]
+            : [],
+      );
     }
     if (path.endsWith('/doctors/7/')) {
       return _jsonResponse({
@@ -292,9 +308,11 @@ Future<void> _exerciseCustomerBackNavigation(
 
   final readStateKey = const Key('report-read-state-1');
   expect(find.text('Could not load reports.'), findsNothing);
-  for (var attempt = 0;
-      attempt < 12 && find.byKey(readStateKey).evaluate().isEmpty;
-      attempt++) {
+  for (
+    var attempt = 0;
+    attempt < 12 && find.byKey(readStateKey).evaluate().isEmpty;
+    attempt++
+  ) {
     await tester.drag(find.byType(ListView).first, const Offset(0, -500));
     await tester.pump();
   }
@@ -314,22 +332,16 @@ Future<void> _exerciseCustomerBackNavigation(
 
   expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
   final mainCard = tester.widget<Card>(
-    find.ancestor(
-      of: find.text(customerName),
-      matching: find.byType(Card),
-    ).first,
+    find
+        .ancestor(of: find.text(customerName), matching: find.byType(Card))
+        .first,
   );
   expect(mainCard.color, isNull);
 
   client.staleMainResponse.complete(
     _jsonResponse(
       _page(
-        [
-          _backNavigationReport(
-            isRead: false,
-            customerType: customerType,
-          ),
-        ],
+        [_backNavigationReport(isRead: false, customerType: customerType)],
         hasMore: false,
         total: 1,
         unread: 1,
@@ -347,7 +359,198 @@ Future<void> _exerciseCustomerBackNavigation(
   expect(find.text('Mark as unread'), findsOneWidget);
 }
 
+class _SearchClient extends http.BaseClient {
+  final pending = <String, List<Completer<http.StreamedResponse>>>{};
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.url.path.endsWith('/representatives/')) {
+      return _jsonResponse([]);
+    }
+    final query = request.url.queryParameters['search'] ?? '';
+    final response = Completer<http.StreamedResponse>();
+    pending.putIfAbsent(query, () => []).add(response);
+    return response.future;
+  }
+
+  void complete(String query, {bool fail = false}) {
+    pending[query]!
+        .firstWhere((c) => !c.isCompleted)
+        .complete(
+          fail
+              ? http.StreamedResponse(Stream.value(utf8.encode('{}')), 500)
+              : _jsonResponse(
+                  _page(
+                    [_report(1, 'Server result $query', isRead: false)],
+                    hasMore: false,
+                    total: 1,
+                    unread: 1,
+                  ),
+                ),
+        );
+  }
+}
+
 void main() {
+  for (final role in ['manager', 'general_manager']) {
+    for (final customerType in ['doctor', 'pharmacy']) {
+      testWidgets(
+        '$role management $customerType read updates mounted Reports counters',
+        (tester) async {
+          final client = _BackNavigationClient(customerType: customerType);
+          apiClient = ApiClient(client: client);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: AdminRecentReportsPage(role: role),
+                  floatingActionButton: FloatingActionButton(
+                    onPressed: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AdminEntitiesPage(role: role),
+                      ),
+                    ),
+                    child: const Icon(Icons.people),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byType(FloatingActionButton));
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            find.text(client.customerName),
+            300,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.tap(find.text(client.customerName));
+          await tester.pumpAndSettle();
+          expect(client.statePatchRequests, 0);
+          final toggle = find.byKey(const Key('report-read-state-1'));
+          await tester.scrollUntilVisible(
+            toggle,
+            300,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(toggle);
+          await tester.pumpAndSettle();
+          await tester.tap(toggle);
+          await tester.pumpAndSettle();
+          expect(client.persistedIsRead, isTrue);
+          await tester.tap(find.byIcon(Icons.arrow_back).first);
+          await tester.pumpAndSettle();
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Viewer unread: 0'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'multi-character typing rejects stale replies, polling and failures preserve input',
+    (tester) async {
+      final client = _SearchClient();
+      apiClient = ApiClient(
+        client: client,
+        requestTimeout: const Duration(minutes: 2),
+      );
+      await tester.pumpWidget(
+        const MaterialApp(home: AdminRecentReportsPage()),
+      );
+      client.complete('');
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      Future<void> type(String text, int cursor) async {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: cursor),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump();
+      }
+
+      await type('a', 1);
+      await type('ab', 2);
+      await type('abc', 1);
+      final editable = tester.widget<EditableText>(
+        find.byType(EditableText).first,
+      );
+      final controller = editable.controller;
+      client.complete('abc');
+      await tester.pumpAndSettle();
+      client.complete('ab');
+      client.complete('a', fail: true);
+      await tester.pumpAndSettle();
+      expect(controller.text, 'abc');
+      expect(controller.selection.baseOffset, 1);
+      expect(editable.focusNode.hasFocus, isTrue);
+      expect(find.text('Could not load reports.'), findsNothing);
+      // A poll starts with the settled query, then typing invalidates it.
+      await tester.pump(const Duration(seconds: 30));
+      await tester.pump();
+      await type('abcd', 2);
+      client.complete('abc');
+      client.complete('abcd', fail: true);
+      await tester.pumpAndSettle();
+      expect(controller.text, 'abcd');
+      expect(controller.selection.baseOffset, 2);
+      expect(editable.focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.text('Could not load reports.'), findsOneWidget);
+      await type('', 0);
+      client.complete('');
+      await tester.pumpAndSettle();
+      expect(controller.text, isEmpty);
+      expect(
+        identical(
+          controller,
+          tester
+              .widget<EditableText>(find.byType(EditableText).first)
+              .controller,
+        ),
+        isTrue,
+      );
+      expect(find.text('Could not load reports.'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'search remains mounted with text focus and cursor during reload',
+    (tester) async {
+      final client = _ReportsClient();
+      await _pumpReports(tester, client);
+      final field = find.byType(TextField).first;
+      await tester.tap(field);
+      client.delaySearch = Completer<void>();
+      await tester.enterText(field, 'Customer');
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Customer',
+          selection: TextSelection.collapsed(offset: 3),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      final editable = tester.widget<EditableText>(
+        find.byType(EditableText).first,
+      );
+      expect(editable.controller.text, 'Customer');
+      expect(editable.controller.selection.baseOffset, 3);
+      expect(editable.focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+      client.delaySearch!.complete();
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets('doctor card state propagates through real back navigation', (
     tester,
   ) async {

@@ -152,6 +152,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Customer rating'), findsOneWidget);
 
+      await tester.scrollUntilVisible(
+        find.text('Mark as read'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Mark as read'));
       await tester.pumpAndSettle();
       expect(find.text('Mark as unread'), findsOneWidget);
@@ -161,6 +166,11 @@ void main() {
 
       await tester.tap(find.text('Customer'));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Mark as unread'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('Mark as unread'));
       await tester.pumpAndSettle();
       expect(find.text('Mark as read'), findsOneWidget);

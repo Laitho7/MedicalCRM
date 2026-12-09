@@ -206,46 +206,49 @@ void main() {
     expect(find.text('Unrated doctor'), findsOneWidget);
   });
 
-  testWidgets('report type and classification controls stay readable on narrow screens', (
-    tester,
-  ) async {
-    final client = _ClassificationClient();
-    apiClient = ApiClient(client: client)..token = 'manager-token';
-    addTearDown(() {
-      apiClient.close();
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-    });
+  testWidgets(
+    'report type and classification controls stay readable on narrow screens',
+    (tester) async {
+      final client = _ClassificationClient();
+      apiClient = ApiClient(client: client)..token = 'manager-token';
+      addTearDown(() {
+        apiClient.close();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
 
-    for (final direction in [TextDirection.ltr, TextDirection.rtl]) {
-      for (final width in [320.0, 375.0, 390.0, 430.0]) {
-        tester.view.physicalSize = Size(width, 900);
-        tester.view.devicePixelRatio = 1;
-        await tester.pumpWidget(
-          MediaQuery(
-            data: const MediaQueryData(textScaler: TextScaler.linear(1.25)),
-            child: Directionality(
-              textDirection: direction,
-              child: const MaterialApp(home: AdminRecentReportsPage()),
+      for (final direction in [TextDirection.ltr, TextDirection.rtl]) {
+        for (final width in [320.0, 375.0, 390.0, 430.0]) {
+          tester.view.physicalSize = Size(width, 900);
+          tester.view.devicePixelRatio = 1;
+          await tester.pumpWidget(
+            MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.25)),
+                child: Directionality(textDirection: direction, child: child!),
+              ),
+              home: const AdminRecentReportsPage(),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        final typeControl = tester.getRect(
-          find.byType(SegmentedButton<String>).at(1),
-        );
-        final classificationControl = tester.getRect(
-          find.byType(DropdownButtonFormField<String>).first,
-        );
-        expect(typeControl.width, greaterThanOrEqualTo(width - 40));
-        expect(classificationControl.width, greaterThanOrEqualTo(width - 40));
-        expect(classificationControl.top, greaterThan(typeControl.bottom));
-        expect(typeControl.height, lessThan(100));
-        expect(find.text('Doctors'), findsOneWidget);
-        expect(find.text('Pharmacies'), findsOneWidget);
-        expect(tester.takeException(), isNull);
+          final typeControl = tester.getRect(
+            find.byType(SegmentedButton<String>).at(1),
+          );
+          final classificationControl = tester.getRect(
+            find.byType(DropdownButtonFormField<String>).first,
+          );
+          expect(typeControl.width, greaterThanOrEqualTo(width - 40));
+          expect(classificationControl.width, greaterThanOrEqualTo(width - 40));
+          expect(classificationControl.top, greaterThan(typeControl.bottom));
+          expect(typeControl.height, lessThan(100));
+          expect(find.text('Doctors'), findsOneWidget);
+          expect(find.text('Pharmacies'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
       }
-    }
-  });
+    },
+  );
 }

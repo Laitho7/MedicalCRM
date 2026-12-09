@@ -12,8 +12,46 @@ void main() {
     expect(operationalStatusLabel('ACTIVE'), 'Active');
     expect(operationalStatusLabel('CLOSED'), 'Closed');
     expect(operationalStatusLabel('DECEASED'), 'Deceased');
-    expect(operationalStatusLabel('X'), 'Active');
+    expect(operationalStatusLabel('X'), 'Unknown status (X)');
+    expect(operationalStatusLabel(null), 'Not provided');
+    expect(operationalStatusLabel(''), 'Not provided');
   });
+
+  testWidgets(
+    'management cards distinguish classification from every stored or missing status',
+    (tester) async {
+      for (final status in [
+        ...operationalStatusValues,
+        null,
+        '',
+        'UNRECOGNIZED',
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AdminEntityCard(
+                entity: {
+                  '_entity_type': 'Doctor',
+                  'name': 'Doctor',
+                  'rating': 'A+',
+                  'operational_status': status,
+                },
+                onTap: () {},
+              ),
+            ),
+          ),
+        );
+        expect(find.textContaining('Rating: A+'), findsOneWidget);
+        expect(
+          find.textContaining('Status: ${operationalStatusLabel(status)}'),
+          findsOneWidget,
+        );
+        if (status == null || status == '' || status == 'UNRECOGNIZED') {
+          expect(find.textContaining('Status: Active'), findsNothing);
+        }
+      }
+    },
+  );
 
   testWidgets('customer form submits status and note without changing rating', (
     tester,
@@ -60,9 +98,17 @@ void main() {
           widget is DropdownButtonFormField<String> &&
           widget.decoration.labelText == 'Operational status',
     );
+    await tester.ensureVisible(statusDropdown);
+    await tester.pumpAndSettle();
     await tester.tap(statusDropdown);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Closed').last);
-    await tester.enterText(find.byType(TextFormField).at(3), 'مغلق');
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Status note'),
+      'مغلق',
+    );
+    await tester.ensureVisible(find.text('Save Pharmacy'));
     await tester.tap(find.text('Save Pharmacy'));
     await tester.pumpAndSettle();
 

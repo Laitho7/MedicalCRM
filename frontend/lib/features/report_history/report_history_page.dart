@@ -86,7 +86,7 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
       if (!mounted) return;
       setState(() {
         _serverUnreadCount = count;
-        _canMarkAllAsRead = true;
+        // Bulk permission is established only by the preview endpoint.
       });
     } catch (_) {
       // The card can still render the reports it already loaded.
@@ -319,25 +319,28 @@ class _LatestReportsCardState extends State<LatestReportsCard> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  SegmentedButton<ReportReadFilter>(
-                    segments: const [
-                      ButtonSegment(
-                        value: ReportReadFilter.all,
-                        label: Text('All'),
-                      ),
-                      ButtonSegment(
-                        value: ReportReadFilter.unread,
-                        label: Text('Unread'),
-                      ),
-                      ButtonSegment(
-                        value: ReportReadFilter.read,
-                        label: Text('Read'),
-                      ),
-                    ],
-                    selected: {_readFilter},
-                    onSelectionChanged: (selection) {
-                      setState(() => _readFilter = selection.first);
-                    },
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SegmentedButton<ReportReadFilter>(
+                      segments: const [
+                        ButtonSegment(
+                          value: ReportReadFilter.all,
+                          label: Text('All'),
+                        ),
+                        ButtonSegment(
+                          value: ReportReadFilter.unread,
+                          label: Text('Unread'),
+                        ),
+                        ButtonSegment(
+                          value: ReportReadFilter.read,
+                          label: Text('Read'),
+                        ),
+                      ],
+                      selected: {_readFilter},
+                      onSelectionChanged: (selection) {
+                        setState(() => _readFilter = selection.first);
+                      },
+                    ),
                   ),
                   if (_canMarkAllAsRead) ...[
                     const SizedBox(height: 8),
