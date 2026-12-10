@@ -1,0 +1,69 @@
+{
+  "fixture": {
+    "representatives": 40,
+    "doctors": 2000,
+    "pharmacies": 1000,
+    "reports": 60000
+  },
+  "measurements": {
+    "details": {
+      "cold": {
+        "elapsed_ms": 1252.79,
+        "query_ms": 1146.0,
+        "queries": 113,
+        "payload_bytes": 24655
+      },
+      "warm_runs": [
+        {
+          "elapsed_ms": 1187.72,
+          "query_ms": 1098.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        },
+        {
+          "elapsed_ms": 1188.16,
+          "query_ms": 1098.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        },
+        {
+          "elapsed_ms": 1199.07,
+          "query_ms": 1106.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        }
+      ],
+      "warm_median_ms": 1188.16
+    },
+    "overview": {
+      "cold": {
+        "elapsed_ms": 1207.39,
+        "query_ms": 1109.0,
+        "queries": 113,
+        "payload_bytes": 24655
+      },
+      "warm_runs": [
+        {
+          "elapsed_ms": 1206.68,
+          "query_ms": 1108.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        },
+        {
+          "elapsed_ms": 1209.18,
+          "query_ms": 1112.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        },
+        {
+          "elapsed_ms": 1173.12,
+          "query_ms": 1078.0,
+          "queries": 113,
+          "payload_bytes": 24655
+        }
+      ],
+      "warm_median_ms": 1206.68
+    }
+  },
+  "baseline_ref": "c5b10e03f61ad354a401e3c46306bdad0dbd1449"
+}

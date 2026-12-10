@@ -2,6 +2,9 @@ from datetime import date
 from unittest.mock import patch
 
 from django.urls import reverse
+from django.db import connection
+from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 
 from .models import Doctor, Gift, Pharmacy, VisitReport
@@ -13,12 +16,16 @@ class MonthlySummaryActivityTests(CRMAPITestCase):
     def setUp(self):
         self.authenticate(self.manager_user)
         self.a_plus_doctor = Doctor.objects.create(
+            id=100000,
             representative=self.rep,
             area=self.area,
             name="A Plus Doctor",
             rating="A+",
         )
         self.a_plus_pharmacy = Pharmacy.objects.create(
+            # PostgreSQL sequences are not rolled back between TestCase tests.
+            # Make the cross-type ID collision explicit rather than incidental.
+            id=self.a_plus_doctor.pk,
             representative=self.rep,
             area=self.area,
             name="A Plus Pharmacy",
@@ -91,6 +98,64 @@ class MonthlySummaryActivityTests(CRMAPITestCase):
         return self.client.get(
             f"{reverse('monthly-report-summary')}?range=custom&start_date=2026-11-02&end_date=2026-11-04&reference_date=2026-11-10{query}"
         )
+
+    def test_overview_defers_details_but_keeps_complete_coverage_totals(self):
+        overview = self.summary("&include_coverage_details=0").data
+        detail = self.summary("&include_coverage_details=1").data
+        self.assertFalse(overview["coverage"]["details_loaded"])
+        self.assertEqual(overview["coverage"]["results"], [])
+        for key in ("eligible", "reported_in_period", "not_recorded_in_period", "no_recorded_reports", "no_recorded_for_days"):
+            self.assertEqual(overview["coverage"][key], detail["coverage"][key])
+        self.assertEqual(overview["metrics"], detail["metrics"])
+        self.assertNotEqual(overview["snapshot_id"], detail["snapshot_id"])
+
+    def test_loaded_empty_coverage_page_has_numeric_zero_count(self):
+        data = self.summary("&representative=999999&include_coverage_details=1").data
+        self.assertTrue(data["coverage"]["details_loaded"])
+        self.assertEqual(data["coverage"]["count"], 0)
+        self.assertEqual(data["coverage"]["results"], [])
+        self.assertEqual(data["submitted_visit_count"], 0)
+
+    def test_empty_visit_queryset_returns_zero_projection(self):
+        from .monthly_summary import _deduplicated_visit_queryset, _visit_rollup
+        self.assertEqual(_visit_rollup(_deduplicated_visit_queryset(VisitReport.objects.none())), [])
+
+    def test_each_coverage_view_has_consistent_server_count_and_scope(self):
+        for view in ("reported_in_period", "not_recorded_in_period", "no_recorded_reports", "no_recorded_for_days"):
+            data = self.summary(f"&coverage_view={view}&coverage_page_size=1").data
+            coverage = data["coverage"]
+            self.assertEqual(coverage["count"], coverage[view])
+            self.assertEqual(coverage["eligible"], coverage["reported_in_period"] + coverage["not_recorded_in_period"])
+            self.assertLessEqual(len(coverage["results"]), 1)
+            self.assertTrue(data["filter_signature"])
+
+    def test_authorized_reference_names_include_username_for_disambiguation(self):
+        data = self.summary().data
+        ids = {row["representative_id"] for row in data["results"]}
+        self.assertIn(self.rep.pk, ids)
+        self.assertNotIn(self.other_rep.pk, ids)
+        row = next(row for row in data["results"] if row["representative_id"] == self.rep.pk)
+        self.assertEqual(row["representative_username"], self.rep_user.username)
+
+    def test_query_count_does_not_grow_per_day(self):
+        from .monthly_summary import build_summary
+        params = {"range": "custom", "start_date": "2026-11-01", "end_date": "2026-11-03", "include_coverage_details": "0"}
+        # Warm request-local role relations before measuring the query shape.
+        build_summary(self.manager_user, params)
+        with CaptureQueriesContext(connection) as short:
+            build_summary(self.manager_user, params)
+        params["end_date"] = "2026-11-30"
+        with CaptureQueriesContext(connection) as long:
+            build_summary(self.manager_user, params)
+        self.assertEqual(len(short), len(long))
+        self.assertLess(len(long), 25)
+
+    def test_compact_response_preserves_all_metrics_and_coverage(self):
+        full = self.summary().data
+        compact = self.summary("&compact=1").data
+        self.assertEqual(full["metrics"], compact["metrics"])
+        self.assertEqual(full["coverage"], compact["coverage"])
+        self.assertNotIn("daily_report_counts", compact)
 
     def test_activity_counts_repeated_visits_distinct_customers_and_zero_days(self):
         Gift.objects.create(
@@ -397,3 +462,23 @@ class MonthlySummaryActivityTests(CRMAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["total_reports"], 4)
         self.assertNotIn("Doctor Two", {row["customer_name"] for row in response.data["coverage"]["results"]})
+
+
+class SummarySnapshotTransactionTests(TransactionTestCase):
+    def test_postgres_summary_uses_read_only_repeatable_read(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL MVCC contract")
+        from .monthly_summary import build_summary
+
+        def inspect_snapshot(user, params):
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW transaction_isolation")
+                self.assertEqual(cursor.fetchone()[0], "repeatable read")
+                cursor.execute("SHOW transaction_read_only")
+                self.assertEqual(cursor.fetchone()[0], "on")
+            return {}
+
+        with patch("crm.monthly_summary._build_summary", side_effect=inspect_snapshot):
+            data = build_summary(None, {})
+        self.assertTrue(data["snapshot_id"])
+        self.assertTrue(data["filter_signature"])

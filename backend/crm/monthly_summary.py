@@ -1,6 +1,12 @@
 from calendar import monthrange
 from datetime import date, timedelta
+from collections import Counter
+from uuid import uuid4
+import hashlib
+import json
 
+from django.db import connection, transaction
+from django.core.exceptions import EmptyResultSet
 from django.core.paginator import Paginator
 from django.db.models import (
     Case,
@@ -345,15 +351,14 @@ def _coverage_counts(
     )
     threshold = reference_date - timedelta(days=int(params.get("not_visited_days", 30)))
     def counts(queryset):
-        return {
-            "eligible": queryset.count(),
-            "reported_in_period": queryset.filter(period_report_date__isnull=False).count(),
-            "not_recorded_in_period": queryset.filter(period_report_date__isnull=True).count(),
-            "no_recorded_reports": queryset.filter(last_report_date__isnull=True).count(),
-            "no_recorded_for_days": queryset.filter(
-                Q(last_report_date__isnull=True) | Q(last_report_date__lte=threshold)
-            ).count(),
-        }
+        result = queryset.aggregate(
+            eligible=Count("pk", distinct=True),
+            reported_in_period=Count("pk", distinct=True, filter=Q(period_report_date__isnull=False)),
+            no_recorded_reports=Count("pk", distinct=True, filter=Q(last_report_date__isnull=True)),
+            no_recorded_for_days=Count("pk", distinct=True, filter=Q(last_report_date__isnull=True) | Q(last_report_date__lte=threshold)),
+        )
+        result["not_recorded_in_period"] = result["eligible"] - result["reported_in_period"]
+        return result
     doctor_counts = counts(doctors)
     pharmacy_counts = counts(pharmacies)
     return {
@@ -423,14 +428,6 @@ def _deduplicated_visit_queryset(queryset):
     )
 
 
-def _deduplicated_visit_counts_by_owner(visit_queryset):
-    owners = visit_queryset.values_list("effective_owner", flat=True).distinct()
-    return {
-        owner: visit_queryset.filter(effective_owner=owner).count()
-        for owner in owners
-    }
-
-
 def _breakdowns(queryset, start_date, end_date):
     raw = {
         row["visit_date"]: row["count"]
@@ -457,32 +454,52 @@ def _breakdowns(queryset, start_date, end_date):
     return daily, weekly
 
 
-def _deduplicated_breakdowns(queryset, start_date, end_date):
-    """Aggregate a DISTINCT visit projection without reintroducing report rows."""
-    daily = []
-    current = start_date
-    while current <= end_date:
-        daily.append({
-            "date": current.isoformat(),
-            "count": queryset.filter(visit_date=current).count(),
-        })
-        current += timedelta(days=1)
-
-    first_week = start_date - timedelta(days=start_date.weekday())
-    weekly = []
-    week_start = first_week
-    while week_start <= end_date:
-        week_end = week_start + timedelta(days=6)
-        weekly.append({
-            "week_start": max(week_start, start_date).isoformat(),
-            "week_end": min(week_end, end_date).isoformat(),
-            "count": queryset.filter(visit_date__range=(week_start, week_end)).count(),
-        })
-        week_start += timedelta(days=7)
-    return daily, weekly
-
-
 def build_summary(user, params):
+    # All totals and the optional detail page share one MVCC snapshot. A new
+    # page request deliberately refreshes totals too; no cross-request cache.
+    with transaction.atomic():
+        if connection.vendor == "postgresql" and not connection.savepoint_ids:
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        response = _build_summary(user, params)
+        response["snapshot_id"] = str(uuid4())
+        response["generated_at"] = timezone.now().isoformat()
+        response["filter_signature"] = hashlib.sha256(
+            json.dumps({
+                "user_id": getattr(user, "pk", None),
+                "filters": dict(sorted(params.items())),
+                "start_date": str(response.get("start_date")),
+                "end_date": str(response.get("end_date")),
+                "reference_date": str(response.get("reference_date")),
+            }, sort_keys=True).encode()
+        ).hexdigest()
+        if str(params.get("compact", "0")) == "1":
+            # Legacy callers retain the original response; the new UI needs
+            # only one copy of metrics and period arrays.
+            response = {key: response[key] for key in (
+                "metrics", "coverage", "results", "filter_options",
+                "snapshot_id", "generated_at", "filter_signature",
+            )}
+        return response
+
+
+def _visit_rollup(queryset):
+    """Aggregate the exact DISTINCT visit key in SQL, not loaded detail rows."""
+    try:
+        sql, parameters = queryset.order_by().query.sql_with_params()
+    except EmptyResultSet:
+        return []
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT customer_type, customer_id, effective_owner, visit_date '
+            f'FROM ({sql}) visits',
+            parameters,
+        )
+        # One bounded-period distinct projection; never serialize report bodies.
+        return cursor.fetchall()
+
+
+def _build_summary(user, params):
     period = resolve_summary_range(params)
     classification = _canonical_classification(params)
     statuses = _operational_statuses(params)
@@ -501,12 +518,14 @@ def build_summary(user, params):
     daily_reports, weekly_reports = _breakdowns(
         completed, period["start_date"], period["end_date"]
     )
-    daily_visits, weekly_visits = _deduplicated_breakdowns(
-        submitted_visits, period["start_date"], period["end_date"]
-    )
+    visit_rows = _visit_rollup(submitted_visits)
+    by_date = Counter(row[3] for row in visit_rows)
+    daily_visits = [{**row, "count": by_date[date.fromisoformat(row["date"]) ]} for row in daily_reports]
+    weekly_visits = [{**row, "count": sum(count for day, count in by_date.items()
+        if row["week_start"] <= day.isoformat() <= row["week_end"])} for row in weekly_reports]
     reps = permitted_representatives(user)
     completed_by_rep = _effective_representative_counts(completed)
-    completed_visits_by_rep = _deduplicated_visit_counts_by_owner(submitted_visits)
+    completed_visits_by_rep = Counter(row[2] for row in visit_rows)
     drafts_by_rep = _effective_representative_counts(drafts)
     results = []
     for representative in reps:
@@ -517,6 +536,8 @@ def build_summary(user, params):
         results.append({
             "representative_id": representative.id,
             "representative_name": representative_name,
+            "representative_username": representative.user.username,
+            "governorate": representative.governorate,
             "manager_id": representative.manager_id,
             "manager_name": manager_name,
             "completed_reports_count": completed_by_rep.get(representative.id, 0),
@@ -544,13 +565,14 @@ def build_summary(user, params):
     )
     page_size = min(max(int(params.get("coverage_page_size", 25)), 1), 100)
     page_number = max(int(params.get("coverage_page", 1)), 1)
-    page = Paginator(coverage_queryset, page_size).get_page(page_number)
+    include_details = str(params.get("include_coverage_details", "1")) != "0"
+    page = Paginator(coverage_queryset, page_size).get_page(page_number) if include_details else None
     rep_names = {
         representative.id: representative.user.get_full_name() or representative.user.username
         for representative in reps
     }
     coverage_results = []
-    for row in page.object_list:
+    for row in page.object_list if page is not None else []:
         last_report = row["last_report_date"]
         period_report = row["period_report_date"]
         coverage_results.append({
@@ -568,27 +590,31 @@ def build_summary(user, params):
             "no_recorded_reports": last_report is None,
         })
 
+    report_total = sum(row["count"] for row in daily_reports)
+    visit_types = Counter(row[0] for row in visit_rows)
+    distinct_doctors = len({row[1] for row in visit_rows if row[0] == "doctor"})
+    distinct_pharmacies = len({row[1] for row in visit_rows if row[0] == "pharmacy"})
     response = {
         **period,
         "week_boundary": "Monday through Sunday; the current week ends on the selected reference date.",
         "report_date_field": "visit_date",
-        "total_reports": completed.count(),
-        "submitted_report_count": completed.count(),
-        "completed_reports": completed.count(),
+        "total_reports": report_total,
+        "submitted_report_count": report_total,
+        "completed_reports": report_total,
         "draft_reports": drafts.count(),
-        "submitted_visit_count": submitted_visits.count(),
-        "doctor_visit_count": submitted_visits.filter(customer_type="doctor").count(),
-        "pharmacy_visit_count": submitted_visits.filter(customer_type="pharmacy").count(),
+        "submitted_visit_count": len(visit_rows),
+        "doctor_visit_count": visit_types["doctor"],
+        "pharmacy_visit_count": visit_types["pharmacy"],
         "doctor_submitted_report_count": completed.filter(doctor__isnull=False).count(),
         "pharmacy_submitted_report_count": completed.filter(pharmacy__isnull=False).count(),
-        "doctor_visits": submitted_visits.filter(customer_type="doctor").count(),
-        "pharmacy_visits": submitted_visits.filter(customer_type="pharmacy").count(),
-        "distinct_doctors_with_submitted_reports": submitted_visits.filter(customer_type="doctor").values("customer_id").distinct().count(),
-        "distinct_pharmacies_with_submitted_reports": submitted_visits.filter(customer_type="pharmacy").values("customer_id").distinct().count(),
-        "distinct_doctors_with_submitted_visits": submitted_visits.filter(customer_type="doctor").values("customer_id").distinct().count(),
-        "distinct_pharmacies_with_submitted_visits": submitted_visits.filter(customer_type="pharmacy").values("customer_id").distinct().count(),
-        "distinct_doctors_visited": submitted_visits.filter(customer_type="doctor").values("customer_id").distinct().count(),
-        "distinct_pharmacies_visited": submitted_visits.filter(customer_type="pharmacy").values("customer_id").distinct().count(),
+        "doctor_visits": visit_types["doctor"],
+        "pharmacy_visits": visit_types["pharmacy"],
+        "distinct_doctors_with_submitted_reports": distinct_doctors,
+        "distinct_pharmacies_with_submitted_reports": distinct_pharmacies,
+        "distinct_doctors_with_submitted_visits": distinct_doctors,
+        "distinct_pharmacies_with_submitted_visits": distinct_pharmacies,
+        "distinct_doctors_visited": distinct_doctors,
+        "distinct_pharmacies_visited": distinct_pharmacies,
         "daily_report_counts": daily_reports,
         "weekly_report_counts": weekly_reports,
         "daily_visit_counts": daily_visits,
@@ -602,10 +628,11 @@ def build_summary(user, params):
             "included_operational_statuses": statuses,
             "coverage_view": params.get("coverage_view", "no_recorded_for_days"),
             "not_visited_days": not_visited_days,
-            "count": page.paginator.count,
-            "page": page.number,
+            "details_loaded": include_details,
+            "count": page.paginator.count if page is not None else None,
+            "page": page.number if page is not None else 1,
             "page_size": page_size,
-            "num_pages": page.paginator.num_pages,
+            "num_pages": page.paginator.num_pages if page is not None else 1,
             "results": coverage_results,
         },
     }
@@ -642,7 +669,7 @@ def build_summary(user, params):
         "governorates": sorted(
             {
                 value or "Unspecified"
-                for value in permitted_representatives(user).values_list("governorate", flat=True)
+                for value in (rep.governorate for rep in reps)
             }
         ),
         "classifications": [value for value, _ in RATING_CHOICES],

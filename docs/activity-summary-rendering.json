@@ -1,0 +1,56 @@
+[
+  {
+    "version": "before",
+    "width": 390,
+    "mounted_elements": 2543,
+    "render_objects": 1174,
+    "scroll_extent": 19483.62637362637,
+    "initial_pump_wall_ms": 642,
+    "requests": 1
+  },
+  {
+    "version": "after",
+    "width": 390,
+    "mounted_elements": 2507,
+    "render_objects": 1179,
+    "scroll_extent": 3196.0,
+    "initial_pump_wall_ms": 281,
+    "requests": 1
+  },
+  {
+    "version": "before",
+    "width": 390,
+    "mounted_elements": 2543,
+    "render_objects": 1174,
+    "scroll_extent": 19483.62637362637,
+    "initial_pump_wall_ms": 155,
+    "requests": 1
+  },
+  {
+    "version": "after",
+    "width": 390,
+    "mounted_elements": 2507,
+    "render_objects": 1179,
+    "scroll_extent": 3196.0,
+    "initial_pump_wall_ms": 135,
+    "requests": 1
+  },
+  {
+    "version": "before",
+    "width": 390,
+    "mounted_elements": 2543,
+    "render_objects": 1174,
+    "scroll_extent": 19483.62637362637,
+    "initial_pump_wall_ms": 140,
+    "requests": 1
+  },
+  {
+    "version": "after",
+    "width": 390,
+    "mounted_elements": 2507,
+    "render_objects": 1179,
+    "scroll_extent": 3196.0,
+    "initial_pump_wall_ms": 139,
+    "requests": 1
+  }
+]
