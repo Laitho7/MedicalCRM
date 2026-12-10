@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/api_client.dart';
+import 'package:frontend/features/activity_summary/activity_summary_help.dart';
 import 'package:frontend/main.dart' show AdminMonthlySummaryPage;
 import 'package:http/http.dart' as http;
 
@@ -15,6 +17,9 @@ class _SummaryClient extends http.BaseClient {
   bool fail = false;
   bool duplicateNames = false;
   bool longPeriod = false;
+  bool emptyRows = false;
+  bool repeatRows = false;
+  bool forceNoDetails = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -30,12 +35,27 @@ class _SummaryClient extends http.BaseClient {
     final data = _summary(classification);
     final coverage = data['coverage'] as Map;
     coverage['details_loaded'] =
+        !forceNoDetails &&
         request.url.queryParameters['include_coverage_details'] == '1';
     coverage['coverage_view'] = request.url.queryParameters['coverage_view'];
     coverage['not_visited_days'] = int.parse(
       request.url.queryParameters['not_visited_days'] ?? '30',
     );
     coverage['count'] = coverage[coverage['coverage_view']];
+    if (repeatRows) {
+      coverage['results'] = [
+        ...(coverage['results'] as List),
+        {
+          ...((coverage['results'] as List).first as Map),
+          'customer_id': 8,
+          'customer_name': 'Second customer',
+          'operational_status': 'CLOSED',
+          'last_qualifying_report_date': '2026-11-20',
+          'days_since_last_report': 9,
+        },
+      ];
+    }
+    if (emptyRows) coverage['results'] = [];
     if (duplicateNames) {
       data['results'] = [
         ...(data['results'] as List),
@@ -63,6 +83,7 @@ class _SummaryClient extends http.BaseClient {
 }
 
 Map<String, dynamic> _summary(String? classification) => {
+  'generated_at': '2026-11-29T12:34:00Z',
   'year': 2026,
   'month': 11,
   'start_date': '2026-11-01',
@@ -190,6 +211,280 @@ Future<_SummaryClient> _setup(
 }
 
 void main() {
+  testWidgets(
+    'complete Arabic help inventory, repeated fields and no side effects',
+    (tester) async {
+      final client = await _setup(
+        tester,
+        supplied: _SummaryClient()..repeatRows = true,
+      );
+      Navigator.of(tester.element(find.byType(AdminMonthlySummaryPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const AdminMonthlySummaryPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final seen = <String>{};
+
+      Future<void> audit({Set<String>? only}) async {
+        final buttons = find.byType(SummaryHelpButton);
+        // Every page-owned informational leaf has local help, not just a
+        // catalog entry that happens to be exercised elsewhere.
+        for (final textElement
+            in find
+                .descendant(
+                  of: find.byType(AdminMonthlySummaryPage),
+                  matching: find.byType(Text),
+                )
+                .evaluate()) {
+          final leaf = find.byElementPredicate(
+            (element) => identical(element, textElement),
+          );
+          final card = find.ancestor(of: leaf, matching: find.byType(Card));
+          final metricHelp = find.descendant(
+            of: card,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is SummaryHelp &&
+                  [
+                    'reports',
+                    'visits',
+                    'doctors',
+                    'pharmacies',
+                  ].contains(widget.id) &&
+                  widget.value == (textElement.widget as Text).data,
+            ),
+          );
+          if (metricHelp.evaluate().length == 1)
+            continue; // One label icon also explains the card number.
+          expect(
+            find.ancestor(
+              of: find.byElementPredicate(
+                (element) => identical(element, textElement),
+              ),
+              matching: find.byType(SummaryHelp),
+            ),
+            findsWidgets,
+            reason:
+                'Missing adjacent help for ${(textElement.widget as Text).data}',
+          );
+        }
+        final count = buttons.evaluate().length;
+        for (var index = 0; index < count; index++) {
+          final finder = buttons.at(index);
+          final button = tester.widget<SummaryHelpButton>(finder);
+          if (only != null && !only.contains(button.id)) continue;
+          seen.add(button.id);
+          final copy = summaryHelpCopy[button.id]!;
+          expect(copy.title, matches(RegExp(r'[\u0600-\u06ff]')));
+          expect(copy.body, matches(RegExp(r'[\u0600-\u06ff]')));
+          await tester.ensureVisible(finder);
+          await tester.pump(const Duration(milliseconds: 300));
+          final scroll = tester
+              .widget<SingleChildScrollView>(
+                find.byKey(const PageStorageKey('activity-summary-scroll')),
+              )
+              .controller!;
+          final offset = scroll.offset;
+          final tab = tester.widget<TabBar>(find.byType(TabBar)).controller!;
+          final tabIndex = tab.index;
+          final fields = tester
+              .widgetList<DropdownButtonFormField<String>>(
+                find.byType(DropdownButtonFormField<String>),
+              )
+              .map((field) => field.initialValue)
+              .toList();
+          final requests = client.requests.length;
+          final expanded = find.byKey(const PageStorageKey('summary-details'));
+          final secondaryBefore = find
+              .textContaining('Submitted + draft records:')
+              .evaluate()
+              .length;
+          final pageElement = tester.element(
+            find.byType(AdminMonthlySummaryPage),
+          );
+          await tester.tap(finder);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.byType(AlertDialog), findsOneWidget, reason: button.id);
+          expect(find.text(copy.title), findsOneWidget);
+          expect(find.text(copy.body), findsOneWidget);
+          expect(
+            Directionality.of(tester.element(find.text(copy.body))),
+            TextDirection.rtl,
+          );
+          if (button.value != null) {
+            final valueText = find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text(button.value!),
+            );
+            expect(valueText, findsOneWidget);
+            expect(
+              tester.widget<Text>(valueText).textDirection,
+              TextDirection.ltr,
+            );
+          }
+          await tester.tap(find.text('إغلاق'));
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(client.requests.length, requests, reason: button.id);
+          expect(scroll.offset, offset, reason: button.id);
+          expect(tab.index, tabIndex, reason: button.id);
+          expect(
+            tester.element(find.byType(AdminMonthlySummaryPage)),
+            same(pageElement),
+          );
+          expect(
+            tester
+                .widgetList<DropdownButtonFormField<String>>(
+                  find.byType(DropdownButtonFormField<String>),
+                )
+                .map((field) => field.initialValue)
+                .toList(),
+            fields,
+          );
+          if (expanded.evaluate().isNotEmpty) {
+            expect(
+              find
+                  .textContaining('Submitted + draft records:')
+                  .evaluate()
+                  .length,
+              secondaryBefore,
+            );
+          }
+          expect(tester.takeException(), isNull, reason: button.id);
+        }
+      }
+
+      await audit();
+      await press(tester, 'More details');
+      await tester.pumpAndSettle();
+      await press(tester, 'How visits are counted');
+      await tester.pumpAndSettle();
+      await audit();
+      await select(tester, 'range', 'Custom dates');
+      await audit(only: {'start_date', 'end_date', 'pending'});
+      // Help beside the inactive Coverage tab must not select it or request details.
+      await audit(only: {'coverage'});
+      await press(tester, 'Coverage');
+      await tester.pumpAndSettle();
+      for (final id in [
+        'customer_name',
+        'customer_type_field',
+        'customer_classification',
+        'customer_rep',
+        'area',
+        'status',
+        'last_visit',
+        'elapsed',
+        'open_customer',
+      ]) {
+        expect(
+          find.byKey(ValueKey('summary-help-$id')),
+          findsNWidgets(2),
+          reason: id,
+        );
+      }
+      expect(find.text('Status: Not available'), findsOneWidget);
+      expect(
+        find.text('Days since recorded visit: Not available'),
+        findsOneWidget,
+      );
+      expect(find.text('Days since recorded visit: 9'), findsOneWidget);
+      await audit();
+      await press(tester, 'No recorded visit for 30 days');
+      await tester.pumpAndSettle();
+      await audit(only: {'overlap_note', 'coverage_context', 'reference_date'});
+      client.emptyRows = true;
+      await press(tester, 'Refresh results');
+      await tester.pumpAndSettle();
+      await audit(only: {'empty'});
+      client.forceNoDetails = true;
+      await press(tester, 'Refresh results');
+      await tester.pumpAndSettle();
+      await audit(only: {'load_details'});
+      client.fail = true;
+      await press(tester, 'Refresh results');
+      await tester.pumpAndSettle();
+      await audit(only: {'error', 'results'});
+      client.fail = false;
+      client.delayAPlus = true;
+      await select(tester, 'classification', 'A+');
+      await press(tester, 'Show results');
+      await audit(only: {'loading', 'pending', 'results'});
+      client.delayedAPlus.complete(_jsonResponse(_summary('A+')));
+      await tester.pumpAndSettle();
+      expect(
+        seen,
+        summaryHelpCopy.keys.toSet(),
+        reason:
+            'Every catalog entry must be exercised on the real page, including conditional states.',
+      );
+    },
+  );
+
+  testWidgets(
+    'Arabic help is keyboard accessible and has a 48 pixel named target',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SummaryHelpButton(id: 'reports', value: '42'),
+          ),
+        ),
+      );
+      final help = find.byKey(const ValueKey('summary-help-reports'));
+      expect(tester.getSize(help).width, greaterThanOrEqualTo(48));
+      expect(tester.getSize(help).height, greaterThanOrEqualTo(48));
+      expect(find.byTooltip('مساعدة: التقارير'), findsOneWidget);
+      expect(tester.getSemantics(help).label, contains('مساعدة: التقارير'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text(summaryHelpCopy['reports']!.body), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      semantics.dispose();
+    },
+  );
+
+  test('Arabic copy preserves the non-interchangeable metric meanings', () {
+    expect(summaryHelpCopy['reports']!.body, contains('لا يشمل المسودات'));
+    expect(summaryHelpCopy['visits']!.body, contains('نفس نوع العميل'));
+    expect(summaryHelpCopy['visits']!.body, contains('يوم الزيارة'));
+    expect(summaryHelpCopy['doctors']!.body, contains('مرة واحدة'));
+    expect(
+      summaryHelpCopy['classification']!.body,
+      contains('وليس بالضرورة تصنيفه وقت الزيارة'),
+    );
+    expect(summaryHelpCopy['weekly']!.body, contains('الاثنين إلى الأحد'));
+    expect(
+      summaryHelpCopy['overlap_note']!.body,
+      contains('لا تجمع الفئات الأربع'),
+    );
+    expect(summaryHelpCopy['elapsed']!.body, contains('وليس صفراً'));
+    expect(
+      summaryHelpCopy['status']!.body,
+      contains('لا يُعامل تلقائياً كنشط'),
+    );
+    expect(
+      summaryHelpCopy['no_recorded_reports']!.body,
+      contains('في أو قبل التاريخ المرجعي'),
+    );
+    expect(
+      summaryHelpCopy['ownership_note']!.body,
+      contains('قبل إعادة التعيين'),
+    );
+  });
+
   testWidgets('duplicate names use authorized usernames, never numeric IDs', (
     tester,
   ) async {
@@ -311,13 +606,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(client.requests.length, 3);
       expect(find.textContaining('All classifications'), findsNothing);
-      expect(find.textContaining('Unrated • Roster status: Active'), findsOneWidget);
+      expect(
+        find.textContaining('Unrated • Roster status: Active'),
+        findsOneWidget,
+      );
       client.fail = true;
       await select(tester, 'classification', 'B');
       await press(tester, 'Show results');
       await tester.pumpAndSettle();
       expect(find.text('Previous results'), findsOneWidget);
-      expect(find.textContaining('Unrated • Roster status: Active'), findsOneWidget);
+      expect(
+        find.textContaining('Unrated • Roster status: Active'),
+        findsOneWidget,
+      );
       expect(find.textContaining('Could not load results.'), findsOneWidget);
     },
   );

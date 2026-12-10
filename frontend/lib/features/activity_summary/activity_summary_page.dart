@@ -193,25 +193,29 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
     List<String> values, {
     Map<String, String>? labels,
   }) {
-    return DropdownButtonFormField<String>(
-      key: ValueKey('filter-$key'),
-      initialValue: values.contains(_draft[key]) ? _draft[key] : values.first,
-      isExpanded: true,
-      itemHeight: null,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        isDense: true,
+    return SummaryHelp(
+      id: key,
+      value: labels?[_draft[key]] ?? _label(_draft[key] ?? 'Not available'),
+      child: DropdownButtonFormField<String>(
+        key: ValueKey('filter-$key'),
+        initialValue: values.contains(_draft[key]) ? _draft[key] : values.first,
+        isExpanded: true,
+        itemHeight: null,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: values
+            .map(
+              (v) => DropdownMenuItem(
+                value: v,
+                child: Text(labels?[v] ?? _label(v)),
+              ),
+            )
+            .toList(),
+        onChanged: (value) => setState(() => _draft[key] = value!),
       ),
-      items: values
-          .map(
-            (v) => DropdownMenuItem(
-              value: v,
-              child: Text(labels?[v] ?? _label(v)),
-            ),
-          )
-          .toList(),
-      onChanged: (value) => setState(() => _draft[key] = value!),
     );
   }
 
@@ -271,7 +275,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
     ].join(' • ');
   }
 
-  Widget _card(String label, int value) => Card(
+  Widget _card(String label, int value, String helpId) => Card(
     margin: EdgeInsets.zero,
     child: Padding(
       padding: const EdgeInsets.all(12),
@@ -279,7 +283,7 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('$value', style: Theme.of(context).textTheme.headlineSmall),
-          Text(label),
+          SummaryHelp(id: helpId, value: '$value', child: Text(label)),
         ],
       ),
     ),
@@ -304,19 +308,22 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
           spacing: 8,
           children: [
             for (final weekly in [false, true])
-              ChoiceChip(
-                label: Text(weekly ? 'Weekly' : 'Daily'),
-                selected: _weekly == weekly,
-                onSelected: (_) => setState(() => _weekly = weekly),
+              SummaryHelp(
+                id: weekly ? 'weekly' : 'daily',
+                child: ChoiceChip(
+                  label: Text(weekly ? 'Weekly' : 'Daily'),
+                  selected: _weekly == weekly,
+                  onSelected: (_) => setState(() => _weekly = weekly),
+                ),
               ),
           ],
         ),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            'Period • Reports • Visits',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
+        const Wrap(
+          children: [
+            SummaryHelp(id: 'period', child: Text('Period')),
+            SummaryHelp(id: 'period_reports', child: Text('Reports')),
+            SummaryHelp(id: 'period_visits', child: Text('Visits')),
+          ],
         ),
         for (final row in reports)
           Padding(
@@ -326,16 +333,25 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
               runSpacing: 4,
               children: [
                 SizedBox(
-                  width: _weekly ? 250 : 130,
-                  child: Text(
-                    _weekly
-                        ? '${row['week_start']} – ${row['week_end']}'
-                        : '${row['date']}',
+                  width: _weekly ? 280 : 180,
+                  child: SummaryHelp(
+                    id: 'period',
+                    child: Text(
+                      _weekly
+                          ? '${row['week_start']} – ${row['week_end']}'
+                          : '${row['date']}',
+                    ),
                   ),
                 ),
-                Text('${row['count']} reports'),
-                Text(
-                  '${visitCounts[row[_weekly ? 'week_start' : 'date']] ?? 0} visits',
+                SummaryHelp(
+                  id: 'period_reports',
+                  child: Text('${row['count']} reports'),
+                ),
+                SummaryHelp(
+                  id: 'period_visits',
+                  child: Text(
+                    '${visitCounts[row[_weekly ? 'week_start' : 'date']] ?? 0} visits',
+                  ),
                 ),
               ],
             ),
@@ -351,12 +367,29 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Eligible roster: ${_number(coverage, 'eligible')} customers'),
-        Text(
-          'With visits recorded: ${_number(coverage, 'reported_in_period')} • Without visits recorded: ${_number(coverage, 'not_recorded_in_period')}',
+        SummaryHelp(
+          id: 'eligible',
+          child: Text(
+            'Eligible roster: ${_number(coverage, 'eligible')} customers',
+          ),
         ),
-        const Text(
-          'Coverage uses the current eligible roster and includes history before reassignment. Activity belongs to the historical report owner, so its customer counts can differ.',
+        SummaryHelp(
+          id: 'reported_in_period',
+          child: Text(
+            'With visits recorded: ${_number(coverage, 'reported_in_period')}',
+          ),
+        ),
+        SummaryHelp(
+          id: 'not_recorded_in_period',
+          child: Text(
+            'Without visits recorded: ${_number(coverage, 'not_recorded_in_period')}',
+          ),
+        ),
+        const SummaryHelp(
+          id: 'ownership_note',
+          child: Text(
+            'Coverage uses the current eligible roster and includes history before reassignment. Activity belongs to the historical report owner, so its customer counts can differ.',
+          ),
         ),
         const SizedBox(height: 12),
         Wrap(
@@ -369,15 +402,21 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
               'no_recorded_for_days',
               'no_recorded_reports',
             ])
-              ChoiceChip(
-                label: Text(_label(view)),
-                selected: _view == view,
-                onSelected: _loading
-                    ? null
-                    : (_) {
-                        setState(() => _view = view);
-                        _load();
-                      },
+              SummaryHelp(
+                id: view,
+                value: view == 'no_recorded_for_days'
+                    ? '$_days days; reference: ${coverage['reference_date'] ?? 'Not available'}'
+                    : _label(view),
+                child: ChoiceChip(
+                  label: Text(_label(view)),
+                  selected: _view == view,
+                  onSelected: _loading
+                      ? null
+                      : (_) {
+                          setState(() => _view = view);
+                          _load();
+                        },
+                ),
               ),
           ],
         ),
@@ -385,46 +424,80 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
           spacing: 8,
           children: [
             for (final days in ['7', '14', '30', '60', '90', '180'])
-              ChoiceChip(
-                label: Text('$days days'),
-                selected: _days == days,
-                onSelected: _loading
-                    ? null
-                    : (_) {
-                        setState(() => _days = days);
-                        _load();
-                      },
+              SummaryHelp(
+                id: 'threshold',
+                value:
+                    '$days days; reference: ${coverage['reference_date'] ?? 'Not available'}',
+                child: ChoiceChip(
+                  label: Text('$days days'),
+                  selected: _days == days,
+                  onSelected: _loading
+                      ? null
+                      : (_) {
+                          setState(() => _days = days);
+                          _load();
+                        },
+                ),
               ),
           ],
         ),
-        Text(
-          'Displayed view: ${_coverageViewLabel(coverage)}. Reference date: ${coverage['reference_date'] ?? '—'}.',
+        SummaryHelp(
+          id: 'coverage_context',
+          child: Text('Displayed view: ${_coverageViewLabel(coverage)}.'),
+        ),
+        SummaryHelp(
+          id: 'reference_date',
+          child: Text(
+            'Reference date: ${coverage['reference_date'] ?? 'Not available'}',
+          ),
         ),
         if (coverage['coverage_view'] == 'no_recorded_for_days')
-          const Text('Includes customers with no recorded visit history.'),
+          const SummaryHelp(
+            id: 'overlap_note',
+            child: Text('Includes customers with no recorded visit history.'),
+          ),
         if (coverage['details_loaded'] == false)
-          TextButton(
-            onPressed: _loading ? null : () => _load(),
-            child: const Text('Load customer details'),
+          SummaryHelp(
+            id: 'load_details',
+            child: TextButton(
+              onPressed: _loading ? null : () => _load(),
+              child: const Text('Load customer details'),
+            ),
           ),
         if (coverage['details_loaded'] != false) ...[
-          Text('${coverage['count'] ?? 0} customers • Page $page of $pages'),
+          SummaryHelp(
+            id: 'pagination',
+            child: Text(
+              '${coverage['count'] ?? 0} customers • Page $page of $pages',
+            ),
+          ),
+          if (((coverage['results'] ?? []) as List).isEmpty)
+            const SummaryHelp(
+              id: 'empty',
+              child: Text('No customers in this view.'),
+            ),
           for (final raw in (coverage['results'] ?? []) as List)
             _customer(Map<String, dynamic>.from(raw as Map)),
           Wrap(
             spacing: 12,
             children: [
-              OutlinedButton(
-                onPressed: _loading || page <= 1
-                    ? null
-                    : () => _load(page: page - 1),
-                child: const Text('Previous customers'),
+              SummaryHelp(
+                id: 'previous',
+                child: OutlinedButton(
+                  onPressed: _loading || page <= 1
+                      ? null
+                      : () => _load(page: page - 1),
+                  child: const Text('Previous customers'),
+                ),
               ),
-              OutlinedButton(
-                onPressed: _loading || page >= pages
-                    ? null
-                    : () => _load(page: page + 1),
-                child: const Text('Next customers'),
+              SummaryHelp(
+                id: 'next',
+                child: OutlinedButton(
+                  onPressed: _loading || page >= pages
+                      ? null
+                      : () => _load(page: page + 1),
+                  child: const Text('Next customers'),
+                ),
               ),
             ],
           ),
@@ -438,36 +511,98 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
       ? 'No recorded visit for ${coverage['not_visited_days']} days'
       : _label('${coverage['coverage_view']}');
 
-  Widget _customer(Map<String, dynamic> row) => Card(
-    child: ListTile(
-      title: Text('${row['customer_name']}'),
-      subtitle: Text(
-        '${_label('${row['customer_type']}')} • ${_label('${row['classification']}')} • ${row['representative_name'] ?? 'Unassigned'} • ${row['area'] ?? 'No area'}\nLast recorded visit: ${row['last_qualifying_report_date'] ?? 'No recorded history'}',
-      ),
-      onTap: _asInt(row['customer_id']) == null
-          ? null
-          : () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => row['customer_type'] == 'doctor'
-                    ? DoctorDetailsPage(
-                        doctorId: _asInt(row['customer_id'])!,
-                        doctorName: '${row['customer_name']}',
-                      )
-                    : PharmacistDetailsPage(
-                        pharmacyId: _asInt(row['customer_id'])!,
-                        pharmacistName: '${row['customer_name']}',
-                      ),
+  Widget _customer(Map<String, dynamic> row) {
+    String field(String key) => row[key] == null || '${row[key]}'.trim().isEmpty
+        ? 'Not available'
+        : '${row[key]}';
+    final id = _asInt(row['customer_id']);
+    final validType = ['doctor', 'pharmacy'].contains(row['customer_type']);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(
+          spacing: 12,
+          children: [
+            SummaryHelp(
+              id: 'customer_name',
+              child: Text(field('customer_name')),
+            ),
+            SummaryHelp(
+              id: 'customer_type_field',
+              child: Text('Type: ${_label(field('customer_type'))}'),
+            ),
+            SummaryHelp(
+              id: 'customer_classification',
+              child: Text('Classification: ${_label(field('classification'))}'),
+            ),
+            SummaryHelp(
+              id: 'customer_rep',
+              child: Text('Representative: ${field('representative_name')}'),
+            ),
+            SummaryHelp(id: 'area', child: Text('Area: ${field('area')}')),
+            SummaryHelp(
+              id: 'status',
+              child: Text('Status: ${_label(field('operational_status'))}'),
+            ),
+            SummaryHelp(
+              id: 'last_visit',
+              value:
+                  '${row['last_qualifying_report_date'] ?? 'No recorded history'}; reference: ${_coverage['reference_date'] ?? 'Not available'}',
+              child: Text(
+                'Last recorded visit: ${row['last_qualifying_report_date'] ?? 'No recorded history'}',
               ),
             ),
-    ),
-  );
+            SummaryHelp(
+              id: 'elapsed',
+              value:
+                  '${field('days_since_last_report')}; reference: ${_coverage['reference_date'] ?? 'Not available'}',
+              child: Text(
+                'Days since recorded visit: ${field('days_since_last_report')}',
+              ),
+            ),
+            SummaryHelp(
+              id: 'open_customer',
+              child: TextButton(
+                onPressed: id == null || !validType
+                    ? null
+                    : () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => row['customer_type'] == 'doctor'
+                              ? DoctorDetailsPage(
+                                  doctorId: id,
+                                  doctorName: field('customer_name'),
+                                )
+                              : PharmacistDetailsPage(
+                                  pharmacyId: id,
+                                  pharmacistName: field('customer_name'),
+                                ),
+                        ),
+                      ),
+                child: const Text('Open customer card'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final metrics = _metrics;
     return Scaffold(
-      appBar: AppBar(title: const Text('Activity & Coverage Summary')),
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        toolbarHeight: 80 * MediaQuery.textScalerOf(context).scale(1),
+        title: const SummaryHelp(
+          id: 'title',
+          child: Text(
+            'Activity & Coverage Summary',
+            style: TextStyle(fontSize: 18),
+          ),
+        ),
+      ),
       body: RefreshIndicator(
         onRefresh: () => _load(),
         child: SingleChildScrollView(
@@ -478,9 +613,20 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Date range and filters',
-                style: TextStyle(fontWeight: FontWeight.bold),
+              if (Navigator.of(context).canPop())
+                SummaryHelp(
+                  id: 'back',
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('Back'),
+                  ),
+                ),
+              const SummaryHelp(
+                id: 'filters',
+                child: Text(
+                  'Date range and filters',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
               ),
               const SizedBox(height: 12),
               _wrap([
@@ -504,13 +650,19 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
                   ]),
                 ],
                 if (_draft['range'] == 'custom') ...[
-                  OutlinedButton(
-                    onPressed: () => _pickDate('start_date'),
-                    child: Text('Start: ${_draft['start_date']}'),
+                  SummaryHelp(
+                    id: 'start_date',
+                    child: OutlinedButton(
+                      onPressed: () => _pickDate('start_date'),
+                      child: Text('Start: ${_draft['start_date']}'),
+                    ),
                   ),
-                  OutlinedButton(
-                    onPressed: () => _pickDate('end_date'),
-                    child: Text('End: ${_draft['end_date']}'),
+                  SummaryHelp(
+                    id: 'end_date',
+                    child: OutlinedButton(
+                      onPressed: () => _pickDate('end_date'),
+                      child: Text('End: ${_draft['end_date']}'),
+                    ),
                   ),
                 ],
                 _dropdown(
@@ -552,62 +704,103 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
                 ]),
               ]),
               const SizedBox(height: 12),
-              Text(
-                _dirty
-                    ? 'Selections changed — not applied to displayed results.'
-                    : 'Selections match requested filters.',
+              SummaryHelp(
+                id: 'pending',
+                child: Text(
+                  _dirty
+                      ? 'Selections changed — not applied to displayed results.'
+                      : 'Selections match requested filters.',
+                ),
               ),
               Wrap(
                 spacing: 12,
                 runSpacing: 4,
                 children: [
-                  FilledButton(
-                    onPressed: _loading && !_dirty
-                        ? null
-                        : () => _load(filters: Map.of(_draft)),
-                    child: const Text('Show results'),
+                  SummaryHelp(
+                    id: 'apply',
+                    child: FilledButton(
+                      onPressed: _loading && !_dirty
+                          ? null
+                          : () => _load(filters: Map.of(_draft)),
+                      child: const Text('Show results'),
+                    ),
                   ),
-                  TextButton(
-                    onPressed: () => setState(() => _draft = _defaults()),
-                    child: const Text('Reset filters'),
+                  SummaryHelp(
+                    id: 'reset',
+                    child: TextButton(
+                      onPressed: () => setState(() => _draft = _defaults()),
+                      child: const Text('Reset filters'),
+                    ),
                   ),
-                  OutlinedButton(
-                    onPressed: _loading ? null : () => _load(),
-                    child: const Text('Refresh results'),
+                  SummaryHelp(
+                    id: 'refresh',
+                    child: OutlinedButton(
+                      onPressed: _loading ? null : () => _load(),
+                      child: const Text('Refresh results'),
+                    ),
                   ),
                 ],
               ),
-              const Text(
-                'Reset restores default selections; Show results applies them. Refresh updates the requested scope without applying draft edits.',
+              const SummaryHelp(
+                id: 'filter_note',
+                child: Text(
+                  'Reset restores default selections; Show results applies them. Refresh updates the requested scope without applying draft edits.',
+                ),
               ),
               const SizedBox(height: 12),
-              SizedBox(
-                height: 4,
-                child: _loading ? const LinearProgressIndicator() : null,
-              ),
+              if (_loading)
+                const SummaryHelp(
+                  id: 'loading',
+                  child: LinearProgressIndicator(),
+                ),
               if (_error != null)
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                SummaryHelp(
+                  id: 'error',
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
               if (_data != null) ...[
-                Text(
-                  _loading || _error != null
-                      ? 'Previous results'
-                      : 'Displayed results',
-                  style: Theme.of(context).textTheme.titleMedium,
+                SummaryHelp(
+                  id: 'results',
+                  child: Text(
+                    _loading || _error != null
+                        ? 'Previous results'
+                        : 'Displayed results',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                 ),
-                Text('${metrics['start_date']} – ${metrics['end_date']}'),
-                Text(_scope(_displayed!)),
+                SummaryHelp(
+                  id: 'applied_dates',
+                  child: Text(
+                    '${metrics['start_date']} – ${metrics['end_date']}',
+                  ),
+                ),
+                SummaryHelp(id: 'scope', child: Text(_scope(_displayed!))),
                 if (_data?['generated_at'] != null)
-                  Text('Updated: ${_data!['generated_at']}'),
+                  SummaryHelp(
+                    id: 'updated',
+                    child: Text('Updated: ${_data!['generated_at']}'),
+                  ),
                 const SizedBox(height: 12),
                 _wrap([
-                  _card('Reports', _number(metrics, 'submitted_report_count')),
-                  _card('Visits', _number(metrics, 'submitted_visit_count')),
+                  _card(
+                    'Reports',
+                    _number(metrics, 'submitted_report_count'),
+                    'reports',
+                  ),
+                  _card(
+                    'Visits',
+                    _number(metrics, 'submitted_visit_count'),
+                    'visits',
+                  ),
                   _card(
                     'Doctors visited',
                     _number(metrics, 'distinct_doctors_with_submitted_visits'),
+                    'doctors',
                   ),
                   _card(
                     'Pharmacies visited',
@@ -615,14 +808,21 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
                       metrics,
                       'distinct_pharmacies_with_submitted_visits',
                     ),
+                    'pharmacies',
                   ),
                 ], width: 180),
-                const Text(
-                  'Doctors and pharmacies visited are distinct customer counts.',
+                const SummaryHelp(
+                  id: 'distinct_note',
+                  child: Text(
+                    'Doctors and pharmacies visited are distinct customer counts.',
+                  ),
                 ),
                 ExpansionTile(
                   key: const PageStorageKey('summary-details'),
-                  title: const Text('More details'),
+                  title: const SummaryHelp(
+                    id: 'details',
+                    child: Text('More details'),
+                  ),
                   children: [
                     for (final item in {
                       'Draft reports': 'draft_reports',
@@ -631,40 +831,97 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
                       'Doctor visits': 'doctor_visit_count',
                       'Pharmacy visits': 'pharmacy_visit_count',
                     }.entries)
-                      ListTile(
-                        title: Text(item.key),
-                        trailing: Text('${_number(metrics, item.value)}'),
+                      SummaryHelp(
+                        id: const {
+                          'Draft reports': 'drafts',
+                          'Doctor reports': 'doctor_reports',
+                          'Pharmacy reports': 'pharmacy_reports',
+                          'Doctor visits': 'doctor_visits',
+                          'Pharmacy visits': 'pharmacy_visits',
+                        }[item.key]!,
+                        child: Text(
+                          '${item.key}: ${_number(metrics, item.value)}',
+                        ),
                       ),
-                    ListTile(
-                      title: const Text('Submitted + draft records'),
-                      trailing: Text(
-                        '${_number(metrics, 'submitted_report_count') + _number(metrics, 'draft_reports')}',
+                    SummaryHelp(
+                      id: 'all_records',
+                      child: Text(
+                        'Submitted + draft records: ${_number(metrics, 'submitted_report_count') + _number(metrics, 'draft_reports')}',
                       ),
                     ),
-                    ListTile(
-                      title: const Text('Representatives'),
-                      trailing: Text('${_representatives.length}'),
+                    SummaryHelp(
+                      id: 'representatives',
+                      child: Text(
+                        'Representatives: ${_representatives.length}',
+                      ),
                     ),
-                    Text(
-                      'No recorded visit for ${_coverage['not_visited_days']} days: ${_coverage['no_recorded_for_days']} • No recorded history: ${_coverage['no_recorded_reports']}',
+                    SummaryHelp(
+                      id: 'no_recorded_for_days',
+                      child: Text(
+                        'No recorded visit for ${_coverage['not_visited_days']} days: ${_coverage['no_recorded_for_days']}',
+                      ),
+                    ),
+                    SummaryHelp(
+                      id: 'no_recorded_reports',
+                      child: Text(
+                        'No recorded history: ${_coverage['no_recorded_reports']}',
+                      ),
                     ),
                     for (final row in (_data!['results'] as List))
-                      ListTile(
-                        title: Text('${row['representative_name']}'),
-                        subtitle: Text(
-                          '${row['manager_name'] ?? ''}\n${row['completed_reports_count']} reports • ${row['completed_visits_count']} visits • ${row['draft_reports_count']} drafts',
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SummaryHelp(
+                              id: 'rep_name',
+                              child: Text(
+                                '${row['representative_name'] ?? 'Name not available'}',
+                              ),
+                            ),
+                            SummaryHelp(
+                              id: 'manager',
+                              child: Text(
+                                'Manager: ${row['manager_name'] ?? 'Not available'}',
+                              ),
+                            ),
+                            SummaryHelp(
+                              id: 'rep_reports',
+                              child: Text(
+                                '${row['completed_reports_count']} reports',
+                              ),
+                            ),
+                            SummaryHelp(
+                              id: 'rep_visits',
+                              child: Text(
+                                '${row['completed_visits_count']} visits',
+                              ),
+                            ),
+                            SummaryHelp(
+                              id: 'rep_drafts',
+                              child: Text(
+                                '${row['draft_reports_count']} drafts',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                   ],
                 ),
                 ExpansionTile(
                   key: const PageStorageKey('summary-help'),
-                  title: const Text('How visits are counted'),
+                  title: const SummaryHelp(
+                    id: 'counting',
+                    child: Text('How visits are counted'),
+                  ),
                   children: const [
                     Padding(
                       padding: EdgeInsets.all(12),
-                      child: Text(
-                        'Submitted reports represent workflow visits, not independently verified physical visits. Reports for the same customer type, customer ID, effective report-owner representative and visit date count as one visit. Raw reports are counted separately. Gifts are excluded. Reports without exactly one linked customer or a resolvable owner remain in raw in-range totals but are excluded from visits. Missing dates and owners are never fabricated. Weeks run Monday to Sunday, clipped to the selected period.',
+                      child: SummaryHelp(
+                        id: 'counting_note',
+                        child: Text(
+                          'Submitted reports represent workflow visits, not independently verified physical visits. Reports for the same customer type, customer ID, effective report-owner representative and visit date count as one visit. Raw reports are counted separately. Gifts are excluded. Reports without exactly one linked customer or a resolvable owner remain in raw in-range totals but are excluded from visits. Missing dates and owners are never fabricated. Weeks run Monday to Sunday, clipped to the selected period.',
+                        ),
                       ),
                     ),
                   ],
@@ -672,9 +929,15 @@ class _AdminMonthlySummaryPageState extends State<AdminMonthlySummaryPage>
               ],
               TabBar(
                 controller: _tabs,
-                tabs: const [
-                  Tab(text: 'Activity'),
-                  Tab(text: 'Coverage'),
+                tabs: [
+                  Tab(
+                    height: 64 * MediaQuery.textScalerOf(context).scale(1),
+                    child: SummaryHelp(id: 'activity', child: Text('Activity')),
+                  ),
+                  Tab(
+                    height: 64 * MediaQuery.textScalerOf(context).scale(1),
+                    child: SummaryHelp(id: 'coverage', child: Text('Coverage')),
+                  ),
                 ],
                 onTap: (tab) {
                   setState(() => _tab = tab);
