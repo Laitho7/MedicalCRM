@@ -913,6 +913,7 @@ class DoctorListCreateView(generics.ListCreateAPIView):
     serializer_class = DoctorSerializer
     permission_classes = [DoctorAccessPermission]
     pagination_class = OptionalCRMPageNumberPagination
+    customer_classification_ordering = True
 
     filter_backends = [
         SmartSearchFilter,
@@ -964,7 +965,14 @@ class DoctorListCreateView(generics.ListCreateAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        ).prefetch_related("related_pharmacies__area")
+        ).prefetch_related(
+            Prefetch(
+                "related_pharmacies",
+                queryset=Pharmacy.objects.select_related(
+                    "area", "representative", "representative__manager"
+                ),
+            )
+        )
 
         if role == "general_manager":
             scoped = queryset
@@ -997,7 +1005,14 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        ).prefetch_related("related_pharmacies__area")
+        ).prefetch_related(
+            Prefetch(
+                "related_pharmacies",
+                queryset=Pharmacy.objects.select_related(
+                    "area", "representative", "representative__manager"
+                ),
+            )
+        )
         if role == "general_manager":
             scoped = queryset
 
@@ -1024,6 +1039,7 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
     serializer_class = PharmacySerializer
     permission_classes = [PharmacyAccessPermission]
     pagination_class = OptionalCRMPageNumberPagination
+    customer_classification_ordering = True
 
     filter_backends = [
         SmartSearchFilter,
@@ -1076,7 +1092,14 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
             "representative__user",
             "representative__manager",
             "area",
-        ).prefetch_related("related_doctors__area")
+        ).prefetch_related(
+            Prefetch(
+                "related_doctors",
+                queryset=Doctor.objects.select_related(
+                    "area", "representative", "representative__manager"
+                ),
+            )
+        )
 
         if role == "general_manager":
             scoped = queryset
@@ -1111,7 +1134,14 @@ class PharmacyDetailView(
             "representative__user",
             "representative__manager",
             "area",
-        ).prefetch_related("related_doctors__area")
+        ).prefetch_related(
+            Prefetch(
+                "related_doctors",
+                queryset=Doctor.objects.select_related(
+                    "area", "representative", "representative__manager"
+                ),
+            )
+        )
         if role == "general_manager":
             return queryset
 

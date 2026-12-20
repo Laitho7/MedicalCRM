@@ -2485,7 +2485,16 @@ class _PharmacistDetailsPageState extends State<PharmacistDetailsPage> {
                           contentPadding: EdgeInsets.zero,
                           title: Text(related['name']?.toString() ?? '-'),
                           subtitle: Text(
-                            related['area_name']?.toString() ?? '',
+                            [
+                              if (related['classification'] != null ||
+                                  related['rating'] != null)
+                                'Classification: ${ratingDisplayLabel(related['classification'] ?? related['rating'])}',
+                              if (related['specialty'] != null &&
+                                  related['specialty'].toString().trim().isNotEmpty)
+                                'Specialty: ${related['specialty']}',
+                              if (related['area_name'] != null)
+                                'Area: ${related['area_name']}',
+                            ].join('\n'),
                           ),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => Navigator.push(
@@ -13022,6 +13031,7 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
+          key: const ValueKey('management-customer-results'),
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [

@@ -4,8 +4,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:frontend/core/api_client.dart';
 import 'package:frontend/main.dart';
+
+http.Response _json(int status, Object body) =>
+    http.Response(jsonEncode(body), status);
 
 class _ManagementApiClient extends http.BaseClient {
   final List<Uri> requests = [];
@@ -289,6 +293,205 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
       }
+    },
+  );
+
+  testWidgets('classification sorting uses the server global order', (
+    tester,
+  ) async {
+    final originalClient = apiClient;
+    final requests = <Uri>[];
+    final sortedDoctors = [
+      {'id': 11, 'name': 'Aplus Alpha', 'rating': 'A+'},
+      {'id': 12, 'name': 'A Doctor', 'rating': 'A'},
+      {'id': 13, 'name': 'B Doctor', 'rating': 'B'},
+      {'id': 14, 'name': 'C Doctor', 'rating': 'C'},
+      {'id': 15, 'name': 'Unrated Doctor', 'rating': ''},
+    ];
+    apiClient = ApiClient(
+      client: MockClient((request) async {
+        requests.add(request.url);
+        if (request.url.path.endsWith('/doctors/')) {
+          final ordered = request.url.queryParameters['ordering'] == 'rating';
+          final rows = ordered
+              ? sortedDoctors
+              : [...sortedDoctors.reversed];
+          return _json(200, {
+            'count': rows.length,
+            'results': rows,
+          });
+        }
+        if (request.url.path.endsWith('/pharmacies/')) {
+          return _json(200, {'count': 0, 'results': []});
+        }
+        if (request.url.path.endsWith('/representatives/') ||
+            request.url.path.endsWith('/areas/')) {
+          return _json(200, {'count': 0, 'results': []});
+        }
+        return _json(200, []);
+      }),
+    );
+    await tester.binding.setSurfaceSize(const Size(1200, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() {
+      apiClient.close();
+      apiClient = originalClient;
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: AdminEntitiesPage(role: 'general_manager')),
+    );
+    await tester.pumpAndSettle();
+    final managementList = find.byKey(
+      const ValueKey('management-customer-results'),
+    );
+    expect(managementList, findsOneWidget);
+    final managementScrollable = find.descendant(
+      of: managementList,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable &&
+            widget.axisDirection == AxisDirection.down,
+      ),
+    );
+    expect(managementScrollable, findsOneWidget);
+    // ListView lazily builds this control below the filter controls. Open the
+    // actual list position first, then interact with its rendered label.
+    final sortLabel = find.text('Sort by');
+    await tester.dragUntilVisible(
+      sortLabel,
+      managementScrollable,
+      const Offset(0, -300),
+      maxIteration: 20,
+    );
+    expect(sortLabel, findsOneWidget);
+    final sortField = find.ancestor(
+      of: sortLabel,
+      matching: find.byType(DropdownButtonFormField<String>),
+    );
+    expect(sortField, findsOneWidget);
+    final sortDropdown = find.descendant(
+      of: sortField,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is DropdownButton<String> && widget.value == 'name',
+      ),
+    );
+    expect(sortDropdown, findsOneWidget);
+    await tester.tap(sortDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Classification').last);
+    await tester.pumpAndSettle();
+
+    final sortRequest = requests.lastWhere(
+      (uri) => uri.path.endsWith('/doctors/'),
+    );
+    expect(sortRequest.queryParameters['ordering'], 'rating');
+    tester.state<ScrollableState>(managementScrollable).position.jumpTo(0);
+    await tester.pump();
+    for (final doctor in sortedDoctors) {
+      final name = doctor['name'] as String;
+      final customer = find.text(name);
+      if (customer.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          customer,
+          300,
+          maxScrolls: 20,
+          scrollable: managementScrollable,
+        );
+      }
+      expect(customer, findsOneWidget);
+    }
+    final customerPositions = [
+      for (final doctor in sortedDoctors)
+        tester.getTopLeft(find.text(doctor['name'] as String)).dy,
+    ];
+    for (var i = 1; i < customerPositions.length; i++) {
+      expect(
+        customerPositions[i - 1],
+        lessThan(customerPositions[i]),
+        reason: 'classification order must be A+, A, B, C, Unrated',
+      );
+    }
+  });
+
+  testWidgets(
+    'pharmacy detail shows multiple backend-authorized doctors and navigates to one',
+    (tester) async {
+      final originalClient = apiClient;
+      final requestedPaths = <String>[];
+      apiClient = ApiClient(
+        client: MockClient((request) async {
+          requestedPaths.add(request.url.path);
+          if (request.url.path.endsWith('/pharmacies/2/')) {
+            return _json(200, {
+              'id': 2,
+              'name': 'Central Pharmacy',
+              'rating': 'A',
+              'area_name': 'Central',
+              // The backend has already removed the unauthorized doctor.
+              'related_doctors': [
+                {
+                  'id': 10,
+                  'name': 'Visible Doctor One',
+                  'classification': 'A+',
+                  'specialty': 'Cardiology',
+                  'area_name': 'Central',
+                },
+                {
+                  'id': 11,
+                  'name': 'Visible Doctor Two',
+                  'classification': 'B',
+                  'specialty': 'Dermatology',
+                  'area_name': 'North',
+                },
+              ],
+            });
+          }
+          if (request.url.path.endsWith('/doctors/10/')) {
+            return _json(200, {
+              'id': 10,
+              'name': 'Visible Doctor One',
+              'specialty': 'Cardiology',
+              'rating': 'A+',
+              'related_pharmacies': [],
+            });
+          }
+          return _json(200, []);
+        }),
+      );
+      addTearDown(() {
+        apiClient.close();
+        apiClient = originalClient;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: PharmacistDetailsPage(
+            pharmacyId: 2,
+            pharmacistName: 'Central Pharmacy',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Visible Doctor One'), findsOneWidget);
+      expect(find.text('Visible Doctor Two'), findsOneWidget);
+      expect(find.text('Unauthorized Doctor'), findsNothing);
+      expect(find.textContaining('Specialty: Cardiology'), findsOneWidget);
+
+      final visibleDoctorOne = find.text('Visible Doctor One');
+      await tester.ensureVisible(visibleDoctorOne);
+      await tester.pumpAndSettle();
+      await tester.tap(visibleDoctorOne);
+      await tester.pumpAndSettle();
+      expect(find.byType(DoctorDetailsPage), findsOneWidget);
+      final doctorDetails = tester.widget<DoctorDetailsPage>(
+        find.byType(DoctorDetailsPage),
+      );
+      expect(doctorDetails.doctorId, 10);
+      expect(
+        requestedPaths.any((path) => path.endsWith('/doctors/10/')),
+        isTrue,
+      );
     },
   );
 }

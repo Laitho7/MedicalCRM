@@ -48,6 +48,39 @@ def get_user_role_for_serializer(user):
 
     return None
 
+
+def _visible_related_customers(serializer, objects):
+    """Filter prefetched relationship rows using the existing object scope."""
+    request = serializer.context.get("request")
+    if not request:
+        return list(objects)
+    role = get_user_role_for_serializer(request.user)
+    if role in {"general_manager", "report_monitor"}:
+        visible = objects
+    elif role == "representative":
+        visible = [
+            item for item in objects
+            if item.representative and item.representative.user_id == request.user.id
+        ]
+    elif role == "manager":
+        manager = request.user.manager_profile
+        governorates = set(manager.governorate_scopes.values_list("governorate", flat=True))
+        visible = [
+            item for item in objects
+            if item.representative and (
+                item.representative.manager_id == manager.id
+                or item.representative.governorate in governorates
+            )
+        ]
+    else:
+        visible = []
+    # A ManyToMany normally de-duplicates rows; keep this guard for legacy or
+    # custom prefetched data and preserve the first meaningful relationship.
+    unique = {}
+    for item in visible:
+        unique.setdefault(item.pk, item)
+    return list(unique.values())
+
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     role = serializers.SerializerMethodField()
@@ -642,9 +675,16 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
     def get_related_pharmacies(self, obj):
         if "related_pharmacies" not in getattr(obj, "_prefetched_objects_cache", {}) and not self.context.get("request"):
             return []
+        pharmacies = _visible_related_customers(self, obj.related_pharmacies.all())
         return [
-            {"id": pharmacy.id, "name": pharmacy.name, "area_name": pharmacy.area.name if pharmacy.area else None, "rating": pharmacy.rating}
-            for pharmacy in obj.related_pharmacies.all()
+            {
+                "id": pharmacy.id,
+                "name": pharmacy.name,
+                "area_name": pharmacy.area.name if pharmacy.area else None,
+                "rating": pharmacy.rating,
+                "classification": pharmacy.rating,
+            }
+            for pharmacy in pharmacies
         ]
 
     def validate_representative(self, representative):
@@ -859,9 +899,17 @@ class PharmacySerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSer
     def get_related_doctors(self, obj):
         if "related_doctors" not in getattr(obj, "_prefetched_objects_cache", {}) and not self.context.get("request"):
             return []
+        doctors = _visible_related_customers(self, obj.related_doctors.all())
         return [
-            {"id": doctor.id, "name": doctor.name, "area_name": doctor.area.name if doctor.area else None, "rating": doctor.rating}
-            for doctor in obj.related_doctors.all()
+            {
+                "id": doctor.id,
+                "name": doctor.name,
+                "area_name": doctor.area.name if doctor.area else None,
+                "rating": doctor.rating,
+                "classification": doctor.rating,
+                "specialty": doctor.specialty,
+            }
+            for doctor in doctors
         ]
 
     def validate_representative(self, representative):

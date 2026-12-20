@@ -208,13 +208,24 @@ class SmartSearchFilter(filters.BaseFilterBackend):
             default=Value(5),
             output_field=IntegerField(),
         )
-        return queryset.alias(_smart_search_applied=Value(raw)).annotate(_smart_search_rank=rank).order_by("_smart_search_rank", *getattr(view, "ordering", ["id"]))
+        queryset = queryset.alias(_smart_search_applied=Value(raw)).annotate(_smart_search_rank=rank)
+        # An explicitly selected classification sort is a user-directed
+        # primary order.  Leave the rank annotation available for diagnostics,
+        # but let StableOrderingFilter apply the global classification order.
+        if _classification_ordering_requested(request, view):
+            return queryset
+        return queryset.order_by("_smart_search_rank", *getattr(view, "ordering", ["id"]))
 
     search_param = "search"
 
 
 class StableOrderingFilter(filters.OrderingFilter):
     """Keep pagination deterministic when a user selects a non-unique field."""
+
+    def filter_queryset(self, request, queryset, view):
+        if _classification_ordering_requested(request, view):
+            return classification_ordering(queryset, request)
+        return super().filter_queryset(request, queryset, view)
 
     def get_ordering(self, request, queryset, view):
         ordering = list(super().get_ordering(request, queryset, view) or [])
@@ -223,6 +234,36 @@ class StableOrderingFilter(filters.OrderingFilter):
         if not any(item.lstrip("-") == "id" for item in ordering):
             ordering.append("id")
         return ordering
+
+
+def _classification_ordering_requested(request, view):
+    """Return whether a customer list explicitly requested classification order."""
+    if not getattr(view, "customer_classification_ordering", False):
+        return False
+    raw = request.query_params.get("ordering", "")
+    first = raw.split(",", 1)[0].strip()
+    return first.lstrip("-") == "rating"
+
+
+def classification_ordering(queryset, request):
+    """Apply the complete, deterministic customer classification ordering."""
+    raw = request.query_params.get("ordering", "")
+    descending = raw.split(",", 1)[0].strip().startswith("-")
+    direction = "-" if descending else ""
+    rank = Case(
+        When(rating="A+", then=Value(0)),
+        When(rating="A", then=Value(1)),
+        When(rating="B", then=Value(2)),
+        When(rating="C", then=Value(3)),
+        # Null and legacy blank values are intentionally both Unrated.
+        default=Value(4),
+        output_field=IntegerField(),
+    )
+    return queryset.annotate(_classification_order=rank).order_by(
+        f"{direction}_classification_order",
+        f"{direction}name",
+        f"{direction}id",
+    )
 
 
 def normalize_area_name(value: object) -> str:
