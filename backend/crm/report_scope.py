@@ -203,14 +203,15 @@ def apply_report_request_filters(
 
     search = request.query_params.get("search", "").strip()
     if search:
-        queryset = queryset.filter(
-            Q(report__icontains=search)
-            | Q(doctor__name__icontains=search)
-            | Q(pharmacy__name__icontains=search)
-            | Q(visit_date__icontains=search)
-            | Q(representative__user__username__icontains=search)
-            | Q(representative__user__first_name__icontains=search)
-            | Q(representative__user__last_name__icontains=search)
+        from types import SimpleNamespace
+        from .smart_search import SmartSearchFilter
+        # Lists, counters and bulk actions must use the same search predicate.
+        queryset = SmartSearchFilter().filter_queryset(
+            request, queryset, SimpleNamespace(search_fields=[
+                'report', 'doctor__name', 'pharmacy__name', 'visit_date',
+                'representative__user__username', 'representative__user__first_name',
+                'representative__user__last_name',
+            ], ordering=['id']),
         )
 
     return queryset.distinct()

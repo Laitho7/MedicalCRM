@@ -10,6 +10,7 @@ import 'core/reference_data_cache.dart';
 import 'core/paged_response.dart';
 import 'core/report_state_merge.dart';
 import 'core/report_request_gate.dart';
+import 'core/search_normalization.dart';
 import 'features/report_history/report_history_models.dart';
 import 'features/report_history/report_history_page.dart';
 import 'features/gift_history/gift_history_models.dart';
@@ -1968,21 +1969,17 @@ class _DoctorListPageState extends State<DoctorListPage> {
         : isLoadingPharmacies;
     final currentTabError = selectedTab == 0 ? doctorsError : pharmaciesError;
 
-    final query = searchText.trim().toLowerCase();
+    final query = normalizeSmartSearch(searchText);
 
     final filteredList = currentList
         .where(
-          (item) =>
-              [
+          (item) => smartSearchMatches([
             item['name'],
             item['area_name'],
             item['representative_name'],
             item['operational_status'],
             item['operational_status_note'],
-                  ]
-                  .map((v) => (v ?? '').toString().toLowerCase())
-                  .join(' ')
-                  .contains(query),
+          ], query),
         )
         .toList();
 
@@ -5438,15 +5435,15 @@ class _NotSupportiveDoctorsPageState extends State<NotSupportiveDoctorsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final query = search.trim().toLowerCase();
+    final query = normalizeSmartSearch(search);
     final filtered = doctors.where((doctor) {
       final searchable = [
         doctor['name'],
         doctor['specialty'],
         doctor['area_name'],
         doctor['not_supportive_reason'],
-      ].map((value) => value?.toString().toLowerCase() ?? '').join(' ');
-      return searchable.contains(query);
+      ];
+      return smartSearchMatches(searchable, query);
     }).toList();
 
     return Scaffold(
@@ -6655,13 +6652,15 @@ class _AdminManagersPageState extends State<AdminManagersPage> {
   }
 
   List<Map<String, dynamic>> get filteredManagers {
-    final query = searchText.trim().toLowerCase();
+    final query = normalizeSmartSearch(searchText);
     if (query.isEmpty) return managers;
 
     return managers.where((manager) {
-      return manager['full_name'].toString().toLowerCase().contains(query) ||
-          manager['username'].toString().toLowerCase().contains(query) ||
-          manager['email'].toString().toLowerCase().contains(query);
+      return smartSearchMatches([
+        manager['full_name'],
+        manager['username'],
+        manager['email'],
+      ], query);
     }).toList();
   }
 
@@ -7770,7 +7769,7 @@ class _AdminRepresentativesPageState extends State<AdminRepresentativesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final query = searchText.trim().toLowerCase();
+    final query = normalizeSmartSearch(searchText);
 
     final filteredRepresentatives = representatives.where((representative) {
       final searchable = [
@@ -10750,7 +10749,7 @@ class _AdminLeavesPageState extends State<AdminLeavesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final query = searchText.trim().toLowerCase();
+    final query = normalizeSmartSearch(searchText);
     final filtered = leaves.where((leave) {
       final status = _adminLeaveStatus(leave);
       final matchesStatus = selectedStatus == 'All' || status == selectedStatus;
@@ -11550,7 +11549,7 @@ class _AdminAllGiftsPageState extends State<AdminAllGiftsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final query = search.trim().toLowerCase();
+    final query = normalizeSmartSearch(search);
     final filtered = gifts.where((gift) {
       final matchesStatus = status == 'all' || gift['status'] == status;
       final matchesRepresentative =
@@ -12664,11 +12663,77 @@ class AdminEntitiesPage extends StatefulWidget {
 }
 
 class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
-  List<Map<String, dynamic>> entities = [], representatives = [];
+  List<Map<String, dynamic>> entities = [], representatives = [], areas = [];
+  int serverDoctorTotal = 0, serverPharmacyTotal = 0;
   bool loading = true;
   String? error;
-  String type = 'All', support = 'All', search = '', operationalStatus = 'All';
-  int? representativeId;
+  String type = 'All',
+      support = 'All',
+      search = '',
+      operationalStatus = 'All',
+      classification = 'All',
+      governorate = 'All',
+      withoutVisitDays = 'All',
+      ordering = 'name';
+  String draftSupport = 'All',
+      draftOperationalStatus = 'All',
+      draftGovernorate = 'All',
+      draftWithoutVisitDays = 'All';
+  String draftSpecialty = '',
+      draftNonSupportiveReason = '',
+      draftLastVisitFrom = '',
+      draftLastVisitTo = '',
+      draftCustomOverdue = '',
+      draftReportStart = '',
+      draftReportEnd = '',
+      draftMinReports = '',
+      draftMaxReports = '';
+  String specialty = '',
+      nonSupportiveReason = '',
+      lastVisitFrom = '',
+      lastVisitTo = '',
+      customOverdue = '',
+      reportStart = '',
+      reportEnd = '',
+      minReports = '',
+      maxReports = '';
+  bool? draftSocialInterest,
+      draftHasPhone,
+      draftHasAddress,
+      draftHasLinked,
+      draftNoVisitHistory;
+  bool? socialInterest, hasPhone, hasAddress, hasLinked, noVisitHistory;
+  Set<String> draftClassifications = {}, appliedClassifications = {};
+  int get activeFilterCount => [
+    type != 'All',
+    support != 'All',
+    operationalStatus != 'All',
+    governorate != 'All',
+    representativeIds.isNotEmpty,
+    areaIds.isNotEmpty,
+    appliedClassifications.isNotEmpty,
+    withoutVisitDays != 'All',
+    specialty.isNotEmpty,
+    nonSupportiveReason.isNotEmpty,
+    lastVisitFrom.isNotEmpty,
+    lastVisitTo.isNotEmpty,
+    customOverdue.isNotEmpty,
+    reportStart.isNotEmpty,
+    reportEnd.isNotEmpty,
+    minReports.isNotEmpty,
+    maxReports.isNotEmpty,
+    socialInterest != null,
+    hasPhone != null,
+    hasAddress != null,
+    hasLinked != null,
+    noVisitHistory != null,
+  ].where((v) => v).length;
+  int? representativeId, areaId;
+  Set<int> representativeIds = {}, areaIds = {};
+  final _searchController = TextEditingController();
+  Timer? _searchDebounce;
+  int _loadGeneration = 0;
+  bool showAdvancedFilters = false;
   bool get canCreate => widget.role == 'general_manager';
   @override
   void initState() {
@@ -12676,28 +12741,92 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     setState(() {
       loading = true;
       error = null;
     });
     try {
+      final query = <String>[
+        'page=1',
+        'page_size=100',
+        if (normalizeSmartSearch(search).isNotEmpty)
+          'search=${Uri.encodeQueryComponent(search.trim())}',
+        if (support != 'All') 'is_supportive=${support == 'Supportive'}',
+        if (operationalStatus != 'All')
+          'operational_status=${Uri.encodeQueryComponent(operationalStatus)}',
+        if (appliedClassifications.isNotEmpty)
+          'classification=${Uri.encodeQueryComponent(appliedClassifications.join(','))}',
+        if (representativeIds.isNotEmpty)
+          'representative=${representativeIds.join(',')}',
+        if (areaIds.isNotEmpty) 'area=${areaIds.join(',')}',
+        if (governorate != 'All')
+          'governorate=${Uri.encodeQueryComponent(governorate)}',
+        if (withoutVisitDays != 'All' && customOverdue.isEmpty)
+          'without_visit_days=$withoutVisitDays',
+        if (customOverdue.isNotEmpty)
+          'overdue_days=${Uri.encodeQueryComponent(customOverdue)}',
+        if (specialty.isNotEmpty)
+          'specialty=${Uri.encodeQueryComponent(specialty)}',
+        if (nonSupportiveReason.isNotEmpty)
+          'not_supportive_reason=${Uri.encodeQueryComponent(nonSupportiveReason)}',
+        if (socialInterest != null)
+          'interested_in_social_media=$socialInterest',
+        if (hasPhone != null) 'has_phone=$hasPhone',
+        if (hasAddress != null) 'has_address=$hasAddress',
+        if (hasLinked != null) 'has_linked_customers=$hasLinked',
+        if (noVisitHistory != null) 'no_visit_history=$noVisitHistory',
+        if (lastVisitFrom.isNotEmpty)
+          'last_visit_after=${Uri.encodeQueryComponent(lastVisitFrom)}',
+        if (lastVisitTo.isNotEmpty)
+          'last_visit_before=${Uri.encodeQueryComponent(lastVisitTo)}',
+        if (reportStart.isNotEmpty)
+          'report_start=${Uri.encodeQueryComponent(reportStart)}',
+        if (reportEnd.isNotEmpty)
+          'report_end=${Uri.encodeQueryComponent(reportEnd)}',
+        if (minReports.isNotEmpty) 'min_report_count=$minReports',
+        if (maxReports.isNotEmpty) 'max_report_count=$maxReports',
+        if (ordering != 'name')
+          'ordering=${Uri.encodeQueryComponent(ordering)}',
+      ].join('&');
+      final suffix = query.isEmpty ? '' : '?$query';
       final responses = await Future.wait([
-        apiClient.get('/doctors/'),
-        apiClient.get('/pharmacies/'),
+        apiClient.get('/doctors/$suffix'),
+        apiClient.get('/pharmacies/$suffix'),
         apiClient.get('/representatives/'),
+        apiClient.get('/areas/'),
       ]);
       if (responses.any((r) => r.statusCode != 200)) throw Exception();
+      final doctorPayload = _decodeApiJson(responses[0].body);
+      final pharmacyPayload = _decodeApiJson(responses[1].body);
+      final doctorMap = doctorPayload is Map
+          ? Map<String, dynamic>.from(doctorPayload)
+          : const <String, dynamic>{};
+      final pharmacyMap = pharmacyPayload is Map
+          ? Map<String, dynamic>.from(pharmacyPayload)
+          : const <String, dynamic>{};
       final doctors = _decodeApiList(
-        _decodeApiJson(responses[0].body),
+        doctorPayload,
         allowWrappedResults: true,
       ).map((e) => {...e, '_entity_type': 'Doctor'});
       final pharmacies = _decodeApiList(
-        _decodeApiJson(responses[1].body),
+        pharmacyPayload,
         allowWrappedResults: true,
       ).map((e) => {...e, '_entity_type': 'Pharmacy'});
       final reps = _decodeApiList(
         _decodeApiJson(responses[2].body),
+        allowWrappedResults: true,
+      );
+      final loadedAreas = _decodeApiList(
+        _decodeApiJson(responses[3].body),
         allowWrappedResults: true,
       );
       for (final entity in [...doctors, ...pharmacies]) {
@@ -12706,18 +12835,25 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
           throw const ApiResponseFormatException();
         }
       }
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         entities = [...doctors, ...pharmacies];
+        serverDoctorTotal = _asInt(doctorMap['count']) ?? doctors.length;
+        serverPharmacyTotal = _asInt(pharmacyMap['count']) ?? pharmacies.length;
         representatives = reps;
+        areas = loadedAreas;
         if (representativeId != null &&
             !reps.any((r) => _asInt(r['id']) == representativeId)) {
           representativeId = null;
         }
+        if (areaId != null &&
+            !loadedAreas.any((area) => _asInt(area['id']) == areaId)) {
+          areaId = null;
+        }
         loading = false;
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           loading = false;
           error = 'Could not load doctors and pharmacies.';
@@ -12726,36 +12862,29 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
     }
   }
 
-  List<Map<String, dynamic>> get filtered {
-    final q = search.trim().toLowerCase();
-    return entities.where((e) {
-      final matchesType = type == 'All' || e['_entity_type'] == type;
-      final matchesSupport =
-          support == 'All' ||
-          (support == 'Supportive') == (e['is_supportive'] == true);
-      final matchesRep =
-          representativeId == null ||
-          _asInt(e['representative']) == representativeId;
-      final matchesOperationalStatus =
-          operationalStatus == 'All' ||
-          e['operational_status'] == operationalStatus;
-      final haystack = [
-        e['name'],
-        e['area_name'],
-        e['representative_name'],
-        e['specialty'],
-        e['pharmacist_name'],
-        e['phone'],
-        e['address'],
-        e['operational_status'],
-        e['operational_status_note'],
-      ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
-      return matchesType &&
-          matchesSupport &&
-          matchesRep &&
-          matchesOperationalStatus &&
-          haystack.contains(q);
-    }).toList();
+  // Search and customer predicates are applied by the authorized server query.
+  // Re-filtering a page locally can hide valid matches and disagree with count.
+  List<Map<String, dynamic>> get filtered => entities
+      .where((e) => type == 'All' || e['_entity_type'] == type)
+      .toList();
+
+  Widget _responsiveFilterRow({required List<Widget> children}) {
+    final narrow =
+        MediaQuery.sizeOf(context).width < 600 ||
+        MediaQuery.textScalerOf(context).scale(14) > 20;
+    if (!narrow) return Row(children: children);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final child in children)
+          if (child is Expanded)
+            child.child
+          else if (child is SizedBox)
+            const SizedBox(height: 8)
+          else
+            child,
+      ],
+    );
   }
 
   Future<void> _add() async {
@@ -12798,9 +12927,86 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
     );
   }
 
+  Widget _boolFilterChip(
+    String label,
+    bool? value,
+    ValueChanged<bool?> onChanged,
+  ) => FilterChip(
+    label: Text(value == null ? label : '$label: ${value ? 'Yes' : 'No'}'),
+    selected: value != null,
+    onSelected: (selected) => onChanged(selected ? true : null),
+  );
+
+  Future<void> _chooseCustomerIds({required bool representativesChoice}) async {
+    final source = representativesChoice ? representatives : areas;
+    final selected = <int>{
+      ...(representativesChoice ? representativeIds : areaIds),
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(representativesChoice ? 'Representatives' : 'Areas'),
+          content: SizedBox(
+            width: 420,
+            child: ListView(
+              shrinkWrap: true,
+              children: source.map((item) {
+                final id = _asInt(item['id']);
+                if (id == null) return const SizedBox.shrink();
+                final label = representativesChoice
+                    ? _representativeDisplayName(item)
+                    : (item['name']?.toString() ?? '-');
+                return CheckboxListTile(
+                  value: selected.contains(id),
+                  title: Text(label),
+                  onChanged: (value) => setDialogState(
+                    () =>
+                        value == true ? selected.add(id) : selected.remove(id),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                setState(() {
+                  if (representativesChoice) {
+                    representativeIds = {...selected};
+                    representativeId = selected.length == 1
+                        ? selected.first
+                        : null;
+                  } else {
+                    areaIds = {...selected};
+                    areaId = selected.length == 1 ? selected.first : null;
+                  }
+                });
+                Navigator.pop(dialogContext);
+                _load();
+              },
+              child: const Text('Apply'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = filtered;
+    final availableGovernorates =
+        areas
+            .map((area) => area['governorate']?.toString())
+            .whereType<String>()
+            .toSet()
+            .toList()
+          ..sort();
     return Scaffold(
       appBar: AppBar(
         title: const Text('Doctors & Pharmacies'),
@@ -12813,128 +13019,689 @@ class _AdminEntitiesPageState extends State<AdminEntitiesPage> {
             ),
         ],
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : error != null
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(error!),
-                  const SizedBox(height: 12),
-                  FilledButton(onPressed: _load, child: const Text('Retry')),
-                ],
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextField(
+              key: const ValueKey('management-search'),
+              controller: _searchController,
+              decoration: const InputDecoration(
+                labelText: 'Search',
+                hintText: 'Name, area, representative, phone or address',
+                prefixIcon: Icon(Icons.search),
+                border: OutlineInputBorder(),
               ),
-            )
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                children: [
-                  TextField(
-                    decoration: const InputDecoration(
-                      labelText: 'Search',
-                      hintText: 'Name, area, representative, phone or address',
-                      prefixIcon: Icon(Icons.search),
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (v) => setState(() => search = v),
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'All', label: Text('All')),
-                      ButtonSegment(value: 'Doctor', label: Text('Doctors')),
-                      ButtonSegment(
-                        value: 'Pharmacy',
-                        label: Text('Pharmacies'),
-                      ),
-                    ],
-                    selected: {type},
-                    onSelectionChanged: (v) => setState(() => type = v.first),
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'All', label: Text('All Status')),
-                      ButtonSegment(
-                        value: 'Supportive',
-                        label: Text('Supportive'),
-                      ),
-                      ButtonSegment(
-                        value: 'Not Supportive',
-                        label: Text('Not Supportive'),
-                      ),
-                    ],
-                    selected: {support},
-                    onSelectionChanged: (v) =>
-                        setState(() => support = v.first),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int?>(
-                    initialValue: representativeId,
-                    decoration: const InputDecoration(
-                      labelText: 'Representative',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('All Representatives'),
-                      ),
-                      ...representatives.map(
-                        (r) => DropdownMenuItem<int?>(
-                          value: _asInt(r['id']),
-                          child: Text(_representativeDisplayName(r)),
-                        ),
-                      ),
-                    ],
-                    onChanged: (v) => setState(() => representativeId = v),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: operationalStatus,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Operational status',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem(value: 'All', child: Text('All')),
-                      ...operationalStatusValues.map(
-                        (status) => DropdownMenuItem(
-                          value: status,
-                          child: Text(operationalStatusLabel(status)),
-                        ),
-                      ),
-                    ],
-                    onChanged: (v) =>
-                        setState(() => operationalStatus = v ?? 'All'),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    '${items.length} Results',
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (items.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Center(child: Text('No results found')),
-                      ),
-                    )
-                  else
-                    ...items.map(
-                      (e) => AdminEntityCard(entity: e, onTap: () => _open(e)),
-                    ),
-                ],
+              onChanged: (v) {
+                ++_loadGeneration;
+                setState(() => search = v);
+                _searchDebounce?.cancel();
+                _searchDebounce = Timer(
+                  const Duration(milliseconds: 300),
+                  _load,
+                );
+              },
+            ),
+            Text(
+              '${type == 'Doctor'
+                  ? serverDoctorTotal
+                  : type == 'Pharmacy'
+                  ? serverPharmacyTotal
+                  : serverDoctorTotal + serverPharmacyTotal} Results',
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            SizedBox(
+              height: 4,
+              child: loading ? const LinearProgressIndicator() : null,
+            ),
+            if (error != null) ...[
+              Text(error!),
+              TextButton(onPressed: _load, child: const Text('Retry')),
+            ],
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () =>
+                    setState(() => showAdvancedFilters = !showAdvancedFilters),
+                icon: Icon(
+                  showAdvancedFilters ? Icons.expand_less : Icons.tune,
+                ),
+                label: const Text('Advanced Filters'),
               ),
             ),
+            if (showAdvancedFilters) ...[
+              const Text(
+                'Classification',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Wrap(
+                spacing: 8,
+                children: ['A+', 'A', 'B', 'C', 'UNRATED']
+                    .map(
+                      (value) => FilterChip(
+                        label: Text(value == 'UNRATED' ? 'Unrated' : value),
+                        selected: draftClassifications.contains(value),
+                        onSelected: (selected) => setState(
+                          () => selected
+                              ? draftClassifications.add(value)
+                              : draftClassifications.remove(value),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                itemHeight: null,
+                initialValue: draftWithoutVisitDays,
+                decoration: const InputDecoration(
+                  labelText: 'No qualifying visit for',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'All',
+                    child: Text('Any visit history'),
+                  ),
+                  DropdownMenuItem(value: '7', child: Text('7+ days')),
+                  DropdownMenuItem(value: '14', child: Text('14+ days')),
+                  DropdownMenuItem(value: '21', child: Text('21+ days')),
+                  DropdownMenuItem(value: '30', child: Text('30+ days')),
+                  DropdownMenuItem(value: '60', child: Text('60+ days')),
+                  DropdownMenuItem(value: '90', child: Text('90+ days')),
+                ],
+                onChanged: (v) {
+                  setState(() => draftWithoutVisitDays = v ?? 'All');
+                },
+              ),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Custom overdue days',
+                  border: OutlineInputBorder(),
+                ),
+                keyboardType: TextInputType.number,
+                onChanged: (v) => draftCustomOverdue = v.trim(),
+              ),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Doctor specialty',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (v) => draftSpecialty = v.trim(),
+              ),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: 'Non-supportive reason',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (v) => draftNonSupportiveReason = v.trim(),
+              ),
+              _responsiveFilterRow(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Last visit from',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) => draftLastVisitFrom = v.trim(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Last visit to',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) => draftLastVisitTo = v.trim(),
+                    ),
+                  ),
+                ],
+              ),
+              _responsiveFilterRow(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Report date from',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) => draftReportStart = v.trim(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Report date to',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) => draftReportEnd = v.trim(),
+                    ),
+                  ),
+                ],
+              ),
+              _responsiveFilterRow(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Min reports',
+                        border: OutlineInputBorder(),
+                      ),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => draftMinReports = v.trim(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Max reports',
+                        border: OutlineInputBorder(),
+                      ),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => draftMaxReports = v.trim(),
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  _boolFilterChip(
+                    'Social interest',
+                    draftSocialInterest,
+                    (v) => setState(() => draftSocialInterest = v),
+                  ),
+                  _boolFilterChip(
+                    'Phone present',
+                    draftHasPhone,
+                    (v) => setState(() => draftHasPhone = v),
+                  ),
+                  _boolFilterChip(
+                    'Address present',
+                    draftHasAddress,
+                    (v) => setState(() => draftHasAddress = v),
+                  ),
+                  _boolFilterChip(
+                    'Linked customer',
+                    draftHasLinked,
+                    (v) => setState(() => draftHasLinked = v),
+                  ),
+                  _boolFilterChip(
+                    'No qualifying history',
+                    draftNoVisitHistory,
+                    (v) => setState(() => draftNoVisitHistory = v),
+                  ),
+                ],
+              ),
+              _responsiveFilterRow(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () {
+                        setState(() {
+                          appliedClassifications = {...draftClassifications};
+                          classification = appliedClassifications.isEmpty
+                              ? 'All'
+                              : appliedClassifications.first;
+                          withoutVisitDays = draftWithoutVisitDays;
+                          specialty = draftSpecialty;
+                          nonSupportiveReason = draftNonSupportiveReason;
+                          customOverdue = draftCustomOverdue;
+                          lastVisitFrom = draftLastVisitFrom;
+                          lastVisitTo = draftLastVisitTo;
+                          reportStart = draftReportStart;
+                          reportEnd = draftReportEnd;
+                          minReports = draftMinReports;
+                          maxReports = draftMaxReports;
+                          socialInterest = draftSocialInterest;
+                          hasPhone = draftHasPhone;
+                          hasAddress = draftHasAddress;
+                          hasLinked = draftHasLinked;
+                          noVisitHistory = draftNoVisitHistory;
+                        });
+                        _load();
+                      },
+                      child: const Text('Apply Filters'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          draftClassifications.clear();
+                          appliedClassifications.clear();
+                          draftSupport = support = 'All';
+                          draftOperationalStatus = operationalStatus = 'All';
+                          draftGovernorate = governorate = 'All';
+                          draftWithoutVisitDays = withoutVisitDays = 'All';
+                          draftSpecialty = specialty = draftNonSupportiveReason = nonSupportiveReason = draftCustomOverdue = customOverdue = draftLastVisitFrom = lastVisitFrom =
+                              draftLastVisitTo = lastVisitTo = draftReportStart = reportStart =
+                                  draftReportEnd = reportEnd = draftMinReports =
+                                      minReports = draftMaxReports = maxReports = '';
+                          draftSocialInterest = socialInterest = draftHasPhone =
+                              hasPhone = draftHasAddress = hasAddress =
+                                  draftHasLinked = hasLinked =
+                                      draftNoVisitHistory = noVisitHistory =
+                                          null;
+                        });
+                        _load();
+                      },
+                      child: const Text('Reset Filters'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (activeFilterCount > 0)
+              Wrap(
+                spacing: 6,
+                children: [
+                  Chip(
+                    label: Text('$activeFilterCount active filters'),
+                    onDeleted: () {
+                      setState(() {
+                        appliedClassifications.clear();
+                        classification = type = support = operationalStatus =
+                            governorate = withoutVisitDays = 'All';
+                        representativeId = areaId = null;
+                        specialty = nonSupportiveReason = customOverdue =
+                            lastVisitFrom = lastVisitTo = reportStart =
+                                reportEnd = minReports = maxReports = '';
+                        socialInterest = hasPhone = hasAddress = hasLinked =
+                            noVisitHistory = null;
+                        draftClassifications.clear();
+                      });
+                      _load();
+                    },
+                  ),
+                  ...appliedClassifications.map(
+                    (value) => Chip(
+                      label: Text(value),
+                      onDeleted: () {
+                        setState(() => appliedClassifications.remove(value));
+                        _load();
+                      },
+                    ),
+                  ),
+                  if (type != 'All')
+                    Chip(
+                      label: Text(type),
+                      onDeleted: () => setState(() => type = 'All'),
+                    ),
+                  if (support != 'All')
+                    Chip(
+                      label: Text(support),
+                      onDeleted: () => setState(() => support = 'All'),
+                    ),
+                  if (operationalStatus != 'All')
+                    Chip(
+                      label: Text(operationalStatus),
+                      onDeleted: () =>
+                          setState(() => operationalStatus = 'All'),
+                    ),
+                  if (governorate != 'All')
+                    Chip(
+                      label: Text(governorate),
+                      onDeleted: () => setState(() => governorate = 'All'),
+                    ),
+                  if (representativeIds.isNotEmpty)
+                    Chip(
+                      label: Text(
+                        '${representativeIds.length} representatives',
+                      ),
+                      onDeleted: () {
+                        setState(() {
+                          representativeIds.clear();
+                          representativeId = null;
+                        });
+                        _load();
+                      },
+                    ),
+                  if (areaIds.isNotEmpty)
+                    Chip(
+                      label: Text('${areaIds.length} areas'),
+                      onDeleted: () {
+                        setState(() {
+                          areaIds.clear();
+                          areaId = null;
+                        });
+                        _load();
+                      },
+                    ),
+                  if (withoutVisitDays != 'All')
+                    Chip(
+                      label: Text('Overdue $withoutVisitDays days'),
+                      onDeleted: () => setState(() => withoutVisitDays = 'All'),
+                    ),
+                  if (customOverdue.isNotEmpty)
+                    Chip(
+                      label: Text('Custom overdue $customOverdue'),
+                      onDeleted: () => setState(() => customOverdue = ''),
+                    ),
+                  if (specialty.isNotEmpty)
+                    Chip(
+                      label: Text('Specialty: $specialty'),
+                      onDeleted: () => setState(() => specialty = ''),
+                    ),
+                  if (nonSupportiveReason.isNotEmpty)
+                    Chip(
+                      label: Text('Reason: $nonSupportiveReason'),
+                      onDeleted: () => setState(() => nonSupportiveReason = ''),
+                    ),
+                  if (lastVisitFrom.isNotEmpty || lastVisitTo.isNotEmpty)
+                    Chip(
+                      label: Text('Visit date range'),
+                      onDeleted: () => setState(() {
+                        lastVisitFrom = '';
+                        lastVisitTo = '';
+                      }),
+                    ),
+                  if (reportStart.isNotEmpty || reportEnd.isNotEmpty)
+                    Chip(
+                      label: Text('Report date range'),
+                      onDeleted: () => setState(() {
+                        reportStart = '';
+                        reportEnd = '';
+                      }),
+                    ),
+                  if (minReports.isNotEmpty || maxReports.isNotEmpty)
+                    Chip(
+                      label: Text('Report count'),
+                      onDeleted: () => setState(() {
+                        minReports = '';
+                        maxReports = '';
+                      }),
+                    ),
+                  if (socialInterest != null)
+                    Chip(
+                      label: Text(
+                        'Social interest: ${socialInterest! ? 'Yes' : 'No'}',
+                      ),
+                      onDeleted: () => setState(() => socialInterest = null),
+                    ),
+                  if (hasPhone != null)
+                    Chip(
+                      label: Text(
+                        'Phone: ${hasPhone! ? 'Present' : 'Missing'}',
+                      ),
+                      onDeleted: () => setState(() => hasPhone = null),
+                    ),
+                  if (hasAddress != null)
+                    Chip(
+                      label: Text(
+                        'Address: ${hasAddress! ? 'Present' : 'Missing'}',
+                      ),
+                      onDeleted: () => setState(() => hasAddress = null),
+                    ),
+                  if (hasLinked != null)
+                    Chip(
+                      label: Text(
+                        'Linked: ${hasLinked! ? 'Present' : 'Missing'}',
+                      ),
+                      onDeleted: () => setState(() => hasLinked = null),
+                    ),
+                  if (noVisitHistory != null)
+                    Chip(
+                      label: const Text('No qualifying history'),
+                      onDeleted: () => setState(() => noVisitHistory = null),
+                    ),
+                ],
+              ),
+            SegmentedButton<String>(
+              direction:
+                  MediaQuery.sizeOf(context).width < 600 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 20
+                  ? Axis.vertical
+                  : Axis.horizontal,
+              segments: const [
+                ButtonSegment(value: 'All', label: Text('All')),
+                ButtonSegment(value: 'Doctor', label: Text('Doctors')),
+                ButtonSegment(value: 'Pharmacy', label: Text('Pharmacies')),
+              ],
+              selected: {type},
+              onSelectionChanged: (v) => setState(() => type = v.first),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<String>(
+              direction:
+                  MediaQuery.sizeOf(context).width < 600 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 20
+                  ? Axis.vertical
+                  : Axis.horizontal,
+              segments: const [
+                ButtonSegment(value: 'All', label: Text('All Status')),
+                ButtonSegment(value: 'Supportive', label: Text('Supportive')),
+                ButtonSegment(
+                  value: 'Not Supportive',
+                  label: Text('Not Supportive'),
+                ),
+              ],
+              selected: {support},
+              onSelectionChanged: (v) {
+                setState(() => support = v.first);
+                _load();
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<int?>(
+              isExpanded: true,
+              itemHeight: null,
+              initialValue: representativeId,
+              decoration: const InputDecoration(
+                labelText: 'Representative',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('All Representatives'),
+                ),
+                ...representatives
+                    .where(
+                      (rep) =>
+                          governorate == 'All' ||
+                          rep['governorate'] == governorate,
+                    )
+                    .map(
+                      (r) => DropdownMenuItem<int?>(
+                        value: _asInt(r['id']),
+                        child: Text(_representativeDisplayName(r)),
+                      ),
+                    ),
+              ],
+              onChanged: (v) {
+                setState(() {
+                  representativeId = v;
+                  representativeIds = v == null ? {} : {v};
+                });
+                _load();
+              },
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _chooseCustomerIds(representativesChoice: true),
+              icon: const Icon(Icons.people_outline),
+              label: Text(
+                'Select representatives (${representativeIds.length})',
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<int?>(
+              isExpanded: true,
+              itemHeight: null,
+              initialValue: areaId,
+
+              decoration: const InputDecoration(
+                labelText: 'Area',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('All Areas'),
+                ),
+                ...areas
+                    .where(
+                      (area) =>
+                          governorate == 'All' ||
+                          area['governorate'] == governorate,
+                    )
+                    .map(
+                      (area) => DropdownMenuItem<int?>(
+                        value: _asInt(area['id']),
+                        child: Text(area['name']?.toString() ?? '-'),
+                      ),
+                    ),
+              ],
+              onChanged: (v) {
+                setState(() {
+                  areaId = v;
+                  areaIds = v == null ? {} : {v};
+                });
+                _load();
+              },
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _chooseCustomerIds(representativesChoice: false),
+              icon: const Icon(Icons.map_outlined),
+              label: Text('Select areas (${areaIds.length})'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              itemHeight: null,
+              initialValue: governorate,
+
+              decoration: const InputDecoration(
+                labelText: 'Governorate',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                const DropdownMenuItem(
+                  value: 'All',
+                  child: Text('All Governorates'),
+                ),
+                ...availableGovernorates.map(
+                  (value) => DropdownMenuItem(value: value, child: Text(value)),
+                ),
+              ],
+              onChanged: (v) {
+                setState(() => governorate = v ?? 'All');
+                _load();
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              itemHeight: null,
+              initialValue: operationalStatus,
+
+              decoration: const InputDecoration(
+                labelText: 'Operational status',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                const DropdownMenuItem(value: 'All', child: Text('All')),
+                ...operationalStatusValues.map(
+                  (status) => DropdownMenuItem(
+                    value: status,
+                    child: Text(operationalStatusLabel(status)),
+                  ),
+                ),
+              ],
+              onChanged: (v) {
+                setState(() => operationalStatus = v ?? 'All');
+                _load();
+              },
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () {
+                  setState(() {
+                    search = '';
+                    _searchController.clear();
+                    type = 'All';
+                    support = 'All';
+                    classification = 'All';
+                    operationalStatus = 'All';
+                    representativeId = null;
+                    areaId = null;
+                    representativeIds.clear();
+                    areaIds.clear();
+                    governorate = 'All';
+                    withoutVisitDays = 'All';
+                    appliedClassifications.clear();
+                    specialty = nonSupportiveReason = customOverdue =
+                        lastVisitFrom = lastVisitTo = reportStart = reportEnd =
+                            minReports = maxReports = '';
+                    socialInterest = hasPhone = hasAddress = hasLinked =
+                        noVisitHistory = null;
+                  });
+                  _load();
+                },
+                icon: const Icon(Icons.clear_all),
+                label: const Text('Reset all filters'),
+              ),
+            ),
+            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: ordering,
+              isExpanded: true,
+              itemHeight: null,
+              decoration: const InputDecoration(
+                labelText: 'Sort by',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'name', child: Text('Name A–Z')),
+                DropdownMenuItem(value: '-name', child: Text('Name Z–A')),
+                DropdownMenuItem(
+                  value: 'rating',
+                  child: Text('Classification'),
+                ),
+                DropdownMenuItem(
+                  value: '-_last_qualifying_visit',
+                  child: Text('Last visit newest'),
+                ),
+                DropdownMenuItem(
+                  value: '_last_qualifying_visit',
+                  child: Text('Last visit oldest'),
+                ),
+                DropdownMenuItem(
+                  value: '-_qualifying_report_count',
+                  child: Text('Most qualifying reports'),
+                ),
+              ],
+              onChanged: (v) {
+                setState(() => ordering = v ?? 'name');
+                _load();
+              },
+            ),
+            if (items.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: Text('No results found')),
+                ),
+              )
+            else
+              ...items.map(
+                (e) => AdminEntityCard(entity: e, onTap: () => _open(e)),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -14162,16 +14929,14 @@ class _DraftReportsPageState extends State<DraftReportsPage> {
               ),
             );
           }
-          final query = searchText.trim().toLowerCase();
+          final query = normalizeSmartSearch(searchText);
           final drafts = (snapshot.data ?? []).where((draft) {
             final id = _asInt(draft['id']);
             if (id != null && _deletedDraftIds.contains(id)) return false;
-            return (draft['customer_name']?.toString() ?? '')
-                    .toLowerCase()
-                    .contains(query) ||
-                (draft['report']?.toString() ?? '').toLowerCase().contains(
-                  query,
-                );
+            return smartSearchMatches([
+              draft['customer_name'],
+              draft['report'],
+            ], query);
           }).toList();
           return ListView(
             padding: const EdgeInsets.all(16),

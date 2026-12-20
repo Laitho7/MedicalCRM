@@ -1,0 +1,18 @@
+{
+  "status": "not_run",
+  "driver": "psycopg2",
+  "production_accessed": false,
+  "extension_or_migration": false,
+  "reason": "Driver is available, but no benchmark run was claimed in this review; measurements remain outstanding.",
+  "scenarios": [
+    "exact-name",
+    "normalized-arabic-name",
+    "typo-tolerant",
+    "date",
+    "no-match",
+    "combined-filters",
+    "last-visit-and-report-count",
+    "initial-unfiltered-list"
+  ],
+  "measurements": []
+}

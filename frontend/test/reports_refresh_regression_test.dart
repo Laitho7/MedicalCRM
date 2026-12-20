@@ -182,6 +182,9 @@ class _BackNavigationClient extends http.BaseClient {
             : [],
       );
     }
+    if (path.endsWith('/areas/')) {
+      return _jsonResponse(const []);
+    }
     if (path.endsWith('/doctors/7/')) {
       return _jsonResponse({
         'id': 7,

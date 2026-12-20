@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q, Prefetch
+from django.db.models import Count, Exists, Max, OuterRef, Q, Prefetch
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -60,6 +60,7 @@ from .permissions import (
     scope_notification_queryset,
 )
 from .monthly_summary import SummaryParameterError, build_summary
+from .smart_search import SmartSearchFilter, StableOrderingFilter, parse_search_date
 
 
 class StaffDeletionConflict(APIException):
@@ -73,7 +74,7 @@ class StaffDeletionConflict(APIException):
 class DoctorProfileListCreateView(generics.ListCreateAPIView):
     serializer_class = DoctorProfileSerializer
     permission_classes = [IsAuthenticated]
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [SmartSearchFilter, StableOrderingFilter]
     search_fields = ["name", "specialty", "phone"]
     ordering = ["name", "id"]
 
@@ -173,7 +174,6 @@ class DoctorRelationshipView(APIView):
         if role == "representative":
             return queryset.filter(representative__user=user)
         return queryset.none()
-
     def _payload(self, doctor):
         relationships = []
         if doctor.doctor_profile_id:
@@ -359,6 +359,131 @@ class OptionalCRMPageNumberPagination(PageNumberPagination):
         if "page" not in request.query_params and "page_size" not in request.query_params:
             return None
         return super().paginate_queryset(queryset, request, view)
+
+
+def _csv_values(request, name):
+    return [item.strip() for item in request.query_params.get(name, "").split(",") if item.strip()]
+
+
+def _customer_list_queryset(queryset, request, customer_type):
+    """Apply management filters after permission scoping and before pagination."""
+    classification = _csv_values(request, "classification") or _csv_values(request, "rating")
+    if classification:
+        normalized = ["" if value.upper() == "UNRATED" else value for value in classification]
+        queryset = queryset.filter(Q(rating__in=[value for value in normalized if value]) | (Q(rating__isnull=True) | Q(rating="") if "" in normalized else Q(pk__in=[])))
+
+    statuses = _csv_values(request, "operational_status")
+    if statuses:
+        queryset = queryset.filter(operational_status__in=statuses)
+    representatives = _csv_values(request, "representative") or _csv_values(request, "representative_id")
+    if representatives:
+        queryset = queryset.filter(representative_id__in=[int(value) for value in representatives if value.isdigit()])
+    governorates = _csv_values(request, "governorate")
+    if governorates:
+        queryset = queryset.filter(representative__governorate__in=governorates)
+    areas = _csv_values(request, "area") or _csv_values(request, "area_id")
+    if areas:
+        queryset = queryset.filter(area_id__in=[int(value) for value in areas if value.isdigit()])
+
+    for field in ("specialty", "not_supportive_reason"):
+        value = request.query_params.get(field)
+        if value:
+            queryset = queryset.filter(**{f"{field}__icontains": value})
+    for field in ("is_supportive", "interested_in_social_media"):
+        value = request.query_params.get(field)
+        if value is not None and value.lower() in {"true", "false"}:
+            queryset = queryset.filter(**{field: value.lower() == "true"})
+    for field, relation in (("has_phone", "phone"), ("has_address", "address")):
+        value = request.query_params.get(field)
+        if value is not None and value.lower() in {"true", "false"}:
+            exists = Q(**{f"{relation}__isnull": False}) & ~Q(**{relation: ""})
+            queryset = queryset.filter(exists if value.lower() == "true" else ~exists)
+    linked = request.query_params.get("has_linked_customers")
+    if linked is not None and linked.lower() in {"true", "false"}:
+        relation = "related_pharmacies" if customer_type == "doctor" else "related_doctors"
+        queryset = queryset.filter(
+            Q(**{f"{relation}__isnull": True}) if linked.lower() == "false"
+            else ~Q(**{f"{relation}__isnull": True})
+        ).distinct()
+
+    today = timezone.localdate()
+    before = request.query_params.get("last_visit_before")
+    after = request.query_params.get("last_visit_after")
+    if before:
+        parsed = parse_search_date(before)
+        if parsed:
+            queryset = queryset.filter(_last_qualifying_visit__lte=parsed)
+    if after:
+        parsed = parse_search_date(after)
+        if parsed:
+            queryset = queryset.filter(_last_qualifying_visit__gte=parsed)
+    overdue = request.query_params.get("without_visit_days") or request.query_params.get("overdue_days")
+    if overdue and overdue.isdigit():
+        threshold = today - timedelta(days=int(overdue))
+        queryset = queryset.filter(Q(_last_qualifying_visit__isnull=True) | Q(_last_qualifying_visit__lte=threshold))
+    if request.query_params.get("no_visit_history", "").lower() == "true":
+        queryset = queryset.filter(_qualifying_report_count=0)
+    report_start = parse_search_date(request.query_params.get("report_start")) if request.query_params.get("report_start") else None
+    report_end = parse_search_date(request.query_params.get("report_end")) if request.query_params.get("report_end") else None
+    min_count = request.query_params.get("min_report_count")
+    max_count = request.query_params.get("max_report_count")
+    if min_count and min_count.isdigit():
+        queryset = queryset.filter(_period_report_count__gte=int(min_count))
+    if max_count and max_count.isdigit():
+        queryset = queryset.filter(_period_report_count__lte=int(max_count))
+    return queryset
+
+
+def _annotate_customer_visits(queryset, request):
+    from django.db.models import DateField, IntegerField, Subquery, Value
+    from django.db.models.functions import Coalesce
+    # Indexed correlated aggregates avoid grouping every customer/relation
+    # before pagination. Historical ownership remains on the report; a
+    # customer's current assignee does not restrict their submitted history.
+    customer_field = "doctor_id" if queryset.model is Doctor else "pharmacy_id"
+    reports = VisitReport.objects.filter(
+        **{customer_field: OuterRef("pk")}, is_draft=False,
+    ).order_by()
+    start = parse_search_date(request.query_params.get("report_start")) if request.query_params.get("report_start") else None
+    end = parse_search_date(request.query_params.get("report_end")) if request.query_params.get("report_end") else None
+    history_predicates = {
+        'last_visit_before', 'last_visit_after', 'without_visit_days',
+        'overdue_days', 'no_visit_history', 'min_report_count', 'max_report_count',
+    }
+    if any(request.query_params.get(key) for key in history_predicates) or any(
+        key in request.query_params.get('ordering', '')
+        for key in ('_last_qualifying_visit', '_qualifying_report_count', '_period_report_count')
+    ):
+        # Filtering/sorting by history must inspect all matching customers.
+        # Aggregate that history once instead of repeating correlated scans
+        # for both the count and every history predicate.
+        submitted = Q(visits__is_draft=False)
+        period = submitted
+        if start:
+            period &= Q(visits__visit_date__gte=start)
+        if end:
+            period &= Q(visits__visit_date__lte=end)
+        return queryset.annotate(
+            _last_qualifying_visit=Max('visits__visit_date', filter=submitted, output_field=DateField()),
+            _qualifying_report_count=Count('visits__visit_date', filter=submitted, distinct=True),
+            _period_report_count=Count('visits__visit_date', filter=period, distinct=True),
+        )
+    period_reports = reports
+    if start:
+        period_reports = period_reports.filter(visit_date__gte=start)
+    if end:
+        period_reports = period_reports.filter(visit_date__lte=end)
+    def count_dates(source):
+        return Coalesce(Subquery(source.values(customer_field).annotate(
+            total=Count("visit_date", distinct=True),
+        ).values("total")[:1], output_field=IntegerField()), Value(0))
+    return queryset.annotate(
+        _last_qualifying_visit=Subquery(reports.values(customer_field).annotate(
+            latest=Max("visit_date"),
+        ).values("latest")[:1], output_field=DateField()),
+        _qualifying_report_count=count_dates(reports),
+        _period_report_count=count_dates(period_reports),
+    )
 from .serializers import (
     AreaSerializer,
     CustomerEventSerializer,
@@ -572,8 +697,8 @@ class RepresentativeListCreateView(generics.ListCreateAPIView):
     serializer_class = RepresentativeSerializer
     permission_classes = [RepresentativeAccessPermission]
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -627,8 +752,6 @@ class RepresentativeListCreateView(generics.ListCreateAPIView):
             )
 
         return queryset.none()
-
-
 class RepresentativeDetailView(
     generics.RetrieveUpdateDestroyAPIView
 ):
@@ -685,8 +808,8 @@ class AreaListCreateView(generics.ListCreateAPIView):
     permission_classes = [GeneralManagerWritePermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -735,8 +858,8 @@ class ManagerListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsGeneralManager]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -792,14 +915,15 @@ class DoctorListCreateView(generics.ListCreateAPIView):
     pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
         "name",
         "area__name",
         "nearest_pharmacy__name",
+        "phone",
         "operational_status",
         "operational_status_note",
         "not_supportive_reason",
@@ -814,12 +938,22 @@ class DoctorListCreateView(generics.ListCreateAPIView):
         "rating",
         "is_supportive",
         "operational_status",
+        "representative__user__first_name",
+        "representative__user__last_name",
+        "area__name",
+        "_last_qualifying_visit",
+        "_qualifying_report_count",
+        "_period_report_count",
     ]
 
     ordering = [
         "name",
         "id",
     ]
+
+    def get_ordering(self, request):
+        ordering = super().get_ordering(request) or ["name"]
+        return ordering if any(item.lstrip("-") == "id" for item in ordering) else [*ordering, "id"]
 
     def get_queryset(self):
         user = self.request.user
@@ -832,25 +966,22 @@ class DoctorListCreateView(generics.ListCreateAPIView):
             "area",
         ).prefetch_related("related_pharmacies__area")
 
-        operational_status = self.request.query_params.get("operational_status")
-        if operational_status:
-            queryset = queryset.filter(operational_status=operational_status)
-
         if role == "general_manager":
-            return queryset
+            scoped = queryset
 
         if role == "report_monitor":
-            return queryset
+            scoped = queryset
 
         if role == "manager":
-            return scope_manager_queryset(queryset, user)
+            scoped = scope_manager_queryset(queryset, user)
 
         if role == "representative":
-            return queryset.filter(
+            scoped = queryset.filter(
                 representative__user=user,
             )
-
-        return queryset.none()
+        if role not in {"general_manager", "report_monitor", "manager", "representative"}:
+            return queryset.none()
+        return _customer_list_queryset(_annotate_customer_visits(scoped, self.request), self.request, "doctor")
 
 
 class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -868,20 +999,21 @@ class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
             "area",
         ).prefetch_related("related_pharmacies__area")
         if role == "general_manager":
-            return queryset
+            scoped = queryset
 
         if role == "report_monitor":
-            return queryset
+            scoped = queryset
 
         if role == "manager":
-            return scope_manager_queryset(queryset, user)
+            scoped = scope_manager_queryset(queryset, user)
 
         if role == "representative":
-            return queryset.filter(
+            scoped = queryset.filter(
                 representative__user=user,
             )
-
-        return queryset.none()     
+        if role not in {"general_manager", "report_monitor", "manager", "representative"}:
+            return queryset.none()
+        return scoped
 
     def perform_destroy(self, instance):
         if instance.visits.exists() or instance.gifts.exists() or instance.events.exists():
@@ -894,8 +1026,8 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
     pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -918,12 +1050,22 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
         "rating",
         "operational_status",
         "is_supportive",
+        "representative__user__first_name",
+        "representative__user__last_name",
+        "area__name",
+        "_last_qualifying_visit",
+        "_qualifying_report_count",
+        "_period_report_count",
     ]
 
     ordering = [
         "name",
         "id",
     ]
+
+    def get_ordering(self, request):
+        ordering = super().get_ordering(request) or ["name"]
+        return ordering if any(item.lstrip("-") == "id" for item in ordering) else [*ordering, "id"]
 
     def get_queryset(self):
         user = self.request.user
@@ -936,25 +1078,22 @@ class PharmacyListCreateView(generics.ListCreateAPIView):
             "area",
         ).prefetch_related("related_doctors__area")
 
-        operational_status = self.request.query_params.get("operational_status")
-        if operational_status:
-            queryset = queryset.filter(operational_status=operational_status)
-
         if role == "general_manager":
-            return queryset
+            scoped = queryset
 
         if role == "report_monitor":
-            return queryset
+            scoped = queryset
 
         if role == "manager":
-            return scope_manager_queryset(queryset, user)
+            scoped = scope_manager_queryset(queryset, user)
 
         if role == "representative":
-            return queryset.filter(
+            scoped = queryset.filter(
                 representative__user=user,
             )
-
-        return queryset.none()
+        if role not in {"general_manager", "report_monitor", "manager", "representative"}:
+            return queryset.none()
+        return _customer_list_queryset(_annotate_customer_visits(scoped, self.request), self.request, "pharmacy")
 
 
 class PharmacyDetailView(
@@ -1000,8 +1139,8 @@ class VisitReportListCreateView(generics.ListCreateAPIView):
     pagination_class = OptionalCRMPageNumberPagination
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -1732,8 +1871,8 @@ class DraftReportListView(generics.ListAPIView):
     permission_classes = [VisitReportAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -1781,8 +1920,8 @@ class GiftListCreateView(generics.ListCreateAPIView):
     permission_classes = [GiftAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -1917,8 +2056,8 @@ class DueGiftReminderListView(generics.ListAPIView):
     permission_classes = [GiftAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -1969,8 +2108,8 @@ class CustomerEventListCreateView(
     permission_classes = [CustomerEventAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -2148,8 +2287,8 @@ class RepresentativeLeaveListCreateView(
     ]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -2258,8 +2397,8 @@ class NotificationListView(generics.ListAPIView):
     permission_classes = [NotificationAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [
@@ -2634,8 +2773,8 @@ class TodayCompletedReportsView(generics.ListAPIView):
     permission_classes = [DashboardAccessPermission]
 
     filter_backends = [
-        filters.SearchFilter,
-        filters.OrderingFilter,
+        SmartSearchFilter,
+        StableOrderingFilter,
     ]
 
     search_fields = [

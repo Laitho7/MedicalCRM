@@ -587,6 +587,10 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
         source="related_pharmacies", many=True, queryset=Pharmacy.objects.all(), required=False, write_only=True
     )
     related_pharmacies = serializers.SerializerMethodField()
+    last_qualifying_visit_date = serializers.SerializerMethodField()
+    days_since_last_qualifying_visit = serializers.SerializerMethodField()
+    qualifying_report_count = serializers.IntegerField(source="_qualifying_report_count", read_only=True, default=0)
+    period_report_count = serializers.IntegerField(source="_period_report_count", read_only=True, default=0)
 
     class Meta:
         model = Doctor
@@ -614,7 +618,19 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
             "not_supportive_reason",
             "related_pharmacies",
             "related_pharmacy_ids",
+            "last_qualifying_visit_date",
+            "days_since_last_qualifying_visit",
+            "qualifying_report_count",
+            "period_report_count",
         ]
+
+    def get_last_qualifying_visit_date(self, obj):
+        value = getattr(obj, "_last_qualifying_visit", None)
+        return value.isoformat() if value else None
+
+    def get_days_since_last_qualifying_visit(self, obj):
+        value = getattr(obj, "_last_qualifying_visit", None)
+        return (timezone.localdate() - value).days if value else None
 
     def get_representative_name(self, obj):
         if not obj.representative:
@@ -628,7 +644,7 @@ class DoctorSerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSeria
             return []
         return [
             {"id": pharmacy.id, "name": pharmacy.name, "area_name": pharmacy.area.name if pharmacy.area else None, "rating": pharmacy.rating}
-            for pharmacy in obj.related_pharmacies.all().order_by("name", "id")
+            for pharmacy in obj.related_pharmacies.all()
         ]
 
     def validate_representative(self, representative):
@@ -794,6 +810,10 @@ class PharmacySerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSer
         source="related_doctors", many=True, queryset=Doctor.objects.all(), required=False, write_only=True
     )
     related_doctors = serializers.SerializerMethodField()
+    last_qualifying_visit_date = serializers.SerializerMethodField()
+    days_since_last_qualifying_visit = serializers.SerializerMethodField()
+    qualifying_report_count = serializers.IntegerField(source="_qualifying_report_count", read_only=True, default=0)
+    period_report_count = serializers.IntegerField(source="_period_report_count", read_only=True, default=0)
 
     class Meta:
         model = Pharmacy
@@ -815,7 +835,19 @@ class PharmacySerializer(ScopedAreaCustomerSerializerMixin, serializers.ModelSer
             "not_supportive_reason",
             "related_doctors",
             "related_doctor_ids",
+            "last_qualifying_visit_date",
+            "days_since_last_qualifying_visit",
+            "qualifying_report_count",
+            "period_report_count",
         ]
+
+    def get_last_qualifying_visit_date(self, obj):
+        value = getattr(obj, "_last_qualifying_visit", None)
+        return value.isoformat() if value else None
+
+    def get_days_since_last_qualifying_visit(self, obj):
+        value = getattr(obj, "_last_qualifying_visit", None)
+        return (timezone.localdate() - value).days if value else None
 
     def get_representative_name(self, obj):
         if not obj.representative:
@@ -1032,9 +1064,12 @@ class VisitReportSerializer(serializers.ModelSerializer):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return None
-        state = next(iter(getattr(obj, "user_states", []).all()), None)
-        if state is not None and state.user_id == user.id:
-            return state
+        cache = getattr(obj, "_prefetched_objects_cache", {})
+        if "user_states" in cache:
+            # An empty prefetched viewer state means unread/unbookmarked;
+            # querying again caused two extra queries for every unread row.
+            return next((state for state in cache["user_states"]
+                         if state.user_id == user.id), None)
         return obj.user_states.filter(user=user).first()
 
     def get_is_read(self, obj):
