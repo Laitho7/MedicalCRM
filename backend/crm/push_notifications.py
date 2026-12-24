@@ -64,9 +64,11 @@ def send_notification_push(notification_id):
         user = _recipient_user(notification)
         if user is None:
             return
-        # Current Firebase SDKs support FID-targeted sends. Keep the legacy
-        # token field for older clients, but do not exclude a valid FID-only
-        # registration while clients migrate from token to fid targeting.
+        # Use the registration token whenever the client supplied one. The
+        # stored FID is a valid target only when the client has registered that
+        # FID with FCM for this project; a Firebase Installations ID alone is
+        # not proof of that delivery registration. FID-only rows remain
+        # supported for clients that have completed the FID migration.
         devices = list(PushDevice.objects.filter(user=user, is_active=True))
         if not devices:
             return
@@ -81,12 +83,11 @@ def send_notification_push(notification_id):
             data["event_date"] = notification.event_date.isoformat()
         for device in devices:
             try:
-                # Firebase Admin SDK 7+ supports targeting the Firebase
-                # Installation ID directly. This keeps FID-only registrations
-                # valid while legacy clients may still populate the token.
+                target_field = "token" if device.fcm_registration_token else "fid"
+                target_value = device.fcm_registration_token or device.firebase_installation_id
                 message_kwargs = {
                     "data": dict(data),
-                    "fid": device.firebase_installation_id,
+                    target_field: target_value,
                 }
                 if device.platform in {
                     PushDevice.PLATFORM_ANDROID,
@@ -133,15 +134,29 @@ def send_notification_push(notification_id):
                 )
             except messaging.UnregisteredError as error:
                 _log_firebase_failure(error, device.platform)
-                # An older send must not invalidate a refreshed registration.
-                PushDevice.objects.filter(
-                    pk=device.pk,
-                    user_id=device.user_id,
-                    firebase_installation_id=device.firebase_installation_id,
-                    fcm_registration_token=device.fcm_registration_token,
-                    last_seen_at=device.last_seen_at,
-                    updated_at=device.updated_at,
-                ).update(is_active=False)
+                if target_field == "token":
+                    # An older send must not invalidate a refreshed
+                    # registration. Token failures may still represent a
+                    # genuinely stale token, so retain the existing guarded
+                    # deactivation and let the next client reconciliation
+                    # request a fresh registration.
+                    PushDevice.objects.filter(
+                        pk=device.pk,
+                        user_id=device.user_id,
+                        firebase_installation_id=device.firebase_installation_id,
+                        fcm_registration_token=device.fcm_registration_token,
+                        last_seen_at=device.last_seen_at,
+                        updated_at=device.updated_at,
+                    ).update(is_active=False)
+                else:
+                    # Do not permanently deactivate a device because an FID
+                    # target was rejected: the FID may be a Firebase
+                    # Installations ID that is not yet an FCM target, while a
+                    # later client reconciliation may provide a valid token.
+                    logger.warning(
+                        "Firebase FID target rejected; retaining registration platform=%s",
+                        device.platform,
+                    )
             except Exception as error:
                 _log_firebase_failure(error, device.platform)
     except Exception as error:

@@ -462,7 +462,7 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         )
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
-    def test_delivery_uses_firebase_installation_id_once_with_safe_payload(self):
+    def test_delivery_prefers_registration_token_once_with_safe_payload(self):
         PushDevice.objects.create(
             user=self.rep_user,
             firebase_installation_id="delivery-fid",
@@ -478,8 +478,8 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
             send_notification_push(notification.id)
         send.assert_called_once()
         message = send.call_args.args[0]
-        self.assertEqual(message.fid, "delivery-fid")
-        self.assertIsNone(message.token)
+        self.assertEqual(message.token, "stored-token")
+        self.assertIsNone(message.fid)
         self.assertEqual(message.data["notification_id"], str(notification.id))
         self.assertEqual(message.data["event_date"], "2026-09-07")
 
@@ -501,6 +501,7 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
 
         message = send.call_args.args[0]
         self.assertEqual(message.fid, "ios-delivery-fid")
+        self.assertIsNone(message.token)
         self.assertIsNotNone(message.notification)
         self.assertIsNone(message.android)
 
@@ -522,8 +523,8 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
 
         send.assert_called_once()
         message = send.call_args.args[0]
-        self.assertEqual(message.fid, "web-delivery-fid")
-        self.assertIsNone(message.token)
+        self.assertEqual(message.token, "web-stored-token")
+        self.assertIsNone(message.fid)
         self.assertIsNotNone(message.notification)
         self.assertIsNone(message.android)
         self.assertIsNotNone(message.webpush)
@@ -555,6 +556,24 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         initialize.assert_called_once()
         send.assert_called_once()
         self.assertEqual(send.call_args.args[0].fid, "fid-without-token")
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_fid_target_rejection_does_not_deactivate_registration(self):
+        device = PushDevice.objects.create(
+            user=self.rep_user,
+            firebase_installation_id="rejected-fid",
+            fcm_registration_token=None,
+            platform=PushDevice.PLATFORM_WEB,
+            last_seen_at="2026-09-07T00:00:00Z",
+        )
+        with patch("crm.push_notifications._firebase_app"), patch(
+            "firebase_admin.messaging.send",
+            side_effect=messaging.UnregisteredError("fid not found"),
+        ):
+            send_notification_push(self._notification().id)
+
+        device.refresh_from_db()
+        self.assertTrue(device.is_active)
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
     def test_no_device_and_inactive_account_are_noops(self):
