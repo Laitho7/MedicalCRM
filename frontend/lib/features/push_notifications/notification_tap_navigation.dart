@@ -41,7 +41,7 @@ class NotificationTapNavigation extends NavigatorObserver
   }
 
   void _schedule() {
-    if (_scheduled) return;
+    if (!_pending || _scheduled) return;
     _scheduled = true;
     final generation = _generation;
     WidgetsBinding.instance.addPostFrameCallback((_) {

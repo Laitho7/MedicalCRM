@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:js_interop';
 
 import 'package:firebase_app_installations/firebase_app_installations.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -24,6 +25,12 @@ class FirebasePushProvider implements PushProvider {
   }
 
   @override
+  Future<bool> hasPermission() async {
+    final settings = await FirebaseMessaging.instance.getNotificationSettings();
+    return settings.authorizationStatus == AuthorizationStatus.authorized;
+  }
+
+  @override
   Future<String> getInstallationId() => FirebaseInstallations.instance.getId();
 
   @override
@@ -31,6 +38,12 @@ class FirebasePushProvider implements PushProvider {
     vapidKey: FirebaseWebConfig.requiredVapidKey,
     serviceWorkerScriptPath: 'firebase-messaging-sw.js',
   );
+
+  @override
+  Future<void> deleteRegistrationToken() async {
+    await FirebaseMessaging.instance.deleteToken();
+    await FirebaseInstallations.instance.delete();
+  }
 
   @override
   Stream<String> get installationIdChanges =>
@@ -50,9 +63,13 @@ class FirebasePushProvider implements PushProvider {
         (message) => {
           ...message.data,
           if (message.notification?.title != null)
-            '_notification_title': message.notification!.title!,
+            '_notification_title': message.notification!.title!
+          else if (message.data['notification_title'] != null)
+            '_notification_title': message.data['notification_title']!,
           if (message.notification?.body != null)
-            '_notification_body': message.notification!.body!,
+            '_notification_body': message.notification!.body!
+          else if (message.data['notification_body'] != null)
+            '_notification_body': message.data['notification_body']!,
         },
       );
 
@@ -60,7 +77,21 @@ class FirebasePushProvider implements PushProvider {
   Stream<Map<String, dynamic>> get openedMessages => const Stream.empty();
 
   @override
-  Future<void> showForegroundNotification(Map<String, dynamic> data) async {}
+  Future<void> showForegroundNotification(Map<String, dynamic> data) async {
+    if (!await hasPermission()) return;
+    // Reuse the existing root-scope registration used by getToken(). Sending
+    // through the worker lets it deduplicate messages from multiple tabs.
+    final registration = await web.window.navigator.serviceWorker
+        .getRegistration(Uri.base.resolve('firebase-messaging-sw.js').toString())
+        .toDart;
+    registration?.active?.postMessage({
+      'type': 'MEDICALCRM_FOREGROUND_NOTIFICATION',
+      'data': data,
+    }.jsify());
+  }
+
+  @override
+  void setLocalNotificationOpenedCallback(PushMessageCallback callback) {}
 
   @override
   Future<Map<String, dynamic>?> getInitialMessage() async {

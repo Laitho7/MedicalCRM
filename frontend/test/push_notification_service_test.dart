@@ -13,11 +13,16 @@ class FakePushProvider implements PushProvider {
   bool failInitialize = false;
   bool failTokenLookup = false;
   int initializeCalls = 0;
+  int hasPermissionCalls = 0;
   int permissionCalls = 0;
   int installationListeners = 0;
   int tokenListeners = 0;
   String installationId = 'fid-one';
   String? token = 'token-one';
+  PushMessageCallback? localNotificationOpened;
+  int deleteRegistrationTokenCalls = 0;
+  int foregroundNotificationCalls = 0;
+  void Function()? onDeleteRegistrationToken;
   Future<Map<String, dynamic>?>? initialMessage;
 
   @override
@@ -41,6 +46,12 @@ class FakePushProvider implements PushProvider {
   @override
   Future<bool> requestPermission() async {
     permissionCalls++;
+    return permissionGranted;
+  }
+
+  @override
+  Future<bool> hasPermission() async {
+    hasPermissionCalls++;
     return permissionGranted;
   }
 
@@ -73,7 +84,20 @@ class FakePushProvider implements PushProvider {
   Stream<Map<String, dynamic>> get openedMessages => openedController.stream;
 
   @override
-  Future<void> showForegroundNotification(Map<String, dynamic> data) async {}
+  Future<void> showForegroundNotification(Map<String, dynamic> data) async {
+    foregroundNotificationCalls++;
+  }
+
+  @override
+  void setLocalNotificationOpenedCallback(PushMessageCallback callback) {
+    localNotificationOpened = callback;
+  }
+
+  @override
+  Future<void> deleteRegistrationToken() async {
+    deleteRegistrationTokenCalls++;
+    onDeleteRegistrationToken?.call();
+  }
 
   Future<void> close() async {
     await installationController.close();
@@ -91,6 +115,48 @@ Future<void> waitUntil(bool Function() condition) async {
 }
 
 void main() {
+  test('foreground local-notification taps reach the authenticated handler', () async {
+    final provider = FakePushProvider();
+    final opened = <Map<String, dynamic>>[];
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      )..token = 'account-a',
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+      onNotificationOpened: opened.add,
+    );
+
+    await service.startAuthenticatedSession();
+    provider.localNotificationOpened!({
+      'notification_id': '42',
+      '_message_id': 'local:42',
+    });
+    expect(opened, [
+      {'notification_id': '42', '_message_id': 'local:42'},
+    ]);
+    await service.dispose();
+    await provider.close();
+  });
+
+  test('logout invalidates the current FCM token after unregistering', () async {
+    final provider = FakePushProvider();
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      )..token = 'account-a',
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+    );
+
+    await service.startAuthenticatedSession();
+    await service.endAuthenticatedSession();
+    expect(provider.deleteRegistrationTokenCalls, 1);
+    await provider.close();
+  });
+
   test(
     'signed-out tap listener keeps intent during session restoration',
     () async {
@@ -686,6 +752,126 @@ void main() {
     await service.endAuthenticatedSession();
     expect(provider.installationController.hasListener, isFalse);
     expect(provider.tokenController.hasListener, isFalse);
+    await provider.close();
+  });
+
+  test('resume reconciles once and does not prompt or duplicate listeners', () async {
+    final requests = <http.Request>[];
+    var clock = DateTime(2026, 12, 23, 10);
+    final provider = FakePushProvider();
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response('{"success":true}', 200);
+        }),
+      )..token = 'account-a',
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+      now: () => clock,
+    );
+    await service.startAuthenticatedSession();
+    final initialRequests = requests.length;
+    await service.reconcileOnResume();
+    await service.reconcileOnResume();
+    expect(requests.length, initialRequests + 1);
+    expect(provider.permissionCalls, 0);
+    expect(provider.installationListeners, 1);
+    expect(provider.tokenListeners, 1);
+    clock = clock.add(const Duration(minutes: 5, seconds: 1));
+    await service.reconcileOnResume();
+    expect(requests.length, initialRequests + 2);
+    expect(provider.installationListeners, 1);
+    await service.dispose();
+    await provider.close();
+  });
+
+  test('stale registration is renewed once and old row is cleaned up', () async {
+    final paths = <String>[];
+    final provider = FakePushProvider();
+    provider.onDeleteRegistrationToken = () {
+      provider.installationId = 'fresh-fid';
+      provider.token = 'fresh-token';
+    };
+    var registrations = 0;
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((request) async {
+          paths.add(request.url.path);
+          if (request.url.path.endsWith('/register/')) {
+            registrations++;
+            return http.Response(
+              registrations == 1
+                  ? '{"success":true,"refresh_required":true}'
+                  : '{"success":true}',
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      )..token = 'account-a',
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+    );
+    await service.startAuthenticatedSession();
+    expect(registrations, 2);
+    expect(provider.deleteRegistrationTokenCalls, 1);
+    expect(paths, [
+      '/api/push/devices/register/',
+      '/api/push/devices/register/',
+      '/api/push/devices/unregister/',
+    ]);
+    await service.dispose();
+    await provider.close();
+  });
+
+  test('network registration failure is recovered on a later resume', () async {
+    var clock = DateTime(2026, 12, 23, 10);
+    var attempts = 0;
+    final provider = FakePushProvider();
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((_) async {
+          attempts++;
+          if (attempts == 1) throw Exception('offline');
+          return http.Response('{"success":true}', 200);
+        }),
+      )..token = 'account-a',
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+      now: () => clock,
+    );
+    await service.startAuthenticatedSession();
+    expect(attempts, 1);
+    clock = clock.add(const Duration(minutes: 5, seconds: 1));
+    await service.reconcileOnResume();
+    expect(attempts, 2);
+    await service.dispose();
+    await provider.close();
+  });
+
+  test('foreground event is displayed once per notification id', () async {
+    final foreground = <Map<String, dynamic>>[];
+    final provider = FakePushProvider();
+    final service = PushNotificationService(
+      apiClient: ApiClient(
+        client: MockClient((_) async => http.Response('{}', 200)),
+      ),
+      provider: provider,
+      enabled: true,
+      platformSupported: true,
+      onForegroundMessage: foreground.add,
+    );
+    await service.startAuthenticatedSession();
+    provider.foregroundController.add({'notification_id': '543'});
+    provider.foregroundController.add({'notification_id': '543'});
+    provider.foregroundController.add({'notification_id': '544'});
+    await waitUntil(() => provider.foregroundNotificationCalls == 2);
+    expect(foreground.map((data) => data['notification_id']), ['543', '544']);
+    await service.dispose();
     await provider.close();
   });
 }

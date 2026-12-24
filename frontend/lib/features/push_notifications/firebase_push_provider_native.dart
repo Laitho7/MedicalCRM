@@ -14,21 +14,42 @@ const String giftRemindersChannelId = 'gift_reminders';
 class FirebasePushProvider implements PushProvider {
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
+  PushMessageCallback? _localNotificationOpened;
 
   @override
-  String get platform => 'android';
+  String get platform => defaultTargetPlatform == TargetPlatform.iOS
+      ? 'ios'
+      : 'android';
 
   @override
   Future<void> initialize() async {
     await Firebase.initializeApp();
-    if (defaultTargetPlatform != TargetPlatform.android ||
-        Platform.environment.containsKey('FLUTTER_TEST')) {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await FirebaseMessaging.instance.setForegroundNotificationPresentationOptions(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+      }
       return;
     }
     await _localNotifications.initialize(
       const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       ),
+      onDidReceiveNotificationResponse: (response) {
+        final notificationId = response.payload;
+        if (notificationId != null && notificationId.isNotEmpty) {
+          _localNotificationOpened?.call({
+            'notification_id': notificationId,
+            '_message_id': 'local:$notificationId',
+          });
+        }
+      },
     );
     await _localNotifications
         .resolvePlatformSpecificImplementation<
@@ -45,8 +66,20 @@ class FirebasePushProvider implements PushProvider {
   }
 
   @override
+  void setLocalNotificationOpenedCallback(PushMessageCallback callback) {
+    _localNotificationOpened = callback;
+  }
+
+  @override
   Future<bool> requestPermission() async {
     final settings = await FirebaseMessaging.instance.requestPermission();
+    return settings.authorizationStatus == AuthorizationStatus.authorized ||
+        settings.authorizationStatus == AuthorizationStatus.provisional;
+  }
+
+  @override
+  Future<bool> hasPermission() async {
+    final settings = await FirebaseMessaging.instance.getNotificationSettings();
     return settings.authorizationStatus == AuthorizationStatus.authorized ||
         settings.authorizationStatus == AuthorizationStatus.provisional;
   }
@@ -57,6 +90,12 @@ class FirebasePushProvider implements PushProvider {
   @override
   Future<String?> getRegistrationToken() =>
       FirebaseMessaging.instance.getToken();
+
+  @override
+  Future<void> deleteRegistrationToken() async {
+    await FirebaseMessaging.instance.deleteToken();
+    await FirebaseInstallations.instance.delete();
+  }
 
   @override
   Stream<String> get installationIdChanges =>
@@ -73,8 +112,12 @@ class FirebasePushProvider implements PushProvider {
           ...message.data,
           if (message.notification?.title != null)
             '_notification_title': message.notification!.title!,
+          if (message.data['notification_title'] != null)
+            '_notification_title': message.data['notification_title']!,
           if (message.notification?.body != null)
             '_notification_body': message.notification!.body!,
+          if (message.data['notification_body'] != null)
+            '_notification_body': message.data['notification_body']!,
         },
       );
 
@@ -102,9 +145,11 @@ class FirebasePushProvider implements PushProvider {
     final title = data['_notification_title']?.toString();
     final body = data['_notification_body']?.toString();
     if (title == null || body == null) return;
+    final rawId = data['notification_id']?.toString();
+    final notificationId = int.tryParse(rawId ?? '') ??
+        ((rawId?.hashCode ?? DateTime.now().millisecondsSinceEpoch) & 0x7fffffff);
     await _localNotifications.show(
-      data['notification_id']?.hashCode ??
-          DateTime.now().millisecondsSinceEpoch,
+      notificationId,
       title,
       body,
       const NotificationDetails(

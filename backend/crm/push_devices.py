@@ -19,6 +19,17 @@ def _register_push_device(*, user, validated_data):
     token = validated_data.get("fcm_registration_token")
     now = timezone.now()
 
+    # An inactive registration may have been rejected by FCM or logged out.
+    # Keep legacy reactivation behavior, but let updated clients renew their
+    # own installation rather than repeatedly submitting a stale identifier.
+    previous = PushDevice.objects.select_for_update().filter(
+        firebase_installation_id=installation_id,
+    ).first()
+    refresh_required = bool(
+        previous and not previous.is_active and previous.user_id == user.pk
+        and previous.fcm_registration_token == token
+    )
+
     # Serialize rows involved in token rotation/account switching where present.
     if token:
         PushDevice.objects.select_for_update().filter(
@@ -36,6 +47,7 @@ def _register_push_device(*, user, validated_data):
             "last_seen_at": now,
         },
     )
+    device.registration_refresh_required = refresh_required
     return device
 
 

@@ -3,6 +3,39 @@
  * control. tool/generate_web_push_worker.dart renders this into build/web
  * from public Firebase web configuration supplied by the release environment.
  */
+// Register before importing Firebase: its default click handler otherwise
+// consumes automatically displayed notifications before our inbox navigation.
+self.addEventListener('notificationclick', (event) => {
+  const envelope = event.notification.data || {};
+  const data = envelope.FCM_MSG ? envelope.FCM_MSG.data || {} : envelope;
+  if (!data.notification_id) return;
+  event.stopImmediatePropagation();
+  event.notification.close();
+  const target = new URL('./', self.registration.scope);
+  target.searchParams.set('notification_id', data.notification_id);
+  if (data.notification_type) {
+    target.searchParams.set('notification_type', data.notification_type);
+  }
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(
+      (clientList) => {
+        for (const client of clientList) {
+          if (new URL(client.url).origin === target.origin &&
+              'focus' in client && 'navigate' in client) {
+            return client.navigate(target.href).then((updated) =>
+              (updated || client).focus());
+          }
+        }
+        return self.clients.openWindow(target.href);
+      },
+    ),
+  );
+});
+
+// Preserve the existing script URL and scope, hence the push subscription.
+self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+
 importScripts(
   'https://www.gstatic.com/firebasejs/__FIREBASE_WEB_SDK_VERSION__/firebase-app-compat.js',
 );
@@ -22,40 +55,43 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
-messaging.onBackgroundMessage((payload) => {
-  const notification = payload.notification || {};
-  const data = payload.data || {};
-  const notificationId = data.notification_id || '';
-  self.registration.showNotification(notification.title || 'PHI+ CRM', {
-    body: notification.body || '',
-    icon: new URL('icons/Icon-192.png', self.registration.scope).href,
-    badge: new URL('icons/Icon-192.png', self.registration.scope).href,
-    tag: notificationId || undefined,
-    data: data,
+// Serialize manual displays across tabs and the data-only background path.
+// Notification tags also replace duplicates after a worker restart.
+let displayQueue = Promise.resolve();
+const displayed = new Set();
+function displayOnce(data) {
+  const operation = displayQueue.then(async () => {
+    const id = String(data.notification_id || data._message_id || '');
+    if (!id || displayed.has(id)) return;
+    const existing = await self.registration.getNotifications({ tag: id });
+    if (existing.length) return;
+    await self.registration.showNotification(
+      data.notification_title || data._notification_title || 'PHI+ CRM',
+      {
+        body: data.notification_body || data._notification_body || '',
+        icon: new URL('icons/Icon-192.png', self.registration.scope).href,
+        badge: new URL('icons/Icon-192.png', self.registration.scope).href,
+        tag: id,
+        renotify: false,
+        data,
+      },
+    );
+    displayed.add(id);
+    if (displayed.size > 256) displayed.delete(displayed.values().next().value);
   });
+  displayQueue = operation.catch(() => {});
+  return operation;
+}
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'MEDICALCRM_FOREGROUND_NOTIFICATION') return;
+  event.waitUntil(displayOnce(event.data.data || {}));
 });
 
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const data = event.notification.data || {};
-  const target = new URL('./', self.registration.scope);
-  if (data.notification_id) {
-    target.searchParams.set('notification_id', data.notification_id);
-  }
-  if (data.notification_type) {
-    target.searchParams.set('notification_type', data.notification_type);
-  }
-
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(
-      (clientList) => {
-        for (const client of clientList) {
-          if ('focus' in client && 'navigate' in client) {
-            return client.navigate(target.href).then(() => client.focus());
-          }
-        }
-        return self.clients.openWindow(target.href);
-      },
-    ),
-  );
+messaging.onBackgroundMessage((payload) => {
+  // Notification payloads are displayed automatically by FCM in background.
+  // Returning here prevents this worker from displaying a second copy. The
+  // data fallback remains for future data-only messages.
+  if (payload.notification) return;
+  return displayOnce(payload.data || {});
 });

@@ -371,6 +371,20 @@ class PushDeviceApiTests(ReminderFixtureMixin, APITestCase):
         self.assertEqual(PushDevice.objects.count(), 1)
         self.assertEqual(PushDevice.objects.get().user, self.manager_user)
 
+    def test_inactive_same_registration_requests_one_client_refresh(self):
+        self.client.force_authenticate(self.rep_user)
+        self.client.post(reverse("push-device-register"), self.payload)
+        device = PushDevice.objects.get()
+        device.is_active = False
+        device.save(update_fields=["is_active"])
+
+        response = self.client.post(reverse("push-device-register"), self.payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["refresh_required"], True)
+        device.refresh_from_db()
+        self.assertTrue(device.is_active)
+
     def test_unregister_is_scoped_and_idempotent(self):
         PushDevice.objects.create(
             user=self.manager_user,
@@ -448,7 +462,7 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         )
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
-    def test_delivery_uses_fcm_token_once_with_safe_payload(self):
+    def test_delivery_uses_firebase_installation_id_once_with_safe_payload(self):
         PushDevice.objects.create(
             user=self.rep_user,
             firebase_installation_id="delivery-fid",
@@ -464,10 +478,31 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
             send_notification_push(notification.id)
         send.assert_called_once()
         message = send.call_args.args[0]
-        self.assertEqual(message.token, "stored-token")
-        self.assertIsNone(message.fid)
+        self.assertEqual(message.fid, "delivery-fid")
+        self.assertIsNone(message.token)
         self.assertEqual(message.data["notification_id"], str(notification.id))
         self.assertEqual(message.data["event_date"], "2026-09-07")
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_ios_delivery_has_display_notification_without_android_config(self):
+        PushDevice.objects.create(
+            user=self.rep_user,
+            firebase_installation_id="ios-delivery-fid",
+            fcm_registration_token=None,
+            platform=PushDevice.PLATFORM_IOS,
+            last_seen_at="2026-09-07T00:00:00Z",
+        )
+        notification = self._notification()
+        with patch("crm.push_notifications._firebase_app"), patch(
+            "firebase_admin.messaging.send"
+        ) as send:
+            send.return_value = "firebase-ios-message-id"
+            send_notification_push(notification.id)
+
+        message = send.call_args.args[0]
+        self.assertEqual(message.fid, "ios-delivery-fid")
+        self.assertIsNotNone(message.notification)
+        self.assertIsNone(message.android)
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
     def test_web_delivery_uses_worker_link_without_web_notification_duplicate(self):
@@ -487,17 +522,39 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
 
         send.assert_called_once()
         message = send.call_args.args[0]
-        self.assertEqual(message.token, "web-stored-token")
+        self.assertEqual(message.fid, "web-delivery-fid")
+        self.assertIsNone(message.token)
         self.assertIsNotNone(message.notification)
         self.assertIsNone(message.android)
         self.assertIsNotNone(message.webpush)
-        self.assertIsNone(message.webpush.notification)
+        self.assertIsNotNone(message.webpush.notification)
+        self.assertEqual(message.webpush.notification.tag, str(notification.id))
+        self.assertFalse(message.webpush.notification.renotify)
         self.assertEqual(
             message.webpush.fcm_options.link,
-            "https://phi-plus-pwa.onrender.com/",
+            f"https://phi-plus-pwa.onrender.com/?notification_id={notification.id}",
         )
         self.assertEqual(message.data["notification_id"], str(notification.id))
         self.assertEqual(message.data["event_date"], "2026-09-07")
+        self.assertEqual(message.data["notification_title"], notification.title)
+        self.assertEqual(message.data["notification_body"], notification.message)
+
+    @override_settings(FIREBASE_PUSH_ENABLED=True)
+    def test_fid_only_rows_are_valid_fcm_destinations(self):
+        PushDevice.objects.create(
+            user=self.rep_user,
+            firebase_installation_id="fid-without-token",
+            fcm_registration_token=None,
+            platform=PushDevice.PLATFORM_ANDROID,
+            last_seen_at="2026-09-07T00:00:00Z",
+        )
+        with patch("crm.push_notifications._firebase_app") as initialize, patch(
+            "firebase_admin.messaging.send"
+        ) as send:
+            send_notification_push(self._notification().id)
+        initialize.assert_called_once()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[0].fid, "fid-without-token")
 
     @override_settings(FIREBASE_PUSH_ENABLED=True)
     def test_no_device_and_inactive_account_are_noops(self):
@@ -566,6 +623,7 @@ class PushTransportTests(ReminderFixtureMixin, TransactionTestCase):
         device = PushDevice.objects.create(
             user=self.rep_user,
             firebase_installation_id="invalid-fid",
+            fcm_registration_token="invalid-token",
             platform="android",
             last_seen_at="2026-09-07T00:00:00Z",
         )

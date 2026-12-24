@@ -7,8 +7,10 @@ abstract class PushProvider {
 
   Future<void> initialize();
   Future<bool> requestPermission();
+  Future<bool> hasPermission();
   Future<String> getInstallationId();
   Future<String?> getRegistrationToken();
+  Future<void> deleteRegistrationToken() async {}
   Future<Map<String, dynamic>?> getInitialMessage();
   Stream<String> get installationIdChanges;
   Stream<String> get registrationTokenChanges;
@@ -16,4 +18,6 @@ abstract class PushProvider {
   Stream<Map<String, dynamic>> get openedMessages;
 
   Future<void> showForegroundNotification(Map<String, dynamic> data) async {}
+
+  void setLocalNotificationOpenedCallback(PushMessageCallback callback) {}
 }

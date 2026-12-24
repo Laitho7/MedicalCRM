@@ -541,11 +541,14 @@ class PushDeviceRegisterView(APIView):
             return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
         serializer = PushDeviceRegistrationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        register_push_device(
+        device = register_push_device(
             user=request.user,
             validated_data=serializer.validated_data,
         )
-        return Response({"success": True}, status=status.HTTP_200_OK)
+        return Response({
+            "success": True,
+            "refresh_required": device.registration_refresh_required,
+        }, status=status.HTTP_200_OK)
 
 
 class PushDeviceUnregisterView(APIView):

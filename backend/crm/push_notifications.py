@@ -64,6 +64,9 @@ def send_notification_push(notification_id):
         user = _recipient_user(notification)
         if user is None:
             return
+        # Current Firebase SDKs support FID-targeted sends. Keep the legacy
+        # token field for older clients, but do not exclude a valid FID-only
+        # registration while clients migrate from token to fid targeting.
         devices = list(PushDevice.objects.filter(user=user, is_active=True))
         if not devices:
             return
@@ -78,16 +81,22 @@ def send_notification_push(notification_id):
             data["event_date"] = notification.event_date.isoformat()
         for device in devices:
             try:
-                # FCM delivery requires the registration token. The Firebase
-                # Installations ID is only used to identify the device row.
+                # Firebase Admin SDK 7+ supports targeting the Firebase
+                # Installation ID directly. This keeps FID-only registrations
+                # valid while legacy clients may still populate the token.
                 message_kwargs = {
-                    "notification": messaging.Notification(
+                    "data": dict(data),
+                    "fid": device.firebase_installation_id,
+                }
+                if device.platform in {
+                    PushDevice.PLATFORM_ANDROID,
+                    PushDevice.PLATFORM_IOS,
+                    PushDevice.PLATFORM_WEB,
+                }:
+                    message_kwargs["notification"] = messaging.Notification(
                         title=notification.title,
                         body=notification.message,
-                    ),
-                    "data": data,
-                    "token": device.fcm_registration_token,
-                }
+                    )
                 if device.platform == PushDevice.PLATFORM_ANDROID:
                     message_kwargs["android"] = messaging.AndroidConfig(
                         notification=messaging.AndroidNotification(
@@ -95,12 +104,22 @@ def send_notification_push(notification_id):
                         )
                     )
                 elif device.platform == PushDevice.PLATFORM_WEB:
-                    # Keep the top-level notification for the existing worker.
-                    # Do not set WebpushConfig.notification: the worker's
-                    # onBackgroundMessage handler already calls showNotification.
+                    # Keep data fields for the updated worker, while the
+                    # top-level notification remains compatible with cached
+                    # workers that rely on FCM's automatic display behavior.
+                    message_kwargs["data"].update(
+                        {
+                            "notification_title": notification.title,
+                            "notification_body": notification.message,
+                        }
+                    )
                     message_kwargs["webpush"] = messaging.WebpushConfig(
+                        notification=messaging.WebpushNotification(
+                            tag=str(notification.pk),
+                            renotify=False,
+                        ),
                         fcm_options=messaging.WebpushFCMOptions(
-                            link=WEB_PUSH_CLICK_LINK,
+                            link=f"{WEB_PUSH_CLICK_LINK}?notification_id={notification.pk}",
                         )
                     )
 
@@ -109,7 +128,7 @@ def send_notification_push(notification_id):
                     app=app,
                 )
                 logger.info(
-                    "Firebase push accepted platform=%s",
+                    "Firebase push accepted_by_fcm platform=%s",
                     device.platform,
                 )
             except messaging.UnregisteredError as error:

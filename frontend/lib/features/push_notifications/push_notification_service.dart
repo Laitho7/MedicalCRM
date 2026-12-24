@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import '../../core/api_client.dart';
 import 'firebase_push_provider_native.dart'
@@ -22,10 +24,14 @@ class PushNotificationService {
     this.onForegroundMessage,
     this.onNotificationOpened,
     this.onSessionEnded,
+    DateTime Function()? now,
   }) : provider = provider ?? FirebasePushProvider(),
+       _now = now ?? DateTime.now,
        platformSupported =
            platformSupported ??
-           (kIsWeb || defaultTargetPlatform == TargetPlatform.android);
+           (kIsWeb ||
+               defaultTargetPlatform == TargetPlatform.android ||
+               defaultTargetPlatform == TargetPlatform.iOS);
 
   final ApiClient apiClient;
   final PushProvider provider;
@@ -34,6 +40,7 @@ class PushNotificationService {
   final PushMessageCallback? onForegroundMessage;
   final PushMessageCallback? onNotificationOpened;
   final VoidCallback? onSessionEnded;
+  final DateTime Function() _now;
 
   Future<void>? _initialization;
   StreamSubscription<Map<String, dynamic>>? _openedSubscription;
@@ -45,6 +52,7 @@ class PushNotificationService {
   Future<void> _initialize() async {
     try {
       await (_initialization ??= provider.initialize());
+      provider.setLocalNotificationOpenedCallback(_handleOpened);
       _initialized = true;
     } catch (_) {
       _initialization = null;
@@ -108,8 +116,43 @@ class PushNotificationService {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final Set<Future<void>> _registrationsInFlight = {};
   Future<void>? _sessionEnd;
+  Future<void>? _reconciliation;
+  String? _reconciliationAuth;
+  Future<void>? _registrationTail;
+  String? _lastRegisteredKey;
+  DateTime? _lastRegisteredAt;
+  DateTime? _lastResumeAttempt;
+  bool _renewing = false;
+  final Set<String> _foregroundMessages = {};
 
-  Future<void> startAuthenticatedSession() async {
+  Future<void> startAuthenticatedSession() => _reconcile();
+
+  // Resume never prompts. Recheck permission and server registration even
+  // when the cached token has not changed, with a short resume throttle.
+  Future<void> reconcileOnResume() {
+    if (!_sessionActive || _sessionAuthToken != apiClient.token) {
+      return Future<void>.value();
+    }
+    final previous = _lastResumeAttempt;
+    if (previous != null && _now().difference(previous) < const Duration(minutes: 5)) {
+      return Future<void>.value();
+    }
+    _lastResumeAttempt = _now();
+    return _reconcile(allowPrompt: false, forceRegistration: true);
+  }
+
+  Future<void> _reconcile({bool allowPrompt = true, bool forceRegistration = false}) {
+    final pending = _reconciliation;
+    if (pending != null && _reconciliationAuth == apiClient.token) return pending;
+    _reconciliationAuth = apiClient.token;
+    final operation = _startSession(allowPrompt: allowPrompt, forceRegistration: forceRegistration);
+    _reconciliation = operation;
+    return operation.whenComplete(() {
+      if (identical(_reconciliation, operation)) _reconciliation = null;
+    });
+  }
+
+  Future<void> _startSession({required bool allowPrompt, required bool forceRegistration}) async {
     if (!enabled || !platformSupported) return;
     final endingSession = _sessionEnd;
     if (endingSession != null) await endingSession;
@@ -133,10 +176,12 @@ class PushNotificationService {
       }
       // Do not let a slow initial-message lookup block token registration.
       unawaited(initializeTapHandling());
-      if (!_permissionCheckedForSession) {
+      _permissionGranted = await provider.hasPermission();
+      if (!_isCurrent(generation)) return;
+      if (!_permissionGranted && allowPrompt && !_permissionCheckedForSession) {
+        _permissionCheckedForSession = true;
         _permissionGranted = await provider.requestPermission();
         if (!_isCurrent(generation)) return;
-        _permissionCheckedForSession = true;
       }
       if (!_permissionGranted) {
         final installationId = await provider.getInstallationId();
@@ -144,28 +189,29 @@ class PushNotificationService {
         return;
       }
       _attachListenersOnce(generation);
-      await _refreshIdentifiersAndRegister(generation);
+      await _refreshIdentifiersAndRegister(generation, force: forceRegistration);
     } catch (_) {
       // Push is best-effort and must never block authenticated app use.
     }
   }
 
   bool _isCurrent(int generation) =>
-      _sessionActive && generation == _sessionGeneration;
+      _sessionActive && generation == _sessionGeneration &&
+      _sessionAuthToken == apiClient.token;
 
   void _attachListenersOnce(int generation) {
     if (_listenersAttached) return;
     _listenersAttached = true;
     _subscriptions.add(
       provider.installationIdChanges.listen((installationId) {
-        if (!_isCurrent(generation)) return;
+        if (!_isCurrent(generation) || _renewing || !_permissionGranted) return;
         _installationId = installationId;
         unawaited(_registerCurrentIdentifiers(generation));
       }, onError: (_) {}),
     );
     _subscriptions.add(
       provider.registrationTokenChanges.listen((token) {
-        if (!_isCurrent(generation)) return;
+        if (!_isCurrent(generation) || _renewing || !_permissionGranted) return;
         _registrationToken = token;
         unawaited(_registerCurrentIdentifiers(generation));
       }, onError: (_) {}),
@@ -173,32 +219,42 @@ class PushNotificationService {
     _subscriptions.add(
       provider.foregroundMessages.listen((data) {
         if (_isCurrent(generation)) {
+          final id = data['notification_id'] ?? data['_message_id'];
+          if (id != null && !_foregroundMessages.add(id.toString())) return;
+          if (_foregroundMessages.length > 256) {
+            _foregroundMessages.remove(_foregroundMessages.first);
+          }
           onForegroundMessage?.call(data);
-          unawaited(provider.showForegroundNotification(data));
+          unawaited(provider.showForegroundNotification(data).catchError((Object _) {}));
         }
       }, onError: (_) {}),
     );
   }
 
-  Future<void> _refreshIdentifiersAndRegister(int generation) async {
+  Future<void> _refreshIdentifiersAndRegister(int generation, {bool force = false}) async {
     final installationId = await provider.getInstallationId();
     if (!_isCurrent(generation)) return;
     _installationId = installationId;
     final registrationToken = await provider.getRegistrationToken();
     if (!_isCurrent(generation)) return;
     _registrationToken = registrationToken;
-    await _registerCurrentIdentifiers(generation);
+    await _registerCurrentIdentifiers(generation, force: force);
   }
 
-  Future<void> _registerCurrentIdentifiers(int generation) async {
+  Future<void> _registerCurrentIdentifiers(int generation, {bool force = false}) async {
     if (!_isCurrent(generation)) return;
     final installationId = _installationId;
     if (installationId == null || installationId.isEmpty) return;
-    final operation = _sendRegistration(
-      generation: generation,
-      installationId: installationId,
-      registrationToken: _registrationToken,
-    );
+    // Serialize rotations so an older response cannot restore an older token.
+    // The first registration starts directly. Chaining it through a
+    // pre-completed Future can strand the callback across Flutter's
+    // fakeAsync/runAsync boundary before the first API request is made.
+    final previous = _registrationTail;
+    final operation = () async {
+      if (previous != null) await previous;
+      await _sendRegistration(generation: generation, force: force);
+    }();
+    _registrationTail = operation.catchError((Object _) {});
     _registrationsInFlight.add(operation);
     try {
       await operation;
@@ -209,12 +265,19 @@ class PushNotificationService {
 
   Future<void> _sendRegistration({
     required int generation,
-    required String installationId,
-    required String? registrationToken,
+    required bool force,
   }) async {
-    if (!_isCurrent(generation)) return;
+    if (!_isCurrent(generation) || !_permissionGranted) return;
     try {
-      await _postForSession(
+      final installationId = _installationId;
+      final registrationToken = _registrationToken;
+      if (installationId == null || installationId.isEmpty) return;
+      final key = jsonEncode([installationId, registrationToken]);
+      if (!force && key == _lastRegisteredKey && _lastRegisteredAt != null &&
+          _now().difference(_lastRegisteredAt!) < const Duration(minutes: 5)) {
+        return;
+      }
+      final response = await _postForSession(
         '/push/devices/register/',
         body: {
           'firebase_installation_id': installationId,
@@ -222,18 +285,58 @@ class PushNotificationService {
           'platform': provider.platform,
         },
       );
+      if (!_isCurrent(generation) || response.statusCode != 200) return;
+      final body = jsonDecode(response.body);
+      if (body is Map && body['refresh_required'] == true) {
+        // Renew only this installation. Never rotate healthy registrations
+        // merely because a request failed or the app resumed.
+        _renewing = true;
+        try {
+          final oldInstallationId = installationId;
+          await provider.deleteRegistrationToken();
+          if (!_isCurrent(generation)) return;
+          _installationId = await provider.getInstallationId();
+          if (!_isCurrent(generation)) return;
+          _registrationToken = await provider.getRegistrationToken();
+          if (!_isCurrent(generation)) return;
+          final renewed = await _postForSession('/push/devices/register/', body: {
+            'firebase_installation_id': _installationId,
+            'fcm_registration_token': _registrationToken,
+            'platform': provider.platform,
+          });
+          if (!_isCurrent(generation) || renewed.statusCode != 200) return;
+          final renewedBody = jsonDecode(renewed.body);
+          if (renewedBody is Map && renewedBody['refresh_required'] == true) return;
+          if (_installationId != oldInstallationId) {
+            try {
+              await _postForSession(
+                '/push/devices/unregister/',
+                body: {'firebase_installation_id': oldInstallationId},
+              );
+            } catch (_) {
+              // The old row is already inactive when refresh_required was
+              // returned; cleanup is best-effort and never blocks the new row.
+            }
+          }
+          _lastRegisteredKey = jsonEncode([_installationId, _registrationToken]);
+        } finally {
+          _renewing = false;
+        }
+      } else {
+        _lastRegisteredKey = key;
+      }
+      _lastRegisteredAt = _now();
     } catch (_) {
-      // Registration is retried on the next session or identifier refresh.
+      // A later resume/startup can recover. Failures never count as success.
     }
   }
 
-  Future<void> _postForSession(String path, {required Object body}) async {
+  Future<http.Response> _postForSession(String path, {required Object body}) async {
     final authToken = _sessionAuthToken;
     if (authToken != null && authToken.isNotEmpty) {
-      await apiClient.postWithAuthToken(path, authToken: authToken, body: body);
-      return;
+      return apiClient.postWithAuthToken(path, authToken: authToken, body: body);
     }
-    await apiClient.post(path, body: body);
+    return apiClient.post(path, body: body);
   }
 
   Future<void> endAuthenticatedSession() {
@@ -284,12 +387,24 @@ class PushNotificationService {
           // Explicit logout must complete even when push cleanup fails.
         }
       }
+      try {
+        // If the unregister request was lost, deleting the FCM registration
+        // and Firebase installation still prevents future delivery to the
+        // logged-out account. A later login obtains fresh identifiers.
+        await provider.deleteRegistrationToken();
+      } catch (_) {
+        // Logout remains best-effort when Firebase is unavailable.
+      }
     } finally {
       _installationId = null;
       _registrationToken = null;
       _permissionGranted = false;
       _permissionCheckedForSession = false;
       _sessionAuthToken = null;
+      _lastRegisteredKey = null;
+      _lastRegisteredAt = null;
+      _lastResumeAttempt = null;
+      _foregroundMessages.clear();
     }
   }
 
